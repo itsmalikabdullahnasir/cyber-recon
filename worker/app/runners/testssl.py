@@ -27,7 +27,7 @@ def run(host: str, workdir: Path, name: str) -> list[dict]:
     try:
         records = json.loads(out.read_text(encoding="utf-8", errors="replace") or "[]")
     except json.JSONDecodeError:
-        return []
+        raise ToolError("testssl stopped before finishing its report")
 
     findings = []
     for rec in records if isinstance(records, list) else []:

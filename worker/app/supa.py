@@ -25,6 +25,7 @@ class Supabase:
                 "Content-Type": "application/json",
             },
             timeout=30,
+            transport=httpx.HTTPTransport(retries=3),  # connection errors only
         )
 
     def close(self) -> None:
@@ -37,6 +38,15 @@ class Supabase:
 
     def select(self, table: str, filters: dict[str, str], columns: str = "*") -> list[dict]:
         return self._check(self._client.get(f"/{table}", params={"select": columns, **filters}))
+
+    def select_all(self, table: str, filters: dict[str, str], columns: str = "*", page: int = 1000) -> list[dict]:
+        """Every matching row. Supabase silently caps one response at 1000 rows."""
+        rows: list[dict] = []
+        while True:
+            batch = self.select(table, {**filters, "order": "id.asc", "limit": str(page), "offset": str(len(rows))}, columns)
+            rows += batch
+            if len(batch) < page:
+                return rows
 
     def insert(self, table: str, rows: dict | list[dict], on_conflict: str | None = None,
                ignore_duplicates: bool = False) -> list[dict]:

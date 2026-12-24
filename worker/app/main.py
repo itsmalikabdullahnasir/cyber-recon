@@ -4,8 +4,8 @@ POST /scan   (X-Worker-Secret required)  -> 202 accepted; the DB poller runs it
 GET  /health (no secret)                 -> {"ok": true, "pending": N}
 GET  /queue  (X-Worker-Secret required)  -> {"pending": N, "current": <id|null>}
 
-Scans are queued in the database (status 'queued') and drained strictly one at
-a time by a background poller, so a backlog of thousands is fine and survives
+Scans are queued in the database (status 'queued') and drained in order by
+SCAN_CONCURRENCY background pollers, so a backlog of thousands is fine and survives
 restarts. This endpoint just validates and confirms the row is queued.
 """
 

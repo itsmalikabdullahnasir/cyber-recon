@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..config import get_settings
-from ..proc import ToolError, read_jsonl, run_tool, write_list
+from ..proc import ToolError, ToolRows, read_jsonl, run_tool, write_list
 
 
 def run(urls: list[str], workdir: Path) -> list[dict]:
@@ -18,7 +18,7 @@ def run(urls: list[str], workdir: Path) -> list[dict]:
             "-l", str(inp),
             "-t", s.nuclei_templates,
             "-jsonl", "-o", str(out),
-            "-rl", "10", "-c", "5", "-bs", "5",
+            "-rl", str(s.nuclei_rate), "-c", str(s.nuclei_concurrency), "-bs", "10",
             "-severity", s.nuclei_severity,
             "-etags", s.nuclei_exclude_tags,
             "-timeout", "10", "-retries", "1", "-mhe", "10",
@@ -28,13 +28,15 @@ def run(urls: list[str], workdir: Path) -> list[dict]:
         timeout=s.nuclei_timeout,
         workdir=workdir,
         name="nuclei",
-        inactivity_timeout=s.waf_inactivity_timeout,
+        # No silence watchdog: -silent prints nothing until something is found,
+        # so a clean site looked "stuck". Dead hosts are dropped by -mhe.
     )
-    if result.inactive and not out.exists():
-        raise ToolError(f"no output in {s.waf_inactivity_timeout}s — target likely behind a WAF/Cloudflare")
-    if result.returncode != 0 and not out.exists():
+    if result.returncode != 0 and not result.timed_out and not out.exists():
         raise ToolError(f"nuclei failed: {result.stderr_tail[-300:]}")
-    return [parse_result(row) for row in read_jsonl(out)]
+    rows = ToolRows(parse_result(row) for row in read_jsonl(out))
+    if result.timed_out:
+        rows.note = f"stopped at the {s.nuclei_timeout // 60} minute limit; results are partial"
+    return rows
 
 
 def parse_result(row: dict) -> dict:

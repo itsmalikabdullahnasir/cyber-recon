@@ -1,6 +1,7 @@
 """Conservative Chromium screenshots for already-probed public web hosts."""
 
 import re
+import shutil
 from pathlib import Path
 
 from ..config import get_settings
@@ -35,9 +36,11 @@ def run(url: str, workdir: Path, name: str, title: str | None = None) -> dict | 
         "--window-size=1440,900", "--hide-scrollbars", "--virtual-time-budget=8000",
         f"--screenshot={output}", url,
     ]
-    if s.screenshot_profile_dir:
-        args.insert(-1, f"--user-data-dir={s.screenshot_profile_dir}")
+    # Own profile per page, so screenshots can run side by side.
+    args.insert(-1, f"--user-data-dir={s.screenshot_profile_dir or workdir / f'profile-{safe_name}'}")
     result = run_tool(args, timeout=s.screenshot_timeout, workdir=workdir, name=f"screenshot-{safe_name}")
+    if not s.screenshot_profile_dir:
+        shutil.rmtree(workdir / f"profile-{safe_name}", ignore_errors=True)
     if result.returncode != 0 or not output.exists() or output.stat().st_size == 0:
         if result.returncode != 0:
             raise ToolError(f"chromium screenshot failed: {result.stderr_tail[-250:]}")

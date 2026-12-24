@@ -1,19 +1,22 @@
-"""The scan pipeline. Runs in the single worker thread, one scan at a time.
+"""The scan pipeline. One instance per scan; several scans can run side by side.
 
 passive: subfinder -> dnsx -> httpx (+CDN) -> whatweb/wafw00f -> CVE match on tech
 full:    passive + [scope gate] nmap -> CVE on nmap versions -> nuclei
-                 -> feroxbuster (dirs) -> nikto
+                 + testssl + feroxbuster (dirs) + nikto, side by side
 """
 
 import hashlib
 import logging
+import queue
 import re
 import threading
 from collections import defaultdict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 
-from . import cve_db
+from . import cve_db, proc
 from .config import get_settings
 from .modules.registry import MODULES
 from .proc import ToolError
@@ -79,6 +82,9 @@ class Pipeline:
         self.hosts: dict[str, dict] = {}
         self.findings_new = 0
         self.findings_updated = 0
+        # Stages can run side by side; this guards the shared state above.
+        self._lock = threading.RLock()
+        self._cancel = threading.Event()
 
     def _enabled(self, module_id: str) -> bool:
         """Return whether a selected pipeline includes a module."""
@@ -90,6 +96,10 @@ class Pipeline:
         # if the row is no longer 'running', the user cancelled it — abort here.
         if status == "running":
             self._abort_if_cancelled()
+        with self._lock:
+            self._write_stage(name, status, info)
+
+    def _write_stage(self, name: str, status: str, info: dict) -> None:
         self.stages[name] = {"status": status, "at": now_iso(), **info}
         log.info("scan %s stage %s %s %s", self.scan_id, name, status, info)
         completed = sum(
@@ -119,17 +129,78 @@ class Pipeline:
         except Exception:
             log.exception("scan log write failed for %s", self.scan_id)
 
+    def _stop_tools(self) -> None:
+        self._cancel.set()
+        proc.cancel(self.workdir)
+
+    def _each_host(self, items: list, work: Callable, apply: Callable, key: Callable) -> None:
+        """Run work(item) for several hosts at once; call apply(done, item, result, error) here.
+
+        Items with the same key (one server) run one after another, so one tool
+        never runs twice against the same server at the same time.
+        """
+        groups: dict = defaultdict(list)
+        for item in items:
+            groups[key(item)].append(item)
+        if not groups:
+            return
+        results: queue.Queue = queue.Queue()
+        stop = threading.Event()
+
+        def run_group(group: list) -> None:
+            for item in group:
+                if stop.is_set() or self._cancel.is_set():
+                    results.put((item, None, ToolError("scan was stopped")))
+                    continue
+                try:
+                    results.put((item, work(item), None))
+                except Exception as e:
+                    results.put((item, None, e))
+
+        workers = min(getattr(self.s, "host_parallel", 1), len(groups))
+        with ThreadPoolExecutor(workers, thread_name_prefix=f"hosts-{self.scan_id[:8]}") as pool:
+            for group in groups.values():
+                pool.submit(run_group, group)
+            try:
+                for done in range(1, len(items) + 1):
+                    apply(done, *results.get())
+            finally:
+                stop.set()
+
+    @staticmethod
+    def _server_of(item: tuple[str, dict]) -> str:
+        name, probe = item
+        return (probe.get("ips") or [name])[0]
+
+    def _side_by_side(self, jobs: list[Callable[[], None]]) -> None:
+        if not getattr(self.s, "parallel_stages", False):
+            for job in jobs:
+                job()
+            return
+        with ThreadPoolExecutor(len(jobs), thread_name_prefix=f"stages-{self.scan_id[:8]}") as pool:
+            errors = [e for e in [f.exception() for f in [pool.submit(job) for job in jobs]] if e]
+        if errors:
+            raise next((e for e in errors if isinstance(e, ScanCancelled)), errors[0])
+
     def _abort_if_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise ScanCancelled()
         try:
             rows = self.db.select("scans", {"id": f"eq.{self.scan_id}"}, "status")
         except Exception:
             return  # don't let a transient read error abort a good scan
         if rows and rows[0].get("status") not in ("running", None):
+            self._stop_tools()
             raise ScanCancelled()
 
     # -- entry point ---------------------------------------------------------
     def run(self) -> None:
         self.workdir.mkdir(parents=True, exist_ok=True)
+        proc.clear_cancel(self.workdir)
+        # A retried scan reuses its folder: old tool output must not be read as new.
+        for old in self.workdir.iterdir():
+            if old.is_file() and not old.name.startswith("screenshot-"):
+                old.unlink(missing_ok=True)
         started = now_iso()
         self.db.update(
             "scans",
@@ -150,7 +221,9 @@ class Pipeline:
         def _heartbeat_ticker():
             while not stop_heartbeat.wait(15):
                 try:
-                    self.db.update("scans", {"id": f"eq.{self.scan_id}"}, {"worker_heartbeat_at": now_iso()})
+                    rows = self.db.update("scans", {"id": f"eq.{self.scan_id}"}, {"worker_heartbeat_at": now_iso()})
+                    if rows and rows[0].get("status") not in ("running", None):
+                        self._stop_tools()  # user pressed Stop: don't wait for the tool to finish
                 except Exception:
                     pass
 
@@ -160,6 +233,7 @@ class Pipeline:
         try:
             try:
                 self._run()
+                self._abort_if_cancelled()  # stopped during the last stage: don't mark it done
             finally:
                 stop_heartbeat.set()
         except ScanCancelled:
@@ -211,10 +285,8 @@ class Pipeline:
             raise ScanRefused("target not found")
         scope = Scope.from_rows(
             targets[0].get("scope"),
-            self.db.select("scope_entries", {"target_id": f"eq.{self.target_id}"}, "kind,value"),
+            self.db.select_all("scope_entries", {"target_id": f"eq.{self.target_id}"}, "kind,value"),
         )
-        self._load_existing()
-
         # a + b: subdomains and DNS (domains only)
         if kind == "domain" and self._enabled("subfinder"):
             if self.mode == "enrich":
@@ -342,20 +414,18 @@ class Pipeline:
             self.stage("nmap", "running", queued=len(allowed), skipped_cdn=len(skipped_cdn),
                        skipped_out_of_scope=len(skipped_scope), skipped_cap=len(capped))
         errors = []
-        for i, ip in enumerate(allowed if nmap_enabled else [], 1):
-            try:
-                result = nmap.run(ip, self.workdir)
-            except ToolError as e:
-                errors.append(f"{ip}: {e}")
-                continue
-            except Exception as e:
-                log.warning("nmap run on %s encountered unexpected error: %s", ip, e)
-                errors.append(f"{ip}: {e}")
-                continue
-            self._apply_nmap(ip, result)
+
+        def nmap_done(i: int, ip: str, result: dict | None, error: Exception | None) -> None:
+            if error:
+                log.warning("nmap %s: %s", ip, error)
+                errors.append(f"{ip}: {error}")
+            else:
+                self._apply_nmap(ip, result)
             self.stage("nmap", "running", done=i, queued=len(allowed), skipped_cdn=len(skipped_cdn),
                        skipped_out_of_scope=len(skipped_scope), skipped_cap=len(capped))
+
         if nmap_enabled:
+            self._each_host(allowed, lambda ip: nmap.run(ip, self.workdir), nmap_done, key=lambda ip: ip)
             self.stage("nmap", "done", scanned=len(allowed) - len(errors), skipped_cdn=len(skipped_cdn),
                        skipped_out_of_scope=len(skipped_scope), skipped_cap=len(capped),
                        **({"errors": errors[:10]} if errors else {}))
@@ -376,36 +446,31 @@ class Pipeline:
         inscope: list[tuple[str, dict]] = [(n, p) for n, p in candidates if not p["is_cdn"]][: self.s.max_heavy_hosts]
         urls = [self._url_for(name, p) for name, p in inscope]
 
-        # g: testssl (optional TLS audit), then nuclei
-        if self.pipeline_ids is not None and self._enabled("testssl"):
-            self._run_testssl(inscope)
-        else:
-            self.stage("testssl", "skipped", detail="disabled by selected pipeline")
+        # g-i: independent web checks, side by side.
+        self._side_by_side([
+            lambda: self._run_testssl(inscope),
+            lambda: self._run_nuclei(urls, probes, cdn_skipped),
+            lambda: self._run_feroxbuster(inscope),
+            lambda: self._run_nikto(inscope),
+        ])
 
+    def _run_nuclei(self, urls: list[str], probes: dict[str, dict], cdn_skipped: int) -> None:
         if not self._enabled("nuclei"):
             self.stage("nuclei", "skipped", detail="disabled by selected pipeline")
-        elif not urls:
+            return
+        if not urls:
             self.stage("nuclei", "skipped", detail=f"no non-CDN in-scope hosts ({cdn_skipped} CDN skipped)")
-        else:
-            self.stage("nuclei", "running", urls=len(urls), cdn_skipped=cdn_skipped)
-            try:
-                results = nuclei.run(urls, self.workdir)
-                n = self._apply_nuclei(results, probes)
-                self.stage("nuclei", "done", urls=len(urls), findings=n, cdn_skipped=cdn_skipped)
-            except ToolError as e:
-                self.stage("nuclei", "skipped", detail=str(e))
-
-        # h: feroxbuster (content/directory discovery)
-        if self._enabled("dirs") and self.s.enable_feroxbuster:
-            self._run_feroxbuster(inscope)
-        else:
-            self.stage("dirs", "skipped", detail="disabled by selected pipeline or VM setting")
-
-        # i: nikto (web-server misconfig). Off by default (noisy/slow).
-        if self._enabled("nikto") and self.s.enable_nikto:
-            self._run_nikto(inscope)
-        else:
-            self.stage("nikto", "skipped", detail="disabled (set ENABLE_NIKTO=true)")
+            return
+        self.stage("nuclei", "running", urls=len(urls), cdn_skipped=cdn_skipped)
+        try:
+            results = nuclei.run(urls, self.workdir)
+        except ToolError as e:
+            self.stage("nuclei", "skipped", detail=str(e))
+            return
+        n = self._apply_nuclei(results, probes)
+        note = getattr(results, "note", None)
+        self.stage("nuclei", "done", urls=len(urls), findings=n, cdn_skipped=cdn_skipped,
+                   **({"warning": note} if note else {}))
 
     # -- origin discovery + risk scoring -------------------------------------
     def _discover_origin(self, domain: str, probes: dict[str, dict]) -> None:
@@ -443,7 +508,9 @@ class Pipeline:
         tally: dict[str, dict[str, int]] = {hid: {"Critical": 0, "High": 0, "Medium": 0, "Low": 0} for hid in host_ids}
         cve_hosts: set[str] = set()
         try:
-            findings = self.db.select("findings", {"target_id": f"eq.{self.target_id}"}, "host_id,severity,cve_id")
+            ids = list(host_ids)
+            findings = [f for i in range(0, len(ids), 50) for f in self.db.select_all(
+                "findings", {"host_id": f"in.({','.join(ids[i:i + 50])})"}, "id,host_id,severity,cve_id")]
         except Exception:
             findings = []
         for f in findings:
@@ -465,14 +532,22 @@ class Pipeline:
             self._upsert_hosts({ip: {"risk_score": min(100, score)}})
 
     # -- DB writes -----------------------------------------------------------
-    def _load_existing(self) -> None:
-        for row in self.db.select("subdomains", {"target_id": f"eq.{self.target_id}"}):
-            self.subs.setdefault(row["name"].lower(), row)
-        for row in self.db.select("hosts", {"target_id": f"eq.{self.target_id}"}):
-            self.hosts.setdefault(row["ip"], row)
+    def _load_known(self, table: str, column: str, values, into: dict[str, dict]) -> None:
+        """Fetch rows we already have for these values only. A group can hold far
+        more than one response returns, and missing one created a duplicate."""
+        missing = sorted(set(values) - into.keys())
+        for i in range(0, len(missing), 50):
+            for row in self.db.select_all(table, {"target_id": f"eq.{self.target_id}",
+                                                  column: f"in.({','.join(missing[i:i + 50])})"}):
+                into.setdefault(row[column].lower(), row)
 
     def _write_subs(self, updates: dict[str, dict]) -> None:
         """updates: name -> columns. Inserts new names, upserts existing by id."""
+        with self._lock:
+            self._load_known("subdomains", "name", updates, self.subs)
+            self._write_subs_locked(updates)
+
+    def _write_subs_locked(self, updates: dict[str, dict]) -> None:
         new = [{"target_id": self.target_id, "name": n, **cols} for n, cols in updates.items() if n not in self.subs]
         old = [{"id": self.subs[n]["id"], "target_id": self.target_id, "name": n, **cols}
                for n, cols in updates.items() if n in self.subs]
@@ -529,6 +604,11 @@ class Pipeline:
         self._upsert_hosts(host_updates)
 
     def _upsert_hosts(self, updates: dict[str, dict]) -> None:
+        with self._lock:
+            self._load_known("hosts", "ip", updates, self.hosts)
+            self._upsert_hosts_locked(updates)
+
+    def _upsert_hosts_locked(self, updates: dict[str, dict]) -> None:
         today = date.today().isoformat()
         for ip, cols in updates.items():
             cols = {**cols, "scan_id": self.scan_id, "last_scanned": today}
@@ -547,25 +627,31 @@ class Pipeline:
         maximum = getattr(self.s, "screenshot_max_hosts", 20)
         self.stage("screenshots", "running", hosts=min(len(probes), maximum))
         saved = errors = 0
-        for name, probe in list(sorted(probes.items()))[:maximum]:
-            url = probe.get("url")
-            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-                continue
-            try:
-                image = screenshot.run(url, self.workdir, self._safe(name), probe.get("title"))
-                if not image:
-                    continue
-                sub = self.subs.get(name)
-                self.db.insert("web_screenshots", {
-                    "target_id": self.target_id, "subdomain_id": sub["id"] if sub else None,
-                    "scan_id": self.scan_id, "hostname": name, "url": url,
-                    "page_type": image["page_type"], "image_path": str(image["path"]),
-                    "byte_size": image["bytes"],
-                })
-                saved += 1
-            except Exception as e:
-                log.warning("screenshot %s: %s", name, e)
+        pages = [(name, p) for name, p in list(sorted(probes.items()))[:maximum]
+                 if isinstance(p.get("url"), str) and p["url"].startswith(("http://", "https://"))]
+
+        def captured(_: int, item: tuple[str, dict], image: dict | None, error: Exception | None) -> None:
+            nonlocal saved, errors
+            name, probe = item
+            if error:
+                log.warning("screenshot %s: %s", name, error)
                 errors += 1
+            elif image:
+                sub = self.subs.get(name)
+                try:
+                    self.db.insert("web_screenshots", {
+                        "target_id": self.target_id, "subdomain_id": sub["id"] if sub else None,
+                        "scan_id": self.scan_id, "hostname": name, "url": probe["url"],
+                        "page_type": image["page_type"], "image_path": str(image["path"]),
+                        "byte_size": image["bytes"],
+                    })
+                    saved += 1
+                except Exception as e:
+                    log.warning("screenshot %s not saved: %s", name, e)
+                    errors += 1
+
+        self._each_host(pages, lambda i: screenshot.run(i[1]["url"], self.workdir, self._safe(i[0]), i[1].get("title")),
+                        captured, key=self._server_of)
         self.stage("screenshots", "done", captured=saved, failed=errors)
 
     # -- extra tool stages ---------------------------------------------------
@@ -588,53 +674,63 @@ class Pipeline:
         self.stage("fingerprint", "running", tools=tools)
         items = sorted(probes.items())[: self.s.max_heavy_hosts]
         tech_added = waf_found = 0
-        for name, p in items:
-            url = self._url_for(name, p)
+
+        def detect(item: tuple[str, dict]) -> tuple[list, str | None]:
+            name, url = item[0], self._url_for(*item)
+            pairs, waf = [], None
             if self.s.enable_whatweb:
                 try:
                     pairs = whatweb.run(url, self.workdir, self._safe(name))
                 except Exception as e:
                     log.warning("whatweb %s: %s", name, e)
-                    pairs = []
-                added = False
-                for prod, ver in pairs:
-                    tok = f"{prod}:{ver}" if ver else prod
-                    if tok not in p["tech"]:
-                        p["tech"].append(tok)
-                        added = True
-                        tech_added += 1
-                if added:
-                    merged = sorted(set(p["tech"]))
-                    if name in self.subs:
-                        self._write_subs({name: {"tech": merged, "services": ", ".join(merged)[:500] or None}})
-                    ip = self._host_ip_for(p)
-                    if ip:
-                        self._upsert_hosts({ip: {"tech": sorted(set((self.hosts[ip].get("tech") or []) + merged))}})
             if self.s.enable_wafw00f:
                 try:
                     waf = wafw00f.run(url, self.workdir, self._safe(name))
                 except Exception as e:
                     log.warning("wafw00f %s: %s", name, e)
-                    waf = None
-                if waf:
-                    waf_found += 1
-                    ip = self._host_ip_for(p)
-                    if ip:
-                        self._upsert_hosts({ip: {"waf": waf}})
+            return pairs, waf
+
+        def detected(_: int, item: tuple[str, dict], result: tuple | None, error: Exception | None) -> None:
+            nonlocal tech_added, waf_found
+            if error:
+                return
+            name, p = item
+            pairs, waf = result
+            tokens = {f"{prod}:{ver}" if ver else prod for prod, ver in pairs} - set(p["tech"])
+            ip = self._host_ip_for(p)
+            if tokens:
+                tech_added += len(tokens)
+                merged = sorted(set(p["tech"]) | tokens)
+                p["tech"] = merged
+                if name in self.subs:
+                    self._write_subs({name: {"tech": merged, "services": ", ".join(merged)[:500] or None}})
+                if ip:
+                    self._upsert_hosts({ip: {"tech": sorted(set((self.hosts[ip].get("tech") or []) + merged))}})
+            if waf:
+                waf_found += 1
+                if ip:
+                    self._upsert_hosts({ip: {"waf": waf}})
+
+        self._each_host(items, detect, detected, key=self._server_of)
         self.stage("fingerprint", "done", hosts=len(items), tech_added=tech_added, waf=waf_found)
 
     def _run_testssl(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("testssl") and self.s.enable_testssl):
+            self.stage("testssl", "skipped", detail="disabled by selected pipeline or VM setting")
+            return
         if not inscope:
             self.stage("testssl", "skipped", detail="no in-scope live hosts")
             return
         self.stage("testssl", "running", hosts=len(inscope))
-        rows, total = [], 0
-        for i, (name, p) in enumerate(inscope, 1):
-            try:
-                findings = testssl.run(name, self.workdir, self._safe(name))
-            except Exception as e:
-                log.warning("testssl %s: %s", name, e)
-                continue
+        rows, total, errors = [], 0, []
+
+        def done(i: int, item: tuple[str, dict], findings: list | None, error: Exception | None) -> None:
+            nonlocal total
+            name, p = item
+            if error:
+                log.warning("testssl %s: %s", name, error)
+                errors.append(f"{name}: {str(error)[:200]}")
+                findings = []
             ip = self._host_ip_for(p)
             if findings and ip:
                 self._upsert_hosts({ip: {"tls_findings": findings[:50]}})
@@ -653,25 +749,28 @@ class Pipeline:
                     "fingerprint": f"testssl:{self.target_id}:{name}:{f['id']}",
                 })
             self.stage("testssl", "running", done=i, hosts=len(inscope), findings=total)
+
+        self._each_host(inscope, lambda item: testssl.run(item[0], self.workdir, self._safe(item[0])), done, key=self._server_of)
         n = self._save_findings(rows)
-        self.stage("testssl", "done", hosts=len(inscope), findings=n)
+        self.stage("testssl", "done", hosts=len(inscope), findings=n, **({"errors": errors[:10]} if errors else {}))
 
     def _run_feroxbuster(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("dirs") and self.s.enable_feroxbuster):
+            self.stage("dirs", "skipped", detail="disabled by selected pipeline or VM setting")
+            return
         if not inscope:
             self.stage("dirs", "skipped", detail="no in-scope live hosts")
             return
         self.stage("dirs", "running", hosts=len(inscope))
-        rows, total = [], 0
-        for i, (name, p) in enumerate(inscope, 1):
-            url = self._url_for(name, p)
-            try:
-                dirs = feroxbuster.run(url, self.workdir, self._safe(name))
-            except ToolError as e:
-                self.stage("dirs", "running", done=i, hosts=len(inscope), found=total, error=str(e)[:200])
-                continue
-            except Exception as e:
-                log.warning("feroxbuster %s: %s", name, e)
-                continue
+        rows, total, errors = [], 0, []
+
+        def done(i: int, item: tuple[str, dict], dirs: list | None, error: Exception | None) -> None:
+            nonlocal total
+            name, p = item
+            if error:
+                log.warning("feroxbuster %s: %s", name, error)
+                errors.append(f"{name}: {str(error)[:200]}")
+                dirs = []
             ip = self._host_ip_for(p)
             if dirs and ip:
                 self._upsert_hosts({ip: {"dirs": dirs}})
@@ -690,23 +789,29 @@ class Pipeline:
                     "fingerprint": f"ferox:{self.target_id}:{name}:{d['status']}:{d['path']}",
                 })
             self.stage("dirs", "running", done=i, hosts=len(inscope), found=total)
+
+        self._each_host(inscope, lambda item: feroxbuster.run(self._url_for(*item), self.workdir, self._safe(item[0])), done, key=self._server_of)
         n = self._save_findings(rows)
-        self.stage("dirs", "done", hosts=len(inscope), found=n)
+        self.stage("dirs", "done", hosts=len(inscope), found=n, **({"errors": errors[:10]} if errors else {}))
 
     def _run_nikto(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("nikto") and self.s.enable_nikto):
+            self.stage("nikto", "skipped", detail="disabled (set ENABLE_NIKTO=true)")
+            return
         if not inscope:
             self.stage("nikto", "skipped", detail="no in-scope live hosts")
             return
         self.stage("nikto", "running", hosts=len(inscope))
         rows, total, errors = [], 0, []
-        for i, (name, p) in enumerate(inscope, 1):
+
+        def done(i: int, item: tuple[str, dict], items: list | None, error: Exception | None) -> None:
+            nonlocal total
+            name, p = item
+            if error:
+                log.warning("nikto %s: %s", name, error)
+                errors.append(f"{name}: {str(error)[:200]}")
+                items = []
             url = self._url_for(name, p)
-            try:
-                items = nikto.run(url, self.workdir, self._safe(name))
-            except Exception as e:
-                log.warning("nikto %s: %s", name, e)
-                errors.append(f"{name}: {str(e)[:200]}")
-                continue
             host_id = self.hosts[ip]["id"] if (ip := self._host_ip_for(p)) else None
             sub = self.subs.get(name)
             for v in items:
@@ -721,6 +826,8 @@ class Pipeline:
                     "fingerprint": f"nikto:{self.target_id}:{name}:{v['id']}:{v['url']}",
                 })
             self.stage("nikto", "running", done=i, hosts=len(inscope), findings=total)
+
+        self._each_host(inscope, lambda item: nikto.run(self._url_for(*item), self.workdir, self._safe(item[0])), done, key=self._server_of)
         n = self._save_findings(rows)
         self.stage("nikto", "done", hosts=len(inscope), findings=n, **({"errors": errors[:10]} if errors else {}))
 
@@ -737,6 +844,10 @@ class Pipeline:
 
     def _save_findings(self, rows: list[dict]) -> int:
         """Upsert stable findings while preserving user-managed lifecycle fields."""
+        with self._lock:
+            return self._save_findings_locked(rows)
+
+    def _save_findings_locked(self, rows: list[dict]) -> int:
         if not rows:
             return 0
         for r in rows:
@@ -764,6 +875,7 @@ class Pipeline:
         new = [r for r in rows if r["fingerprint"] not in existing_by_fingerprint]
         self.findings_updated += len(rows) - len(new)
         seen_at = now_iso()
+        seen_again = []
         for r in rows:
             match = existing_by_fingerprint.get(r["fingerprint"])
             if not match:
@@ -772,7 +884,10 @@ class Pipeline:
                 r["occurrence_count"] = 1
                 continue
             row_id, count = match
-            self.db.update("findings", {"id": f"eq.{row_id}"}, {
+            seen_again.append({
+                "id": row_id,
+                "target_id": r["target_id"],
+                "title": r["title"],
                 "last_seen_at": seen_at,
                 "occurrence_count": count + 1,
                 "evidence": r.get("evidence"),
@@ -782,6 +897,8 @@ class Pipeline:
                 "source": r.get("source"),
                 "scan_id": r.get("scan_id"),
             })
+        for chunk in range(0, len(seen_again), 100):
+            self.db.insert("findings", seen_again[chunk:chunk + 100], on_conflict="id")
         for chunk in range(0, len(new), 100):
             self.db.insert("findings", new[chunk:chunk + 100], on_conflict="fingerprint", ignore_duplicates=True)
         self.findings_new += len(new)
