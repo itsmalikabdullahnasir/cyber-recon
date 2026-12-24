@@ -59,6 +59,13 @@ class Settings:
     enable_testssl: bool = field(default_factory=lambda: _bool("ENABLE_TESTSSL", True))
     enable_feroxbuster: bool = field(default_factory=lambda: _bool("ENABLE_FEROXBUSTER", True))
     enable_nikto: bool = field(default_factory=lambda: _bool("ENABLE_NIKTO", False))  # noisy/slow: off by default
+    # Lightweight Python-only modules (HTTP/DNS, no external binary). On by default.
+    enable_web_headers: bool = field(default_factory=lambda: _bool("ENABLE_WEB_HEADERS", True))
+    enable_exposure: bool = field(default_factory=lambda: _bool("ENABLE_EXPOSURE", True))
+    enable_api_discovery: bool = field(default_factory=lambda: _bool("ENABLE_API_DISCOVERY", True))
+    enable_email_dns: bool = field(default_factory=lambda: _bool("ENABLE_EMAIL_DNS", True))
+    enable_wayback: bool = field(default_factory=lambda: _bool("ENABLE_WAYBACK", True))
+    enable_takeover: bool = field(default_factory=lambda: _bool("ENABLE_TAKEOVER", True))
 
     # feroxbuster intensity (conservative defaults for the 1 GB box).
     ferox_threads: int = field(default_factory=lambda: _int("FEROX_THREADS", 10))

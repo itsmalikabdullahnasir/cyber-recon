@@ -575,6 +575,12 @@ const STAGE_FINDING_SOURCES: Record<string, string[]> = {
   dirs: ["feroxbuster"],
   nuclei: ["nuclei"],
   nikto: ["nikto"],
+  web_headers: ["web-headers"],
+  email_dns: ["email-dns"],
+  wayback: ["wayback"],
+  subdomain_takeover: ["takeover"],
+  exposure: ["exposure"],
+  api_discovery: ["api-discovery"],
 };
 
 // Detail card shown when a stage chip is clicked: the stage's progress meta

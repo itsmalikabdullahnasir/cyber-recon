@@ -292,7 +292,10 @@ class FakeDB:
 @pytest.fixture
 def fake_tools(monkeypatch, tmp_path, cvedb):
     from app import pipeline
-    from app.runners import dnsx, feroxbuster, nikto, subfinder, testssl, wafw00f, whatweb
+    from app.runners import (
+        api_discovery, dnsx, email_dns, exposure, feroxbuster, nikto, subdomain_takeover,
+        subfinder, testssl, wafw00f, wayback, web_headers, whatweb,
+    )
 
     calls = {"nmap": [], "nuclei": [], "ferox": [], "testssl": [], "nikto": [], "whatweb": []}
     monkeypatch.setattr(pipeline, "get_settings", lambda: type("S", (), {
@@ -300,6 +303,15 @@ def fake_tools(monkeypatch, tmp_path, cvedb):
         "enable_whatweb": True, "enable_wafw00f": True, "enable_testssl": True,
         "enable_feroxbuster": True, "enable_nikto": False,
     })())
+
+    # The lightweight Python modules do real HTTP/DNS; stub them so the full-scan
+    # test stays offline and deterministic (their logic is covered in test_modules).
+    monkeypatch.setattr(web_headers, "check", lambda url: [])
+    monkeypatch.setattr(exposure, "check", lambda url: [])
+    monkeypatch.setattr(api_discovery, "check", lambda url: [])
+    monkeypatch.setattr(email_dns, "check", lambda domain: [])
+    monkeypatch.setattr(wayback, "check", lambda domain, limit=5000: None)
+    monkeypatch.setattr(subdomain_takeover, "check", lambda name: None)
 
     monkeypatch.setattr(whatweb, "run", lambda url, w, n: (calls["whatweb"].append(url) or [("PHP", "7.4.3")]))
     monkeypatch.setattr(wafw00f, "run", lambda url, w, n: "ModSecurity" if "other" not in url else None)
