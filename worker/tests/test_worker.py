@@ -415,6 +415,12 @@ def test_poller_claims_oldest_and_counts(monkeypatch):
     assert statuses["s0"] == "queued" and statuses["s1"] == "queued" and statuses["s2"] == "queued"
 
 
+def test_tls_titles_name_the_check():
+    from app.runners.testssl import title
+    assert title({"id": "DNS_CAArecord", "finding": "--"}) == "TLS DNS_CAArecord: not set"
+    assert title({"id": "OCSP_stapling", "finding": "not offered"}) == "TLS OCSP_stapling: not offered"
+
+
 def test_same_domain_is_not_scanned_twice_at_once(monkeypatch):
     from app import jobs
     db = FakeDB([])

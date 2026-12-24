@@ -10,6 +10,12 @@ from ..proc import ToolError, run_tool
 KEEP = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 
 
+def title(f: dict) -> str:
+    """Name the check: testssl's text alone can be just "--" or "not offered"."""
+    detail = f["finding"].strip().strip("-").strip() or "not set"
+    return f"TLS {f['id']}: {detail}"[:300]
+
+
 def run(host: str, workdir: Path, name: str) -> list[dict]:
     """Return [{id, severity, finding, cve}] for notable TLS issues on <host>:443."""
     s = get_settings()
