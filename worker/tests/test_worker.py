@@ -182,6 +182,8 @@ class FakeDB:
             op, _, val = v.partition(".")
             if op == "eq" and str(row.get(k)) != val:
                 return False
+            if op == "is" and row.get(k) is not None:
+                return False
             if op == "in" and str(row.get(k)) not in val.strip("()").split(","):
                 return False
         return True
@@ -413,6 +415,35 @@ def test_poller_claims_oldest_and_counts(monkeypatch):
     jobs.recover_stale()
     statuses = {r["id"]: r["status"] for r in db.tables["scans"]}
     assert statuses["s0"] == "queued" and statuses["s1"] == "queued" and statuses["s2"] == "queued"
+
+
+def _finding(**kw):
+    return {"target_id": "t1", "host_id": "h1", "affected_url": "https://a.example", "cve_id": None,
+            "severity": "Low", "status": "New", "source": "testssl", **kw}
+
+
+def test_findings_saved_with_an_older_identity_are_updated_not_copied(monkeypatch, tmp_path):
+    """Older rows carry fingerprints from several formulas; match on the details."""
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p.db.tables["hosts"] = [{"id": "h1", "target_id": "t1", "ip": "93.184.216.34"},
+                            {"id": "h2", "target_id": "t1", "ip": "93.184.216.34"}]
+    p._upsert_hosts({"93.184.216.34": {"status": "Live"}})
+    p.db.tables["findings"] = [
+        {"id": "f1", "fingerprint": "old1", "occurrence_count": 3,
+         **_finding(title="CVE-1: nginx 1", cve_id="CVE-1", status="False Positive", host_id="h2")},
+        {"id": "f2", "fingerprint": "old2", **_finding(title="TLS: not offered", evidence="testssl.sh HSTS: not offered")},
+        {"id": "f3", "fingerprint": "old3", **_finding(title="Possible origin IP", host_id=None)},
+    ]
+    new = p._save_findings([
+        _finding(title="CVE-1: nginx 1", cve_id="CVE-1"),
+        _finding(title="TLS HSTS: not offered", evidence="testssl.sh HSTS: not offered"),
+        _finding(title="TLS OCSP_stapling: not offered", evidence="testssl.sh OCSP_stapling: not offered"),
+        _finding(title="Possible origin IP", host_id=None),
+    ])
+    rows = {r["id"]: r for r in p.db.tables["findings"]}
+    assert new == 1 and len(rows) == 4
+    assert rows["f1"]["occurrence_count"] == 4 and rows["f1"]["status"] == "False Positive"
+    assert rows["f2"]["title"] == "TLS HSTS: not offered"
 
 
 def test_tls_titles_name_the_check():
