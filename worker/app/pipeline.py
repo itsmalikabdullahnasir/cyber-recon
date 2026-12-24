@@ -698,13 +698,14 @@ class Pipeline:
             self.stage("nikto", "skipped", detail="no in-scope live hosts")
             return
         self.stage("nikto", "running", hosts=len(inscope))
-        rows, total = [], 0
+        rows, total, errors = [], 0, []
         for i, (name, p) in enumerate(inscope, 1):
             url = self._url_for(name, p)
             try:
                 items = nikto.run(url, self.workdir, self._safe(name))
             except Exception as e:
                 log.warning("nikto %s: %s", name, e)
+                errors.append(f"{name}: {str(e)[:200]}")
                 continue
             host_id = self.hosts[ip]["id"] if (ip := self._host_ip_for(p)) else None
             sub = self.subs.get(name)
@@ -721,7 +722,7 @@ class Pipeline:
                 })
             self.stage("nikto", "running", done=i, hosts=len(inscope), findings=total)
         n = self._save_findings(rows)
-        self.stage("nikto", "done", hosts=len(inscope), findings=n)
+        self.stage("nikto", "done", hosts=len(inscope), findings=n, **({"errors": errors[:10]} if errors else {}))
 
     def _apply_nmap(self, ip: str, result: dict) -> None:
         ports = result["ports"]
@@ -739,6 +740,9 @@ class Pipeline:
         if not rows:
             return 0
         for r in rows:
+            # The service role has no auth.uid(), so the column default stays NULL
+            # and RLS would hide the finding from the person who ran the scan.
+            r["owner_id"] = self.scan.get("requested_by")
             r["fingerprint"] = hashlib.sha256(
                 "\0".join([
                     str(r.get("target_id") or ""),

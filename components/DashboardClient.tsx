@@ -73,7 +73,7 @@ function NowScanning({ scan, queue, loading, error, onRetry }: {
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Now scanning</p>
           <p className={`mt-1 text-sm font-semibold ${scan ? "text-amber-200" : "text-muted"}`}>
-            {loading ? "Checking scan status…" : error ? "Couldn’t load scan status" : scan ? scan.input : queue.queued > 0 ? "Waiting for worker capacity" : "No scan running"}
+            {loading && !scan ? "Checking scan status…" : error ? "Couldn’t load scan status" : scan ? scan.input : queue.queued > 0 ? "Waiting for worker capacity" : "No scan running"}
           </p>
         </div>
         {error && (
@@ -82,7 +82,7 @@ function NowScanning({ scan, queue, loading, error, onRetry }: {
             <button type="button" onClick={onRetry} className="underline underline-offset-2 hover:text-rose-200">Retry</button>
           </div>
         )}
-        {scan && !error && !loading && (
+        {scan && !error && (
           <div className="ml-auto flex flex-wrap items-center gap-2 text-[11px]">
             <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-medium text-amber-300">
               {scan.stage ?? "starting"}
@@ -90,7 +90,7 @@ function NowScanning({ scan, queue, loading, error, onRetry }: {
             {host && <span className="font-mono text-amber-200/80">{host}</span>}
           </div>
         )}
-        {!error && !loading && queue.queued > 0 && (
+        {!error && queue.queued > 0 && (
           <div className="ml-auto text-[11px] text-muted-dim">
             {queue.queued.toLocaleString()} queued · {queue.running} running
           </div>
@@ -153,6 +153,7 @@ export function DashboardClient({
   const [scanSort, setScanSort] = useState("date-desc");
   const [visible, setVisible] = useState(20);
   const [visibleScanResults, setVisibleScanResults] = useState(20);
+  const [visibleRecent, setVisibleRecent] = useState(6);
   const [findings] = useState<Finding[]>(findingsInit);
   const [scans, setScans] = useState<Scan[]>(scansInit);
   const [runningScan, setRunningScan] = useState<Scan | null>(runningScanInit);
@@ -168,6 +169,7 @@ export function DashboardClient({
   const [scanSummaries, setScanSummaries] = useState<ScanSummary[]>([]);
   const [, setScanLifecycle] = useState<ScanLifecycle[]>([]);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<{ id: string; text: string; kind: "ok" | "err" }[]>([]);
   const scanStatus = useRef<Map<string, string>>(new Map(scansInit.map((s) => [s.id, s.status])));
@@ -244,11 +246,13 @@ export function DashboardClient({
     retryingMetric.current = null;
   };
 
-  const scheduleRefresh = () => {
+  // Live events are grouped (1.5 s); a click on Refresh runs straight away.
+  const scheduleRefresh = (delay = 1500) => {
     if (document.visibilityState !== "visible") return;
     refreshPending.current = true;
     setRunningScanLoading(true);
     if (refreshTimer.current) return;
+    if (delay === 0) setRefreshing(true);
     refreshTimer.current = setTimeout(async () => {
       refreshTimer.current = null;
       if (!refreshPending.current) return;
@@ -259,6 +263,7 @@ export function DashboardClient({
         supabase.rpc("get_scan_summaries"),
         supabase.rpc("get_scan_lifecycle"),
       ]);
+      setRefreshing(false);
       if (error || !data) {
         setDataError(error?.message ?? "The database returned no dashboard data");
         setRunningScanError(error?.message ?? "The database returned no dashboard data");
@@ -300,7 +305,7 @@ export function DashboardClient({
       setLastUpdated(new Date().toISOString());
       applyDashboardTotals(dashboard.totals);
       setRunningScanLoading(false);
-    }, 1500);
+    }, delay);
   };
   useEffect(() => {
     scheduleRefreshRef.current = scheduleRefresh;
@@ -475,14 +480,17 @@ export function DashboardClient({
   }, [scans]);
   const scanSeries = scanSeriesOverride ?? derivedScanSeries;
 
+  const summaryById = useMemo(() => new Map(scanSummaries.map((item) => [item.scan_id, item])), [scanSummaries]);
+  const assignTargets = useMemo(() => targetsAll.filter((t) => !t.is_console).map((t) => ({ id: t.id, name: t.name })), [targetsAll]);
+
   const scanRiskById = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of scans) {
-      const summary = scanSummaries.find((item) => item.scan_id === s.id);
+      const summary = summaryById.get(s.id);
       m.set(s.id, summary?.risk_score ?? scanRiskScore(hostsByScan.get(s.id) ?? [], findingsByScan.get(s.id) ?? []));
     }
     return m;
-  }, [scans, scanSummaries, hostsByScan, findingsByScan]);
+  }, [scans, summaryById, hostsByScan, findingsByScan]);
 
   const filteredScans = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
@@ -500,15 +508,15 @@ export function DashboardClient({
     base.sort((a, b) => {
       if (key === "risk") return ((scanRiskById.get(a.id) ?? 0) - (scanRiskById.get(b.id) ?? 0)) * dir;
       if (key === "findings") {
-        const aCount = scanSummaries.find((item) => item.scan_id === a.id)?.finding_count ?? findingsByScan.get(a.id)?.length ?? 0;
-        const bCount = scanSummaries.find((item) => item.scan_id === b.id)?.finding_count ?? findingsByScan.get(b.id)?.length ?? 0;
+        const aCount = summaryById.get(a.id)?.finding_count ?? findingsByScan.get(a.id)?.length ?? 0;
+        const bCount = summaryById.get(b.id)?.finding_count ?? findingsByScan.get(b.id)?.length ?? 0;
         return (aCount - bCount) * dir;
       }
       if (key === "group") return (targetNameById.get(a.target_id) ?? "").localeCompare(targetNameById.get(b.target_id) ?? "") * dir;
       return a.created_at.localeCompare(b.created_at) * dir; // date
     });
     return base;
-  }, [scans, debouncedSearch, scanSort, scanRiskById, findingsByScan, scanSummaries, targetNameById]);
+  }, [scans, debouncedSearch, scanSort, scanRiskById, findingsByScan, summaryById, targetNameById]);
 
   useEffect(() => {
     // This resets pagination when filters change; it intentionally synchronizes
@@ -520,7 +528,6 @@ export function DashboardClient({
 
   return (
     <div className="flex flex-col gap-6">
-      <DeploymentHealth health={deploymentHealth as Parameters<typeof DeploymentHealth>[0]["health"]} quality={dataQuality as Parameters<typeof DeploymentHealth>[0]["quality"]} />
       {/* Hero */}
       <div className="relative overflow-hidden rounded-2xl border border-white/5 bg-surface p-6">
         <div className="pointer-events-none absolute inset-0 grid-bg opacity-60" />
@@ -531,7 +538,7 @@ export function DashboardClient({
               Welcome back, <span className="gradient-text">{userName.split("@")[0]}</span>
             </h2>
             <p className="mt-1 text-xs text-muted">
-              {counts.targets} targets · {counts.hosts} hosts · {counts.findings} findings
+              {fmt(counts.targets)} targets · {fmt(counts.hosts)} hosts · {fmt(counts.findings)} findings
               {(activeScans ?? 0) > 0 && (
                 <span className="ml-2 inline-flex items-center gap-1.5 text-amber-400">
                   <span className="pulse-dot inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />
@@ -542,14 +549,15 @@ export function DashboardClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => scheduleRefresh()} className="rounded-lg border border-white/10 px-3 py-2 text-[11px] text-muted hover:text-foreground">Refresh data</button>
+            <button type="button" disabled={refreshing} onClick={() => scheduleRefresh(0)} className="btn">{refreshing ? "Refreshing…" : "Refresh"}</button>
             <EncryptButton text="Launch a scan" onClick={() => router.push("/console")} />
           </div>
         </div>
         <p className="relative mt-3 text-[10px] text-muted-dim">
-          {dataError ? `Data refresh failed: ${dataError}` : lastUpdated ? `Last updated ${timeAgo(lastUpdated)}` : "Loading live data…"}
+          {dataError ? `Data refresh failed: ${dataError}` : lastUpdated ? `Last updated ${timeAgo(lastUpdated)}` : "Live — updates by itself while scans run"}
         </p>
       </div>
+      {(runningScan || queueState.queued > 0 || runningScanError) && (
       <NowScanning
         scan={runningScan}
         queue={queueState}
@@ -566,28 +574,14 @@ export function DashboardClient({
             });
         }}
       />
-
-      <div className="card grid grid-cols-2 gap-3 p-4 sm:grid-cols-4">
-        {[
-          ["Queued", queueState.queued, "text-indigo-300"],
-          ["Running", queueState.running, "text-amber-300"],
-          ["Completed", queueState.done, "text-emerald-300"],
-          ["Failed", queueState.failed, "text-rose-300"],
-        ].map(([label, value, color]) => (
-          <div key={label} className="rounded-lg border border-white/5 bg-background/30 px-3 py-2">
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">{label}</p>
-            <p className={`mt-1 text-lg font-bold ${color}`}>{Number(value).toLocaleString()}</p>
-          </div>
-        ))}
-      </div>
-      <DashboardQueue queue={queueState} scans={scans} onRefresh={() => scheduleRefresh()} />
+      )}
 
       {/* KPI row */}
       <div className="animate-fade-in grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Targets" value={counts.targets} error={countErrors.targets} loading={countLoading} onRetry={() => void retryMetric("targets")} color="#a855f7" series={[1, 2, 2, 3, counts.targets ?? 0]} />
-        <KpiCard label="Live hosts" value={liveHosts} error={countErrors.liveHosts} loading={countLoading} onRetry={() => void retryMetric("liveHosts")} sub={counts.hosts === null ? undefined : `${counts.hosts} total`} color="#d946ef" series={[2, 3, 5, 4, liveHosts ?? 0]} />
-        <KpiCard label="Findings" value={displayedFindings} error={countErrors.findings} loading={countLoading} onRetry={() => void retryMetric("findings")} sub={criticalFindings === null ? undefined : `${criticalFindings} crit/high`} color="#ec4899" accent={(criticalFindings ?? 0) > 0} series={scanSeries} />
-        <KpiCard label="Scan queue" value={activeScans} error={countErrors.activeScans} loading={countLoading} onRetry={() => void retryMetric("activeScans")} sub={counts.scans === null ? undefined : `${queueState.running} running · ${counts.scans} total`} color="#f59e0b" live={queueState.running > 0} series={scanSeries} />
+        <KpiCard label="Targets" value={counts.targets} error={countErrors.targets} loading={countLoading} onRetry={() => void retryMetric("targets")} color="#a855f7" />
+        <KpiCard label="Live hosts" value={liveHosts} error={countErrors.liveHosts} loading={countLoading} onRetry={() => void retryMetric("liveHosts")} sub={counts.hosts === null ? undefined : `${fmt(counts.hosts)} total`} color="#d946ef" />
+        <KpiCard label="Findings" value={displayedFindings} error={countErrors.findings} loading={countLoading} onRetry={() => void retryMetric("findings")} sub={criticalFindings === null ? undefined : `${fmt(criticalFindings)} critical or high`} color="#ec4899" accent={(criticalFindings ?? 0) > 0} />
+        <KpiCard label="Active scans" value={activeScans} error={countErrors.activeScans} loading={countLoading} onRetry={() => void retryMetric("activeScans")} sub={counts.scans === null ? undefined : `${queueState.running} running · ${fmt(counts.scans)} all time`} color="#f59e0b" live={queueState.running > 0} series={scanSeries} />
       </div>
 
       {/* Charts */}
@@ -600,7 +594,7 @@ export function DashboardClient({
         activity24h={scanActivity24h}
       />
 
-      <FindingsWorkbench findings={findings} />
+      <DashboardQueue queue={queueState} scans={scans} onRefresh={() => scheduleRefresh(0)} />
 
       {/* Live scan feed */}
       {scans.length > 0 && (
@@ -626,7 +620,7 @@ export function DashboardClient({
                 <option value="group-asc">Group (A → Z)</option>
                 <option value="group-desc">Group (Z → A)</option>
               </select>
-              <span className="text-[10px] text-muted-dim">{filteredScans.length} shown</span>
+              <span className="text-[10px] text-muted-dim">{Math.min(visibleRecent, filteredScans.length)} of latest {filteredScans.length}</span>
               <Link href="/console" className="text-[10px] text-accent hover:text-accent-dim">
                 Open console →
               </Link>
@@ -638,20 +632,27 @@ export function DashboardClient({
             </p>
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
-            {filteredScans.slice(0, 20).map((s) => (
+            {filteredScans.slice(0, visibleRecent).map((s) => (
               <DashboardScanRow
                 key={s.id}
                 scan={s}
-                assignTargets={targets.map((target) => ({ id: target.id, name: target.name }))}
+                assignTargets={assignTargets}
                 scanHosts={hostsByScan.get(s.id) ?? []}
                 scanFindings={findingsByScan.get(s.id) ?? []}
-                scanSummary={scanSummaries.find((item) => item.scan_id === s.id)}
+                scanSummary={summaryById.get(s.id)}
               />
             ))}
             </div>
           )}
+          {filteredScans.length > visibleRecent && (
+            <button type="button" onClick={() => setVisibleRecent((v) => v + 10)} className="btn mx-auto mt-4 flex">
+              Show more scans
+            </button>
+          )}
         </div>
       )}
+
+      <FindingsWorkbench findings={findings} />
 
       {/* Targets + activity */}
       <div className="flex flex-col gap-4 lg:flex-row lg:gap-5">
@@ -692,10 +693,10 @@ export function DashboardClient({
                   <DashboardScanRow
                     key={`result-${scan.id}`}
                     scan={scan}
-                    assignTargets={targets.map((target) => ({ id: target.id, name: target.name }))}
+                    assignTargets={assignTargets}
                     scanHosts={hostsByScan.get(scan.id) ?? []}
                     scanFindings={findingsByScan.get(scan.id) ?? []}
-                    scanSummary={scanSummaries.find((item) => item.scan_id === scan.id)}
+                    scanSummary={summaryById.get(scan.id)}
                   />
                 ))}
               </div>
@@ -768,9 +769,12 @@ export function DashboardClient({
         </div>
       </div>
 
+      <DeploymentHealth health={deploymentHealth as Parameters<typeof DeploymentHealth>[0]["health"]} quality={dataQuality as Parameters<typeof DeploymentHealth>[0]["quality"]} />
+
       <Link
         href="/targets/new"
-        className="fixed bottom-6 right-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-accent text-2xl font-bold text-black shadow-[0_0_24px_rgba(168,85,247,0.4)] transition-all hover:scale-110"
+        aria-label="Add target"
+        className="fixed bottom-6 right-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-accent text-2xl font-bold text-white shadow-[0_0_24px_rgba(168,85,247,0.4)] transition-all hover:scale-110"
       >
         +
       </Link>
@@ -780,10 +784,10 @@ export function DashboardClient({
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`animate-slide-in flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur ${
+            className={`animate-slide-in flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl ${
               t.kind === "ok"
-                ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-200"
-                : "border-rose-500/30 bg-rose-500/15 text-rose-200"
+                ? "border-emerald-500/40 bg-surface-raised text-emerald-300"
+                : "border-rose-500/40 bg-surface-raised text-rose-300"
             }`}
           >
             {t.text}
@@ -797,7 +801,7 @@ export function DashboardClient({
 function KpiCard({
   label, value, sub, color, series, accent, live, loading, error, onRetry,
 }: {
-  label: string; value: number | null; sub?: string; color: string; series: number[]; accent?: boolean; live?: boolean;
+  label: string; value: number | null; sub?: string; color: string; series?: number[]; accent?: boolean; live?: boolean;
   loading?: boolean; error?: string | null; onRetry?: () => void;
 }) {
   return (
@@ -812,15 +816,21 @@ function KpiCard({
             <button type="button" onClick={onRetry} title={error} className="text-sm font-medium text-rose-300 hover:text-rose-200">
               — <span className="text-[10px] underline underline-offset-2">retry</span>
             </button>
-          ) : value}
+          ) : fmt(value)}
         </span>
-        <div className="h-8 w-20 opacity-80">
-          <AreaChart points={series.length ? series : [0, 0]} height={32} color={color} />
-        </div>
+        {series?.some((point) => point > 0) && (
+          <div className="h-8 w-20 opacity-80" title="Scans per hour, last 24 hours">
+            <AreaChart points={series} height={32} color={color} />
+          </div>
+        )}
       </div>
       {sub && <p className="mt-1 text-[10px] text-muted-dim">{sub}</p>}
     </div>
   );
+}
+
+function fmt(value: number | null | undefined) {
+  return value === null || value === undefined ? "—" : value.toLocaleString();
 }
 
 function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {

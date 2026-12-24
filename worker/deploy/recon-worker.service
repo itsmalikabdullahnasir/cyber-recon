@@ -20,8 +20,8 @@ Restart=on-failure
 RestartSec=5
 
 # Keep the box responsive: tools are killed before the OS starts thrashing.
-MemoryHigh=700M
-MemoryMax=850M
+MemoryHigh=8G
+MemoryMax=10G
 CPUWeight=50
 # Kill nmap/nuclei children too when the service stops.
 KillMode=control-group

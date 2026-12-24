@@ -26,6 +26,10 @@ def run(url: str, workdir: Path, name: str) -> list[dict]:
     if result.inactive and not out.exists():
         raise ToolError(f"no output in {s.waf_inactivity_timeout}s — target likely behind a WAF/Cloudflare")
     if not out.exists():
+        # Old nikto releases have no JSON output and exit with an error. Report
+        # that instead of showing a scan that never ran as "no findings".
+        if result.returncode != 0 or "ERROR:" in result.stderr_tail:
+            raise ToolError(f"nikto failed: {result.stderr_tail.strip()[-300:] or f'exit code {result.returncode}'}")
         return []
     try:
         data = json.loads(out.read_text(encoding="utf-8", errors="replace") or "{}")

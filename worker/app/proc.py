@@ -101,6 +101,20 @@ def _outsize(path: Path) -> int:
         return 0
 
 
+def edge_cdn(row: dict) -> str | None:
+    """CDN/WAF name for an httpx or dnsx JSON row, or None.
+
+    ProjectDiscovery tools also fill cdn_name for ordinary cloud hosting (AWS,
+    Azure, Google, Oracle...) with type "cloud". Those IPs are the real server,
+    not a shared edge, so they must stay eligible for port scanning.
+    """
+    name = str(row.get("cdn_name") or row.get("cdn-name") or "").strip().lower()
+    kind = str(row.get("cdn_type") or row.get("cdn-type") or "").strip().lower()
+    if kind == "cloud" or not (name or row.get("cdn")):
+        return None
+    return name or "unknown"
+
+
 def write_list(path: Path, items: list[str]) -> Path:
     """Write one validated item per line, for tools that take -l <file>."""
     path.write_text("".join(f"{item}\n" for item in items), encoding="ascii")

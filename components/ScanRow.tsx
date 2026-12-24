@@ -210,9 +210,6 @@ export function ScanRow({
           )}
         </div>
       )}
-      <p className="mt-2 text-[10px] text-muted-dim">
-        Last update: {Number.isFinite(lastUpdate) ? new Date(lastUpdate).toLocaleString() : "unknown"}
-      </p>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span
           className={`rounded border px-2 py-1 text-[10px] font-semibold uppercase ${
@@ -226,7 +223,7 @@ export function ScanRow({
         <span className="font-mono text-[15px] font-semibold">{scan.input}</span>
         <span
           className={`rounded px-2 py-1 text-[11px] font-semibold uppercase ${
-            displayStatus === "done"
+            displayStatus === "done" || displayStatus === "completed"
               ? "text-emerald-400"
               : displayStatus === "stopped"
                 ? "text-zinc-400"
@@ -336,7 +333,11 @@ export function ScanRow({
             {busy ? "…" : scan.status === "done" ? "↻ Re-scan" : "↻ Resume"}
           </button>
         )}
-        {duration && <span className="ml-auto text-[11px] text-muted-dim">⏱ {duration}</span>}
+        <span className="ml-auto text-[11px] text-muted-dim">
+          {running && Number.isFinite(lastUpdate) ? `updated ${new Date(lastUpdate).toLocaleTimeString()}` : ""}
+          {running && duration ? " · " : ""}
+          {duration ? `⏱ ${duration}` : ""}
+        </span>
       </div>
     </div>
   );

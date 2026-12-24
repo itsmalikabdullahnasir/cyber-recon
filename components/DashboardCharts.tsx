@@ -24,6 +24,7 @@ export function DashboardCharts({
   const [range, setRange] = useState<"24h" | "7d" | "30d">("7d");
   const points = useMemo(() => range === "24h" ? activity24h : activity.slice(range === "7d" ? -7 : -30), [activity, activity24h, range]);
   const max = Math.max(1, ...points.map((point) => point.done + point.failed + point.running + point.queued));
+  const periodTotal = points.reduce((sum, point) => sum + point.done + point.failed + point.running + point.queued, 0);
   return (
     <div className="animate-fade-in grid grid-cols-1 gap-3 lg:grid-cols-3">
       <div className="card card-hover p-5">
@@ -40,12 +41,15 @@ export function DashboardCharts({
         <div className="mb-3 flex items-center justify-between">
           <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Scan activity · {range}</p>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-muted-dim">{scanCount} total</span>
+            <span className="text-[10px] text-muted-dim">{scanCount?.toLocaleString() ?? "—"} all time</span>
             <select value={range} onChange={(event) => setRange(event.target.value as typeof range)} className="rounded border border-white/10 bg-background px-1.5 py-1 text-[10px]">
               <option value="24h">24h</option><option value="7d">7d</option><option value="30d">30d</option>
             </select>
           </div>
         </div>
+        {periodTotal === 0 ? (
+          <p className="flex h-[120px] items-center justify-center text-xs text-muted-dim">No scans in this period</p>
+        ) : (
         <div className="flex h-[120px] items-end gap-1">
           {points.map((point) => {
             const total = point.done + point.failed + point.running + point.queued;
@@ -57,6 +61,7 @@ export function DashboardCharts({
             );
           })}
         </div>
+        )}
         <div className="mt-2 flex gap-3 text-[10px] text-muted-dim"><span>■ completed/active</span><span className="text-rose-300">● failed</span></div>
       </div>
 

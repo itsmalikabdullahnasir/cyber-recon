@@ -35,16 +35,20 @@ type DashboardData = {
 export default async function DashboardPage() {
   const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-
-  const { data: rpcData } = await supabase.rpc("get_dashboard_data");
-  const [{ data: healthData }, { data: qualityData }] = await Promise.all([
+  // Run together: the queries are protected by RLS, so nothing leaks if the
+  // user check fails and we redirect.
+  const [
+    { data: { user } },
+    { data: rpcData },
+    { data: healthData },
+    { data: qualityData },
+  ] = await Promise.all([
+    supabase.auth.getUser(),
+    supabase.rpc("get_dashboard_data"),
     supabase.rpc("get_database_health"),
     supabase.rpc("get_findings_data_quality"),
   ]);
+  if (!user) redirect("/login");
   if (rpcData) {
     const dashboard = rpcData as DashboardData;
     return (
