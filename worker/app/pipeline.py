@@ -80,6 +80,7 @@ class Pipeline:
         # name -> subdomain row, ip -> host row (kept in sync with the DB)
         self.subs: dict[str, dict] = {}
         self.hosts: dict[str, dict] = {}
+        self.host_alias: dict[str, str] = {}  # id of an old duplicate host row -> id we use
         self.findings_new = 0
         self.findings_updated = 0
         # Stages can run side by side; this guards the shared state above.
@@ -539,7 +540,9 @@ class Pipeline:
         for i in range(0, len(missing), 50):
             for row in self.db.select_all(table, {"target_id": f"eq.{self.target_id}",
                                                   column: f"in.({','.join(missing[i:i + 50])})"}):
-                into.setdefault(row[column].lower(), row)
+                kept = into.setdefault(row[column].lower(), row)
+                if table == "hosts" and kept["id"] != row["id"]:
+                    self.host_alias[row["id"]] = kept["id"]
 
     def _write_subs(self, updates: dict[str, dict]) -> None:
         """updates: name -> columns. Inserts new names, upserts existing by id."""
@@ -842,6 +845,32 @@ class Pipeline:
             "status": "Live" if ports else self.hosts.get(ip, {}).get("status", "Filtered"),
         }})
 
+    def _identity(self, r: dict) -> tuple:
+        """What makes a finding "the same one": server, address, CVE and title."""
+        title = r.get("title") or ""
+        if title.startswith("TLS: ") and (m := re.match(r"testssl\.sh ([^:\s]+): (.*)", r.get("evidence") or "", re.S)):
+            title = testssl.title({"id": m[1], "finding": m[2]})  # titles before the check was named
+        host_id = r.get("host_id")
+        return (self.host_alias.get(host_id, host_id), r.get("affected_url") or "", r.get("cve_id") or "", title)
+
+    def _known_findings(self, rows: list[dict]) -> dict[tuple, dict]:
+        """Saved findings for the servers in these rows, by identity.
+
+        Compared on the details because older rows have fingerprints made with
+        different formulas, so matching on those copied every old finding.
+        """
+        hosts = {r["host_id"] for r in rows if r.get("host_id")}
+        ids = sorted(hosts | {old for old, kept in self.host_alias.items() if kept in hosts})
+        filters = [{"host_id": f"in.({','.join(ids[i:i + 50])})"} for i in range(0, len(ids), 50)]
+        if any(not r.get("host_id") for r in rows):
+            filters.append({"host_id": "is.null"})
+        known: dict[tuple, dict] = {}
+        for f in filters:
+            for row in self.db.select_all("findings", {"target_id": f"eq.{self.target_id}", **f},
+                                          "id,host_id,affected_url,cve_id,title,evidence,occurrence_count"):
+                known.setdefault(self._identity(row), row)
+        return known
+
     def _save_findings(self, rows: list[dict]) -> int:
         """Upsert stable findings while preserving user-managed lifecycle fields."""
         with self._lock:
@@ -864,32 +893,24 @@ class Pipeline:
                 ]).encode()
             ).hexdigest()
         rows = list({r["fingerprint"]: r for r in rows}.values())
-        existing = set()
-        for chunk in range(0, len(rows), 50):
-            fps = ",".join(r["fingerprint"] for r in rows[chunk:chunk + 50])
-            existing |= {
-                (r["fingerprint"], r["id"], r.get("occurrence_count") or 1)
-                for r in self.db.select("findings", {"fingerprint": f"in.({fps})"}, "id,fingerprint,occurrence_count")
-            }
-        existing_by_fingerprint = {fingerprint: (row_id, count) for fingerprint, row_id, count in existing}
-        new = [r for r in rows if r["fingerprint"] not in existing_by_fingerprint]
+        known = self._known_findings(rows)
+        new = [r for r in rows if self._identity(r) not in known]
         self.findings_updated += len(rows) - len(new)
         seen_at = now_iso()
         seen_again = []
         for r in rows:
-            match = existing_by_fingerprint.get(r["fingerprint"])
+            match = known.get(self._identity(r))
             if not match:
                 r["first_seen_at"] = seen_at
                 r["last_seen_at"] = seen_at
                 r["occurrence_count"] = 1
                 continue
-            row_id, count = match
             seen_again.append({
-                "id": row_id,
+                "id": match["id"],
                 "target_id": r["target_id"],
                 "title": r["title"],
                 "last_seen_at": seen_at,
-                "occurrence_count": count + 1,
+                "occurrence_count": (match.get("occurrence_count") or 1) + 1,
                 "evidence": r.get("evidence"),
                 "remediation": r.get("remediation"),
                 "cvss": r.get("cvss"),
