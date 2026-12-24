@@ -84,7 +84,7 @@ export function ScanLauncher({
       <div className="rounded-xl border border-white/5 bg-surface p-4">
         <h3 className="text-sm font-semibold">Run recon on the VM</h3>
         <p className="mt-0.5 text-[11px] text-muted-dim">
-          The scan runs on your Oracle recon box and streams results back here. One scan at a time.
+          The scan runs on your Oracle recon box and streams results back here.
         </p>
 
         <input

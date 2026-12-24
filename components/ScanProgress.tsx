@@ -99,14 +99,14 @@ export function ScanProgress() {
   return (
     <Link
       href="/console"
-      title={`${active.toLocaleString()} queued or running; ${counts.done.toLocaleString()} done`}
-      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+      title={`${counts.running} running, ${counts.queued.toLocaleString()} waiting, ${counts.done.toLocaleString()} finished`}
+      className={`flex items-center gap-2 whitespace-nowrap rounded-lg border px-2.5 py-1.5 ${
         active > 0 ? "border-amber-500/30 bg-amber-500/10" : "border-emerald-500/30 bg-emerald-500/10"
       }`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${active > 0 ? "animate-pulse bg-amber-400" : "bg-emerald-400"}`} />
       <span className={`text-[11px] font-medium ${active > 0 ? "text-amber-300" : "text-emerald-300"}`}>
-        Queue: {active.toLocaleString()} active
+        {active > 0 ? `${active.toLocaleString()} active` : "Idle"}
       </span>
     </Link>
   );

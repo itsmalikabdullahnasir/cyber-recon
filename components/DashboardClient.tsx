@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
-import type { Target, Host, Finding, Activity, Scan } from "@/lib/types";
+import type { Target, TargetStats, Host, Finding, Activity, Scan } from "@/lib/types";
 import { TargetCard } from "@/components/TargetCard";
 import { SearchBar } from "@/components/SearchBar";
 import { FilterChips } from "@/components/FilterChips";
@@ -13,6 +13,8 @@ import { createClient } from "@/lib/supabase/client";
 import { AreaChart } from "@/components/charts";
 import { DashboardQueue } from "@/components/DashboardQueue";
 import { FindingsWorkbench } from "@/components/FindingsWorkbench";
+import { LocalTime, TimeAgo } from "@/components/LocalTime";
+import { STAGE_LABELS } from "@/lib/stages";
 import dynamic from "next/dynamic";
 import { DeploymentHealth } from "@/components/DeploymentHealth";
 
@@ -54,17 +56,14 @@ type ScanLifecycle = {
   queue_position: number | null;
 };
 
-function NowScanning({ scan, queue, loading, error, onRetry }: {
-  scan: Scan | null;
+function NowScanning({ scans, queue, loading, error, onRetry }: {
+  scans: Scan[];
   queue: { queued: number; running: number; done: number; failed: number };
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
 }) {
-  const stage = scan?.stage ? scan.stages?.[scan.stage] : null;
-  const host = stage && typeof stage === "object"
-    ? ["host", "ip", "current_host", "current_ip", "target"].map((key) => stage[key]).find((value) => typeof value === "string")
-    : null;
+  const scan = scans[0] ?? null;
 
   return (
     <div className={`rounded-xl border p-4 ${scan ? "border-amber-500/30 bg-amber-500/[0.08]" : "border-white/5 bg-surface"}`}>
@@ -73,7 +72,7 @@ function NowScanning({ scan, queue, loading, error, onRetry }: {
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Now scanning</p>
           <p className={`mt-1 text-sm font-semibold ${scan ? "text-amber-200" : "text-muted"}`}>
-            {loading && !scan ? "Checking scan status…" : error ? "Couldn’t load scan status" : scan ? scan.input : queue.queued > 0 ? "Waiting for worker capacity" : "No scan running"}
+            {loading && !scan ? "Checking scan status…" : error ? "Couldn’t load scan status" : scan ? `${scans.length} scan${scans.length === 1 ? "" : "s"} running` : queue.queued > 0 ? "Waiting for the worker" : "No scan running"}
           </p>
         </div>
         {error && (
@@ -83,11 +82,13 @@ function NowScanning({ scan, queue, loading, error, onRetry }: {
           </div>
         )}
         {scan && !error && (
-          <div className="ml-auto flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-medium text-amber-300">
-              {scan.stage ?? "starting"}
-            </span>
-            {host && <span className="font-mono text-amber-200/80">{host}</span>}
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {scans.map((item) => (
+              <Link key={item.id} href={`/scans/${item.id}`} className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-200 hover:bg-amber-500/20">
+                <span className="font-mono font-medium">{item.input}</span>
+                <span className="text-amber-300/80"> · {item.stage ? STAGE_LABELS[item.stage] ?? item.stage : "starting"}</span>
+              </Link>
+            ))}
           </div>
         )}
         {!error && queue.queued > 0 && (
@@ -117,6 +118,7 @@ export function DashboardClient({
   userName,
   deploymentHealth,
   dataQuality,
+  targetStats = [],
 }: {
   targets: Target[];
   hosts: Host[];
@@ -143,6 +145,7 @@ export function DashboardClient({
   userName: string;
   deploymentHealth?: Record<string, unknown> | null;
   dataQuality?: Record<string, unknown> | null;
+  targetStats?: TargetStats[];
 }) {
   // Hide the hidden Scan Console bucket (works even before migration 2 adds the column).
   const targets = targetsAll.filter((t) => !t.is_console);
@@ -405,9 +408,9 @@ export function DashboardClient({
     return Array.from(cats.entries()).sort((a, b) => b[1] - a[1]);
   }, [targets]);
 
-  // Real per-group risk (0–100) from the group's hosts' risk_score + finding
-  // severity — the same score shown on scan cards, so the filter matches the UI.
-  const groupRisk = (id: string) => scanRiskScore(hostsByTarget.get(id) ?? [], findingsByTarget.get(id) ?? []);
+  const statsById = useMemo(() => new Map(targetStats.map((item) => [item.target_id, item])), [targetStats]);
+  // Risk (0–100) over all of the target's hosts and open findings.
+  const groupRisk = (id: string) => statsById.get(id)?.risk_score ?? 0;
 
   const filtered = useMemo(() => {
     let result = targets;
@@ -434,8 +437,12 @@ export function DashboardClient({
     }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targets, filter, risk, debouncedSearch, hostsByTarget, findingsByTarget, scansByTarget]);
+  }, [targets, filter, risk, debouncedSearch, hostsByTarget, findingsByTarget, scansByTarget, statsById]);
 
+  const runningScans = useMemo(() => {
+    const running = scans.filter((scan) => scan.status === "running");
+    return running.length || !runningScan ? running : [runningScan];
+  }, [scans, runningScan]);
   const liveHosts = counts.liveHosts;
   const criticalFindings = counts.criticalFindings;
   const activeScans = counts.activeScans;
@@ -455,9 +462,12 @@ export function DashboardClient({
 
   const displayedFindings = counts.findings ?? (findings.length || null);
   const severityData = useMemo(() => {
-    return Object.entries(displayedSeverity)
-      .filter((entry): entry is [string, number] => entry[1] !== null)
-      .map(([label, value]) => ({ label, value, color: SEVERITY_COLORS[label] }));
+    // Worst first; the database returns the keys in its own order.
+    return ["Critical", "High", "Medium", "Low", "Info"]
+      .flatMap((label) => {
+        const value = displayedSeverity[label];
+        return value === null || value === undefined ? [] : [{ label, value, color: SEVERITY_COLORS[label] }];
+      });
   }, [displayedSeverity]);
 
   const riskScore = useMemo(() => {
@@ -540,9 +550,8 @@ export function DashboardClient({
             <p className="mt-1 text-xs text-muted">
               {fmt(counts.targets)} targets · {fmt(counts.hosts)} hosts · {fmt(counts.findings)} findings
               {(activeScans ?? 0) > 0 && (
-                <span className="ml-2 inline-flex items-center gap-1.5 text-amber-400">
-                  <span className="pulse-dot inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />
-                  {activeScans ?? "—"} active scan{(activeScans ?? 0) > 1 ? "s" : ""}
+                <span className="text-amber-400">
+                  {" · "}{activeScans} active scan{(activeScans ?? 0) > 1 ? "s" : ""}
                 </span>
               )}
             </p>
@@ -554,12 +563,12 @@ export function DashboardClient({
           </div>
         </div>
         <p className="relative mt-3 text-[10px] text-muted-dim">
-          {dataError ? `Data refresh failed: ${dataError}` : lastUpdated ? `Last updated ${timeAgo(lastUpdated)}` : "Live — updates by itself while scans run"}
+          {dataError ? `Data refresh failed: ${dataError}` : lastUpdated ? <>Last updated <LocalTime value={lastUpdated} show="time" /></> : "Live — updates by itself while scans run"}
         </p>
       </div>
-      {(runningScan || queueState.queued > 0 || runningScanError) && (
+      {(runningScans.length > 0 || queueState.queued > 0 || runningScanError) && (
       <NowScanning
-        scan={runningScan}
+        scans={runningScans}
         queue={queueState}
         loading={runningScanLoading}
         error={runningScanError}
@@ -722,7 +731,7 @@ export function DashboardClient({
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {filtered.slice(0, visible).map((t) => (
                   <div key={t.id} className="card-hover rounded-2xl">
-                    <TargetCard target={t} hosts={hostsByTarget.get(t.id) ?? []} findings={findingsByTarget.get(t.id) ?? []} />
+                    <TargetCard target={t} stats={statsById.get(t.id)} />
                   </div>
                 ))}
               </div>
@@ -759,7 +768,7 @@ export function DashboardClient({
                         <span className="font-medium">{a.user_name ?? "system"}</span> <span className="text-muted">{a.action}</span>
                       </p>
                       {a.detail && <p className="mt-0.5 text-[10px] text-muted-dim line-clamp-1">{a.detail}</p>}
-                      <p className="mt-0.5 font-mono text-[10px] text-muted-dim">{timeAgo(a.created_at)}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-muted-dim"><TimeAgo value={a.created_at} /></p>
                     </div>
                   </div>
                 ))
@@ -842,13 +851,4 @@ function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {
     map.set(k, list);
   }
   return map;
-}
-
-function timeAgo(date: string) {
-  const diff = Math.floor((Date.now() - new Date(date).getTime()) / 1000);
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(date).toLocaleDateString();
 }

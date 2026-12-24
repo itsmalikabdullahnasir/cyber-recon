@@ -2,12 +2,15 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { Target, Host, Finding, Subdomain, ScopeEntry, Scan, WebScreenshot } from "@/lib/types";
+import type { Target, TargetStats, TargetStatus, Host, Finding, Subdomain, ScopeEntry, Scan, WebScreenshot } from "@/lib/types";
+import { createClient } from "@/lib/supabase/client";
+import { LocalTime } from "@/components/LocalTime";
+import { RiskBar, highestLikelihood } from "@/components/RiskBar";
 import { VisualHistory } from "@/components/VisualHistory";
 import { ScopeManager } from "@/components/ScopeManager";
 import { ScanLauncher } from "@/components/ScanLauncher";
 import { ReconResults } from "@/components/ReconResults";
-import { STATUS_COLORS, CATEGORY_ICONS, LIKELIHOOD_ORDER } from "@/lib/types";
+import { STATUS_COLORS, CATEGORY_ICONS, TARGET_STATUSES } from "@/lib/types";
 import { LikelihoodBadge } from "@/components/LikelihoodBadge";
 import { HostsTab } from "@/components/HostsTab";
 import { FindingsTab } from "@/components/FindingsTab";
@@ -32,25 +35,43 @@ import {
 type Tab = "assets" | "hosts" | "findings" | "notes" | "overview" | "subdomains" | "shodan" | "cvss" | "recon" | "security" | "infra" | "vm";
 
 export function TargetDetailClient({
-  target, hosts, findings, subdomains, subdomainCount, scopeEntries, scans, screenshots,
+  target, stats, hosts, findings, subdomains, subdomainCount, scopeEntries, scans, screenshots,
 }: {
-  target: Target; hosts: Host[]; findings: Finding[]; subdomains: Subdomain[];
+  target: Target; stats: TargetStats | null; hosts: Host[]; findings: Finding[]; subdomains: Subdomain[];
   subdomainCount: number;
   scopeEntries: ScopeEntry[]; scans: Scan[]; screenshots: WebScreenshot[];
 }) {
   const [tab, setTab] = useState<Tab>("overview");
+  const [status, setStatus] = useState<TargetStatus>(target.status);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  async function moveTo(next: TargetStatus) {
+    if (next === status) return;
+    const previous = status;
+    setStatus(next);
+    setStatusError(null);
+    const { error } = await createClient().from("targets").update({ status: next }).eq("id", target.id);
+    if (error) {
+      setStatus(previous);
+      setStatusError(`Could not change the stage: ${error.message}`);
+    }
+  }
   const targetDomain = target.domain?.trim() ?? "";
   const webTarget = targetDomain
     ? /^https?:\/\//i.test(targetDomain) ? targetDomain : `https://${targetDomain}`
     : "";
 
+  const hostTotal = stats?.hosts ?? hosts.length;
+  const findingTotal = stats?.findings ?? findings.length;
+  const topRisk = highestLikelihood(stats?.likelihood ?? {});
+
   const tabs: { id: Tab; label: string; icon: string; count?: number }[] = [
     { id: "overview", label: "Overview", icon: "📊" },
-    { id: "assets", label: "Asset view", icon: "🧭", count: hosts.length },
+    { id: "assets", label: "Asset view", icon: "🧭" },
     { id: "vm", label: "Recon VM", icon: "🛰️" },
     { id: "subdomains", label: "Subdomains", icon: "🌐", count: subdomainCount },
-    { id: "hosts", label: "Hosts", icon: "🖥️", count: hosts.length },
-    { id: "findings", label: "Findings", icon: "🐛", count: findings.length },
+    { id: "hosts", label: "Hosts", icon: "🖥️", count: hostTotal },
+    { id: "findings", label: "Findings", icon: "🐛", count: findingTotal },
     { id: "shodan", label: "Shodan", icon: "🔍" },
     { id: "security", label: "Security", icon: "🛡️" },
     { id: "recon", label: "Recon", icon: "🕵️" },
@@ -59,15 +80,7 @@ export function TargetDetailClient({
     { id: "notes", label: "Notes", icon: "📝" },
   ];
 
-  const critCount = findings.filter((f) => f.severity === "Critical").length;
-  const highCount = findings.filter((f) => f.severity === "High").length;
-  const liveHosts = hosts.filter((h) => h.status === "Live").length;
-
-  const workflowStages = [
-    "Not Started", "Recon", "Scanning", "Enumeration",
-    "Exploitation", "Post-Exploitation", "Reporting", "Done",
-  ];
-  const currentStageIdx = workflowStages.indexOf(target.status);
+  const currentStageIdx = TARGET_STATUSES.indexOf(status);
 
   return (
     <div className="flex flex-col gap-6">
@@ -90,8 +103,8 @@ export function TargetDetailClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium ${STATUS_COLORS[target.status] ?? "bg-white/5 text-muted border-white/10"}`}>
-            {target.status}
+          <span className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium ${STATUS_COLORS[status] ?? "bg-white/5 text-muted border-white/10"}`}>
+            {status}
           </span>
           {target.scope === "Out of Scope" && (
             <span className="rounded-md border border-rose-500/20 bg-rose-500/8 px-2.5 py-0.5 text-[11px] font-medium text-rose-400">⚠ Out of scope</span>
@@ -105,31 +118,32 @@ export function TargetDetailClient({
             }`}>{target.priority} priority</span>
           )}
         </div>
-        <ReportActions target={target} hosts={hosts} findings={findings} scans={scans} />
+        <ReportActions target={target} />
 
         <div className="rounded-xl border border-white/5 bg-surface p-4">
           <div className="mb-3 flex items-center justify-between">
             <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Pentest workflow</span>
-            <span className="text-[10px] text-muted-dim/60">Stage {currentStageIdx + 1}/{workflowStages.length}</span>
+            <span className="text-[10px] text-muted-dim/60">Click a stage to move this target</span>
           </div>
           <div className="flex items-center gap-1">
-            {workflowStages.map((stage, i) => {
+            {TARGET_STATUSES.map((stage, i) => {
               const isPast = i < currentStageIdx;
               const isCurrent = i === currentStageIdx;
               return (
-                <div key={stage} className="flex flex-1 flex-col items-center gap-1.5">
+                <button key={stage} type="button" aria-pressed={isCurrent} onClick={() => void moveTo(stage)} className="group flex flex-1 flex-col items-center gap-1.5">
                   <div className={`h-1 w-full rounded-full transition-all duration-500 ${
                     isPast ? "bg-accent" :
                     isCurrent ? "bg-gradient-to-r from-accent to-fuchsia shadow-[0_0_8px_rgba(168,85,247,0.3)]" :
-                    "bg-white/5"
+                    "bg-white/5 group-hover:bg-white/15"
                   }`} />
-                  <span className={`text-[9px] leading-tight text-center ${
-                    isCurrent ? "font-semibold text-accent" : isPast ? "text-muted" : "text-muted-dim/60"
+                  <span className={`text-[10px] leading-tight text-center group-hover:text-foreground ${
+                    isCurrent ? "font-semibold text-accent" : isPast ? "text-muted" : "text-muted-dim"
                   }`}>{stage}</span>
-                </div>
+                </button>
               );
             })}
           </div>
+          {statusError && <p className="mt-2 text-xs text-rose-300">{statusError}</p>}
         </div>
       </div>
 
@@ -143,7 +157,7 @@ export function TargetDetailClient({
             {t.count !== undefined && t.count > 0 && (
               <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium leading-none ${
                 tab === t.id ? "bg-accent/15 text-accent" : "bg-white/5 text-muted-dim"
-              }`}>{t.count}</span>
+              }`}>{t.count.toLocaleString()}</span>
             )}
           </button>
         ))}
@@ -158,25 +172,21 @@ export function TargetDetailClient({
           </div>
           <div className="rounded-xl border border-white/5 bg-surface p-4 transition-all hover:border-white/8">
             <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Hosts</p>
-            <p className="mt-2 text-3xl font-bold">{hosts.length}</p>
-            <p className="mt-1 text-[10px] text-muted-dim">{liveHosts} live</p>
+            <p className="mt-2 text-3xl font-bold">{hostTotal.toLocaleString()}</p>
+            <p className="mt-1 text-[10px] text-muted-dim">{(stats?.live_hosts ?? 0).toLocaleString()} live</p>
           </div>
           <div className="rounded-xl border border-white/5 bg-surface p-4 transition-all hover:border-white/8">
             <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Findings</p>
-            <p className="mt-2 text-3xl font-bold">{findings.length}</p>
-            <p className="mt-1 text-[10px] text-muted-dim">{critCount} critical, {highCount} high</p>
+            <p className="mt-2 text-3xl font-bold">{findingTotal.toLocaleString()}</p>
+            <p className="mt-1 text-[10px] text-muted-dim">{(stats?.critical ?? 0).toLocaleString()} critical · {(stats?.high ?? 0).toLocaleString()} high · {(stats?.resolved ?? 0).toLocaleString()} closed</p>
           </div>
           <div className="rounded-xl border border-white/5 bg-surface p-4 transition-all hover:border-white/8">
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Risk level</p>
-            <div className="mt-2">
-              {hosts.length > 0 ? (
-                <LikelihoodBadge value={hosts.reduce((max, h) =>
-                  LIKELIHOOD_ORDER[h.exploitability] > LIKELIHOOD_ORDER[max] ? h.exploitability : max
-                , hosts[0].exploitability)} />
-              ) : (
-                <span className="text-sm text-muted-dim">No hosts</span>
-              )}
+            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Risk score</p>
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-3xl font-bold">{stats?.risk_score ?? 0}</span>
+              {topRisk && <LikelihoodBadge value={topRisk} />}
             </div>
+            <div className="mt-2" title="Hosts by risk level"><RiskBar counts={stats?.likelihood ?? {}} compact /></div>
           </div>
           {target.description && (
             <div className="col-span-full rounded-xl border border-white/5 bg-surface p-4">
@@ -210,6 +220,13 @@ export function TargetDetailClient({
         </div>
       )}
 
+      {((["assets", "hosts"].includes(tab) && hostTotal > hosts.length) || (tab === "findings" && findingTotal > findings.length)) && (
+        <p className="rounded-lg border border-white/5 bg-surface px-3 py-2 text-xs text-muted">
+          Showing the {(tab === "findings" ? findings : hosts).length.toLocaleString()} riskiest of{" "}
+          {(tab === "findings" ? findingTotal : hostTotal).toLocaleString()}. Reports include all of them
+          {tab === "findings" ? <>, and the <Link href="/#workbench" className="text-accent hover:underline">findings workbench</Link> can search them.</> : "."}
+        </p>
+      )}
       {tab === "subdomains" && <SubdomainsTab targetId={target.id} subdomains={subdomains} totalCount={subdomainCount} />}
       {tab === "assets" && <AssetView target={target} hosts={hosts} findings={findings} scans={scans} />}
       {tab === "hosts" && <HostsTab targetId={target.id} hosts={hosts} />}
@@ -269,7 +286,7 @@ export function TargetDetailClient({
 function AssetView({ target, hosts, findings, scans }: { target: Target; hosts: Host[]; findings: Finding[]; scans: Scan[] }) {
   return (
     <div className="rounded-xl border border-white/5 bg-surface p-5">
-      <div className="border-l-2 border-accent pl-4">
+      <div className="pl-1">
         <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Domain</p>
         <h2 className="mt-1 text-lg font-semibold">{target.domain ?? target.name}</h2>
       </div>
@@ -284,7 +301,7 @@ function AssetView({ target, hosts, findings, scans }: { target: Target; hosts: 
                 </Link>
                 <span className="text-[10px] text-muted-dim">{hostFindings.length} finding{hostFindings.length === 1 ? "" : "s"}</span>
               </div>
-              <div className="mt-2 grid gap-2 text-xs text-muted sm:grid-cols-3">
+              <div className="mt-2 grid gap-2 break-words text-xs text-muted sm:grid-cols-3">
                 <div><p className="text-[10px] uppercase text-muted-dim">Open ports</p><p className="mt-1">{host.open_ports ?? "None recorded"}</p></div>
                 <div><p className="text-[10px] uppercase text-muted-dim">Technologies</p><p className="mt-1">{host.tech?.join(", ") || host.services || "None recorded"}</p></div>
                 <div><p className="text-[10px] uppercase text-muted-dim">Findings</p><p className="mt-1">{hostFindings.slice(0, 3).map((finding) => finding.cve_id ?? finding.title).join(" · ") || "No findings"}</p></div>
@@ -297,7 +314,7 @@ function AssetView({ target, hosts, findings, scans }: { target: Target; hosts: 
       <div className="mt-6 border-t border-white/5 pt-4">
         <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Scan history</p>
         <div className="mt-2 space-y-2">
-          {scans.map((scan) => <p key={scan.id} className="text-xs text-muted">{new Date(scan.created_at).toLocaleString()} · {scan.input} · {scan.status}</p>)}
+          {scans.map((scan) => <p key={scan.id} className="text-xs text-muted"><LocalTime value={scan.created_at} /> · {scan.input} · {scan.status}</p>)}
           {!scans.length && <p className="text-xs text-muted-dim">No scans recorded.</p>}
         </div>
       </div>

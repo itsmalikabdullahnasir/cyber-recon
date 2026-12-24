@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { LocalTime } from "@/components/LocalTime";
 import type {
   Host,
   Finding,
@@ -199,7 +200,7 @@ export function HostDetailClient({
 
               <p className="mt-1 text-xs text-muted-dim">
                 Target: <span className="text-foreground">{target?.name ?? "Recon Target"}</span> · Last Scanned:{" "}
-                {host.last_scanned ? new Date(host.last_scanned).toLocaleDateString() : "Never"}
+                {host.last_scanned ? <LocalTime value={host.last_scanned} show="date" /> : "Never"}
               </p>
             </div>
 
@@ -373,7 +374,7 @@ export function HostDetailClient({
                 >
                   <div className="flex items-center gap-3">
                     <span className="text-muted-dim">
-                      {new Date(snapshot.captured_at).toLocaleString()}
+                      <LocalTime value={snapshot.captured_at} />
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] uppercase font-bold ${
@@ -428,7 +429,7 @@ export function HostDetailClient({
                                 >
                                   <span className="text-foreground">{h.open_ports || "No open ports"}</span>
                                   <span className="text-[10px] text-muted-dim">
-                                    {new Date(h.captured_at).toLocaleDateString()}
+                                    <LocalTime value={h.captured_at} show="date" />
                                   </span>
                                 </div>
                               ))}
@@ -535,7 +536,7 @@ export function HostDetailClient({
                               <div className="flex items-center gap-3">
                                 <span className="capitalize text-muted">{s.status}</span>
                                 <span className="text-muted-dim">
-                                  {new Date(s.created_at).toLocaleDateString()}
+                                  <LocalTime value={s.created_at} show="date" />
                                 </span>
                               </div>
                             </div>

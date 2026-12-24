@@ -82,7 +82,7 @@ export function DeploymentHealth({
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
       {/* Database Health Card */}
       <div
-        className={`rounded-xl border p-4.5 transition-all ${
+        className={`min-w-0 rounded-xl border p-4.5 transition-all ${
           ready
             ? "border-emerald-500/25 bg-emerald-500/[0.03]"
             : "border-amber-500/30 bg-amber-500/[0.04]"
@@ -201,7 +201,7 @@ export function DeploymentHealth({
 
       {/* Finding Data Quality Card */}
       <div
-        className={`rounded-xl border p-4.5 transition-all ${
+        className={`min-w-0 rounded-xl border p-4.5 transition-all ${
           score >= 90
             ? "border-emerald-500/25 bg-emerald-500/[0.03]"
             : score >= 70

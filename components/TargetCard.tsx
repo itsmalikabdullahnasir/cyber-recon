@@ -1,21 +1,18 @@
 import Link from "next/link";
-import type { Target, Host, Finding } from "@/lib/types";
-import { LIKELIHOOD_ORDER, STATUS_COLORS, CATEGORY_ICONS } from "@/lib/types";
+import type { Target, TargetStats } from "@/lib/types";
+import { STATUS_COLORS, CATEGORY_ICONS } from "@/lib/types";
 import { RiskBar, highestLikelihood } from "@/components/RiskBar";
 import { LikelihoodBadge } from "@/components/LikelihoodBadge";
 
 export function TargetCard({
   target,
-  hosts,
-  findings,
+  stats,
 }: {
   target: Target;
-  hosts: Host[];
-  findings: Finding[];
+  stats?: TargetStats;
 }) {
-  const topRisk = highestLikelihood(hosts);
-  const critCount = findings.filter((f) => f.severity === "Critical" || f.severity === "High").length;
-  const liveHosts = hosts.filter((h) => h.status === "Live").length;
+  const topRisk = highestLikelihood(stats?.likelihood ?? {});
+  const urgent = (stats?.critical ?? 0) + (stats?.high ?? 0);
 
   return (
     <Link
@@ -50,20 +47,20 @@ export function TargetCard({
         )}
 
         <div className="mt-3">
-          <RiskBar hosts={hosts} />
+          <RiskBar counts={stats?.likelihood ?? {}} />
         </div>
 
         <div className="mt-3 flex items-center gap-3 text-[11px] text-muted">
           <span className="flex items-center gap-1">
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            {liveHosts}/{hosts.length} live
+            {(stats?.live_hosts ?? 0).toLocaleString()}/{(stats?.hosts ?? 0).toLocaleString()} live
           </span>
           <span className="text-muted-dim">|</span>
-          <span>{findings.length} finding{findings.length !== 1 ? "s" : ""}</span>
-          {critCount > 0 && (
+          <span>{(stats?.findings ?? 0).toLocaleString()} finding{stats?.findings === 1 ? "" : "s"}</span>
+          {urgent > 0 && (
             <>
               <span className="text-muted-dim">|</span>
-              <span className="text-pink-400">{critCount} critical</span>
+              <span className="text-pink-400">{urgent.toLocaleString()} critical or high</span>
             </>
           )}
         </div>

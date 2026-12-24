@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { TopNav } from "@/components/TopNav";
+import { LocalTime } from "@/components/LocalTime";
 
 export const dynamic = "force-dynamic";
 
@@ -28,12 +29,12 @@ export default async function AuditPage() {
             Security Audit &amp; <span className="gradient-text">Role Management</span>
           </h1>
           <p className="mt-1 text-xs text-muted">
-            Tamper-evident audit trail for scan executions, finding lifecycle changes, and RBAC policies.
+            Who started, stopped or changed what: scans, findings, comments and due dates.
           </p>
         </div>
 
         {/* Role & Permissions Card */}
-        <section className="rounded-xl border border-white/5 bg-surface p-5">
+        <section className="min-w-0 rounded-xl border border-white/5 bg-surface p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
@@ -83,7 +84,7 @@ export default async function AuditPage() {
 
           <div className="mt-4 rounded-lg border border-white/5 bg-black/40 p-3 text-[11px] font-mono text-muted">
             <span className="font-sans font-semibold text-foreground">Granting Team Roles in Supabase SQL:</span>
-            <pre className="mt-1 text-accent">
+            <pre className="mt-1 overflow-x-auto text-accent">
 {`-- Grant role to a team member via Supabase Auth app_metadata:
 update auth.users
 set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role": "admin"}'::jsonb
@@ -93,15 +94,15 @@ where email = 'analyst@yourcompany.com';`}
         </section>
 
         {/* Audit Log Table */}
-        <section className="card p-5">
+        <section className="card min-w-0 p-5">
           <div className="flex items-center justify-between border-b border-white/5 pb-3">
             <div>
               <h2 className="text-sm font-semibold">Audit Event Log</h2>
               <p className="text-[11px] text-muted-dim">
-                Real-time security events captured across scans, lifecycle updates, comments, and SLAs
+                Newest first
               </p>
             </div>
-            <span className="font-mono text-xs text-muted-dim">{logs?.length ?? 0} events logged</span>
+            <span className="font-mono text-xs text-muted-dim">Latest {logs?.length ?? 0} events</span>
           </div>
 
           {error ? (
@@ -127,7 +128,7 @@ where email = 'analyst@yourcompany.com';`}
                   {logs.map((log) => (
                     <tr key={log.id} className="border-b border-white/[0.03] hover:bg-white/[0.01]">
                       <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-muted-dim">
-                        {new Date(log.created_at).toLocaleString()}
+                        <LocalTime value={log.created_at} />
                       </td>
                       <td className="px-4 py-3">
                         <span className="rounded bg-accent/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">

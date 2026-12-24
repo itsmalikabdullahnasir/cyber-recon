@@ -65,8 +65,14 @@ export function DashboardCharts({
         <div className="mt-2 flex gap-3 text-[10px] text-muted-dim"><span>■ completed/active</span><span className="text-rose-300">● failed</span></div>
       </div>
 
-      <div className="card card-hover flex items-center justify-center p-5">
-        <RiskScoreGauge score={riskScore} label="risk score" />
+      <div className="card card-hover flex flex-col p-5">
+        <p className="mb-3 text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Average severity</p>
+        <div className="flex flex-1 items-center justify-center gap-5">
+          <RiskScoreGauge score={riskScore} label="severity" />
+          <p className="max-w-[150px] text-[11px] leading-relaxed text-muted">
+            0% means every finding is informational; 100% means most are high or critical.
+          </p>
+        </div>
       </div>
     </div>
   );

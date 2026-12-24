@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Scan } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import { LocalTime, useHydrated } from "@/components/LocalTime";
+import { STAGE_LABELS } from "@/lib/stages";
 
 type Queue = { queued: number; running: number; done: number; failed: number };
 type BulkAction = "cancel" | "retry" | "clear";
@@ -13,6 +15,10 @@ function durationMinutes(scan: Scan): number | null {
   if (!scan.started_at || !scan.finished_at) return null;
   const value = (new Date(scan.finished_at).getTime() - new Date(scan.started_at).getTime()) / 60000;
   return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function formatAge(seconds: number) {
+  return seconds < 120 ? `${seconds}s` : seconds < 7200 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h`;
 }
 
 export function DashboardQueue({
@@ -30,6 +36,7 @@ export function DashboardQueue({
   const [worker, setWorker] = useState<WorkerState | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [confirming, setConfirming] = useState<{ action: BulkAction; count: number } | null>(null);
+  const hydrated = useHydrated();
   const [showWorkerHelp, setShowWorkerHelp] = useState(false);
 
   useEffect(() => {
@@ -66,7 +73,8 @@ export function DashboardQueue({
   }, [scans]);
 
   const estimate = useMemo(() => {
-    return Math.max(1, Math.ceil(queue.queued * averageDuration));
+    // The worker runs two scans at once.
+    return Math.max(1, Math.ceil((queue.queued * averageDuration) / 2));
   }, [queue.queued, averageDuration]);
 
   const queuedPosition = useMemo(() => {
@@ -82,9 +90,14 @@ export function DashboardQueue({
       ? scans.filter((scan) => scan.status === "queued" || scan.status === "running")
       : scans.filter((scan) => scan.status === filter);
   const activeScan = scans.find((scan) => scan.status === "running");
-  const heartbeatAge = activeScan?.worker_heartbeat_at
-    ? Math.max(0, Math.round((now - new Date(activeScan.worker_heartbeat_at).getTime()) / 1000))
-    : null;
+  // Seconds since each running scan last reported. The clock differs between
+  // server and browser, so ages only appear in the browser.
+  const heartbeatOf = (scan: Scan) =>
+    hydrated && scan.status === "running" && scan.worker_heartbeat_at
+      ? Math.max(0, Math.round((now - new Date(scan.worker_heartbeat_at).getTime()) / 1000))
+      : null;
+  const ages = scans.map(heartbeatOf).filter((age): age is number => age !== null);
+  const heartbeatAge = ages.length ? Math.max(...ages) : null;
 
   function bulkRpc(action: BulkAction, preview: boolean) {
     const supabase = createClient();
@@ -188,7 +201,7 @@ export function DashboardQueue({
             {worker?.ok ? (
               <span className="text-muted-dim">
                 {worker.latencyMs ?? "—"}ms ·{" "}
-                {heartbeatAge === null ? "idle" : `heartbeat ${heartbeatAge}s ago`}
+                {heartbeatAge === null ? "idle" : `last sign of life ${formatAge(heartbeatAge)} ago`}
               </span>
             ) : (
               <span className="text-rose-200">{worker?.error ?? "Scans will queue until reconnect"}</span>
@@ -317,7 +330,8 @@ sudo journalctl -u recon-worker -f`}
                 const isRunning = scan.status === "running";
                 const isQueued = scan.status === "queued";
                 const isFailed = scan.status === "failed";
-                const scanStalled = isRunning && heartbeatAge !== null && heartbeatAge > 90;
+                const age = heartbeatOf(scan);
+                const scanStalled = age !== null && age > 90;
 
                 return (
                   <tr key={scan.id} className="border-t border-white/[0.04] hover:bg-white/[0.01]">
@@ -352,7 +366,7 @@ sudo journalctl -u recon-worker -f`}
                       {isQueued && pos !== undefined ? (
                         <span>
                           <strong className="text-foreground">#{pos}</strong> (ETA ~
-                          {Math.max(1, Math.round(pos * averageDuration))}m)
+                          {Math.max(1, Math.round((pos * averageDuration) / 2))}m)
                         </span>
                       ) : isRunning ? (
                         <span className="text-amber-300 font-medium">In Progress</span>
@@ -384,8 +398,8 @@ sudo journalctl -u recon-worker -f`}
                     </td>
                     <td className="py-2.5">
                       {scanStalled ? (
-                        <span className="text-rose-400 font-semibold" title={`No heartbeat for ${heartbeatAge}s`}>
-                          ⚠ Stalled ({heartbeatAge}s inactive)
+                        <span className="text-rose-400 font-semibold" title="The worker has stopped reporting on this scan">
+                          ⚠ Stalled for {formatAge(age)}
                         </span>
                       ) : isQueued && !worker?.ok ? (
                         <span className="text-amber-300" title="Worker is offline">
@@ -393,12 +407,12 @@ sudo journalctl -u recon-worker -f`}
                         </span>
                       ) : (
                         <span className="text-muted-dim">
-                          {scan.stage ? `Stage: ${scan.stage}` : isFailed ? (scan.error ?? "failed") : "queued"}
+                          {scan.stage ? STAGE_LABELS[scan.stage] ?? scan.stage : isFailed ? (scan.error ?? "failed") : "queued"}
                         </span>
                       )}
                     </td>
                     <td className="py-2.5 text-muted-dim">
-                      {new Date(scan.created_at).toLocaleTimeString()}
+                      <LocalTime value={scan.created_at} />
                     </td>
                     <td className="py-2.5 text-right">
                       {isQueued || isRunning ? (

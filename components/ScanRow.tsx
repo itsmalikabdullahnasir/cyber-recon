@@ -5,31 +5,13 @@ import type { ReactNode } from "react";
 import type { Scan, Host, Subdomain, Finding, Target } from "@/lib/types";
 import { COMMON_PORTS } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import { LocalTime, useHydrated } from "@/components/LocalTime";
+import { STAGE_LABELS, STAGE_ORDER } from "@/lib/stages";
 import { UserAvatar } from "@/components/UserAvatar";
 import { Modal } from "@/components/Modal";
 import { scanRiskScore, riskTier } from "@/lib/risk";
 
 type ScanSummary = { finding_count: number; host_count: number; risk_score: number };
-
-// Ordered pipeline stages, with short labels for the progress chips.
-export const STAGE_ORDER = [
-  "subfinder", "dnsx", "httpx", "fingerprint", "origin", "cve",
-  "nmap", "testssl", "dirs", "nuclei", "nikto",
-];
-
-export const STAGE_LABELS: Record<string, string> = {
-  subfinder: "Subdomains",
-  dnsx: "DNS resolve",
-  httpx: "HTTP probe",
-  fingerprint: "Fingerprint",
-  origin: "Origin IP",
-  cve: "CVE match",
-  nmap: "Port scan",
-  testssl: "TLS audit",
-  dirs: "Dir brute",
-  nuclei: "Vuln templates",
-  nikto: "Nikto",
-};
 
 const STATUS_DOT: Record<string, string> = {
   done: "bg-emerald-400",
@@ -172,7 +154,9 @@ export function ScanRow({
       : scan.lifecycle_status === "cancelled"
         ? "stopped"
         : scan.lifecycle_status ?? scan.status;
-  const duration = scanDuration(scan);
+  // A running scan's time keeps moving, so it's only shown in the browser.
+  const hydrated = useHydrated();
+  const duration = running && !hydrated ? null : scanDuration(scan);
   const stageKeys = STAGE_ORDER.filter((k) => stages[k]);
   const doneStages = scan.completed_stages ?? STAGE_ORDER.filter((k) => ["done", "skipped", "refused"].includes(stages[k]?.status)).length;
   const totalStages = scan.total_stages || STAGE_ORDER.length;
@@ -254,7 +238,7 @@ export function ScanRow({
               {scan.requested_by_email.split("@")[0]}
             </span>
           )}
-          <span className="text-[11px] text-muted-dim">{new Date(scan.created_at).toLocaleString()}</span>
+          <span className="text-[11px] text-muted-dim"><LocalTime value={scan.created_at} /></span>
           {assignTargets.length > 0 && (
             <select
               defaultValue=""
@@ -334,7 +318,7 @@ export function ScanRow({
           </button>
         )}
         <span className="ml-auto text-[11px] text-muted-dim">
-          {running && Number.isFinite(lastUpdate) ? `updated ${new Date(lastUpdate).toLocaleTimeString()}` : ""}
+          {running && Number.isFinite(lastUpdate) ? <>updated <LocalTime value={lastUpdate} show="time" /></> : ""}
           {running && duration ? " · " : ""}
           {duration ? `⏱ ${duration}` : ""}
         </span>
@@ -424,7 +408,7 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
                   {scan.requested_by_email.split("@")[0]}
                 </span>
               )}
-              <span>{new Date(scan.created_at).toLocaleString()}</span>
+              <LocalTime value={scan.created_at} />
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -457,10 +441,9 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
             <StatMini label="Updated" value={scan.findings_updated ?? 0} />
           </div>
         )}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-3 gap-2">
           <StatMini label="Duration" value={scan.duration_seconds ? `${Math.floor(scan.duration_seconds / 60)}m ${scan.duration_seconds % 60}s` : duration ?? "—"} />
           <StatMini label="Retries" value={`${scan.retry_count ?? 0}/${scan.max_retries ?? 3}`} />
-          <StatMini label="Resolved" value={scan.findings_resolved ?? 0} />
           <StatMini label="Priority" value={scan.priority ?? 0} />
         </div>
         {scan.error && <p className="rounded-lg border border-rose-500/20 bg-rose-500/5 p-3 text-xs text-rose-300">Error: {scan.error}</p>}

@@ -2,7 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import { DashboardClient } from "@/components/DashboardClient";
 import { TopNav } from "@/components/TopNav";
-import type { Activity, Finding, Host, Scan, Target } from "@/lib/types";
+import type { Activity, Finding, Host, Scan, Target, TargetStats } from "@/lib/types";
 
 type DashboardData = {
   targets: Target[];
@@ -42,11 +42,13 @@ export default async function DashboardPage() {
     { data: rpcData },
     { data: healthData },
     { data: qualityData },
+    { data: targetStats },
   ] = await Promise.all([
     supabase.auth.getUser(),
     supabase.rpc("get_dashboard_data"),
     supabase.rpc("get_database_health"),
     supabase.rpc("get_findings_data_quality"),
+    supabase.rpc("get_target_stats"),
   ]);
   if (!user) redirect("/login");
   if (rpcData) {
@@ -90,6 +92,7 @@ export default async function DashboardPage() {
             userName={user.email ?? "operator"}
             deploymentHealth={healthData ?? null}
             dataQuality={qualityData ?? null}
+            targetStats={(targetStats as TargetStats[] | null) ?? []}
           />
         </div>
       </>
@@ -243,6 +246,7 @@ export default async function DashboardPage() {
           userName={user.email ?? "operator"}
           deploymentHealth={healthData ?? null}
           dataQuality={qualityData ?? null}
+          targetStats={(targetStats as TargetStats[] | null) ?? []}
         />
       </div>
     </>

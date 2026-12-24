@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Notification } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import { LocalTime, useHydrated } from "@/components/LocalTime";
 import { notifIcon, cleanTitle } from "@/components/NotificationBell";
 
 export function NotificationsClient({
@@ -15,6 +16,7 @@ export function NotificationsClient({
 }) {
   const [items, setItems] = useState<Notification[]>(initial);
   const [tab, setTab] = useState<"all" | "unread">("all");
+  const hydrated = useHydrated();
 
   useEffect(() => {
     const supabase = createClient();
@@ -44,11 +46,11 @@ export function NotificationsClient({
   const groups = useMemo(() => {
     const map = new Map<string, Notification[]>();
     for (const n of shown) {
-      const key = dayLabel(n.created_at);
+      const key = dayLabel(n.created_at, hydrated);
       map.set(key, [...(map.get(key) ?? []), n]);
     }
     return Array.from(map.entries());
-  }, [shown]);
+  }, [shown, hydrated]);
 
   async function markAllRead() {
     const supabase = createClient();
@@ -107,7 +109,7 @@ export function NotificationsClient({
                       <span className="text-sm font-medium">{cleanTitle(n.title)}</span>
                     </div>
                     <p className="mt-0.5 text-xs text-muted">{n.message}</p>
-                    <span className="mt-1 block font-mono text-[10px] text-muted-dim">{new Date(n.created_at).toLocaleString()}</span>
+                    <span className="mt-1 block font-mono text-[10px] text-muted-dim"><LocalTime value={n.created_at} /></span>
                   </div>
                   {n.target_id && <span className="self-center text-xs text-muted-dim">→</span>}
                 </>
@@ -130,7 +132,9 @@ export function NotificationsClient({
   );
 }
 
-function dayLabel(iso: string): string {
+function dayLabel(iso: string, hydrated: boolean): string {
+  // The server knows neither the viewer's language nor their "today".
+  if (!hydrated) return new Date(iso).toLocaleDateString("en-GB", { month: "long", day: "numeric", timeZone: "UTC" });
   const d = new Date(iso);
   d.setHours(0, 0, 0, 0);
   const today = new Date();

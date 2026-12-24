@@ -182,10 +182,13 @@ export function MethodsPanel({ defaultTarget }: { defaultTarget?: string }) {
               <span key={method} className="rounded-md border border-white/5 bg-surface px-2 py-0.5 font-mono text-xs">{method}</span>
             ))}
           </div>
+          {m.error && <div className="text-[11px] text-muted-dim">{m.error}</div>}
+          {!m.error && !m.allowed.length && <div className="text-[11px] text-muted-dim">The server does not list its allowed methods.</div>}
+          {m.hasTrace && <div className="text-[11px] text-amber-400">⚠ TRACE method enabled</div>}
           {m.hasPut && <div className="text-[11px] text-amber-400">⚠ PUT method enabled</div>}
           {m.hasDelete && <div className="text-[11px] text-rose-400">⚠ DELETE method enabled</div>}
           {m.hasPatch && <div className="text-[11px] text-amber-400">⚠ PATCH method enabled</div>}
-          {!m.hasPut && !m.hasDelete && !m.hasPatch && m.allowed.length > 0 && (
+          {!m.hasPut && !m.hasDelete && !m.hasPatch && !m.hasTrace && m.allowed.length > 0 && (
             <div className="text-[11px] text-emerald-400">✅ Only safe methods allowed</div>
           )}
         </div>
@@ -281,7 +284,20 @@ export function TlsPanel({ defaultTarget }: { defaultTarget?: string }) {
               {tls.preload && <span className="text-emerald-400">preload ✓</span>}
             </div>
           )}
-          {tls.protocol && <div className="text-[11px] text-muted-dim">Server: <span className="font-mono">{tls.protocol}</span></div>}
+          {tls.error && <div className="text-[11px] text-rose-300">Certificate not checked: {tls.error}</div>}
+          {tls.version && (
+            <div className="flex flex-col gap-1">
+              <Check label={`Protocol ${tls.version}`} pass={["TLSv1.2", "TLSv1.3"].includes(tls.version)} detail={tls.cipher ?? undefined} />
+              <Check label={tls.trusted ? "Certificate is trusted" : `Certificate problem: ${tls.problem}`} pass={tls.trusted} detail={tls.issuer ?? undefined} />
+              {tls.daysLeft !== null && (
+                <Check
+                  label={tls.daysLeft < 0 ? `Expired ${-tls.daysLeft} days ago` : `Expires in ${tls.daysLeft} days`}
+                  pass={tls.daysLeft >= 14}
+                  detail={tls.expires?.slice(0, 10)}
+                />
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
