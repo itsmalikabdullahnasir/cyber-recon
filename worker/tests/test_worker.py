@@ -438,3 +438,38 @@ def test_api_secret_and_validation(monkeypatch):
         assert r.status_code == 202 and r.json()["status"] == "accepted"
         assert client.get("/health").json() == {"ok": True, "pending": 0}
         assert client.get("/docs").status_code == 404
+
+
+# --- cloud hosting is not a CDN --------------------------------------------
+@pytest.mark.parametrize("row,expected", [
+    ({"cdn_name": "oracle", "cdn_type": "cloud"}, None),               # httpx, cloud host
+    ({"cdn": True, "cdn-name": "aws", "cdn-type": "cloud"}, None),     # dnsx, cloud host
+    ({"cdn": True, "cdn_name": "cloudflare", "cdn_type": "waf"}, "cloudflare"),
+    ({"cdn": True, "cdn-name": "Fastly", "cdn-type": "cdn"}, "fastly"),
+    ({"cdn": True, "cdn_name": "akamai"}, "akamai"),                   # older tools: no type
+    ({"cdn": True}, "unknown"),
+    ({}, None),
+])
+def test_edge_cdn_ignores_plain_cloud_hosting(row, expected):
+    from app.proc import edge_cdn
+    assert edge_cdn(row) == expected
+
+
+def test_nikto_raises_when_tool_rejects_options(monkeypatch, tmp_path):
+    """An old nikto prints 'Invalid output format' and exits; that must not look like a clean scan."""
+    from app.proc import ToolError, ToolResult
+    from app.runners import nikto
+    monkeypatch.setattr(nikto, "run_tool", lambda *a, **k: ToolResult(1, "+ ERROR: Invalid output format", False))
+    with pytest.raises(ToolError, match="Invalid output format"):
+        nikto.run("https://example.com", tmp_path, "x")
+
+
+def test_findings_belong_to_the_user_who_requested_the_scan(fake_tools):
+    """RLS only shows a finding to its owner; the service role never fills owner_id by itself."""
+    from app.pipeline import Pipeline
+    db = FakeDB([{"kind": "domain", "value": "example.com"}])
+    scan = {**_scan(), "requested_by": "user-1"}
+    db.tables["scans"].append(dict(scan))
+    Pipeline(db, scan).run()
+    assert db.tables["findings"]
+    assert {f.get("owner_id") for f in db.tables["findings"]} == {"user-1"}

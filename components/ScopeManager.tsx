@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ScopeEntry, ScopeKind } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 
@@ -30,6 +30,31 @@ export function ScopeManager({
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [query, setQuery] = useState("");
+  const [total, setTotal] = useState<number | null>(null);
+  const [matches, setMatches] = useState<ScopeEntry[] | null>(null);
+
+  // Scope lists can hold thousands of entries, so show the newest and search the rest.
+  useEffect(() => {
+    let active = true;
+    const q = query.trim().toLowerCase();
+    const timer = setTimeout(async () => {
+      const pattern = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      let request = createClient().from("scope_entries").select("*", { count: "exact" }).eq("target_id", targetId);
+      if (q) request = request.ilike("value", pattern);
+      const { data, count, error } = await request.order("created_at", { ascending: false }).range(0, q ? 49 : 0);
+      if (!active || error) return;
+      setTotal(count ?? 0);
+      setMatches(q ? (data ?? []) : null);
+    }, q ? 250 : 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, targetId]);
+
+  const shown = matches ?? entries;
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
@@ -71,13 +96,30 @@ export function ScopeManager({
         </div>
       </div>
 
-      {entries.length === 0 ? (
+      {(total ?? entries.length) > 10 || query ? (
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search scope…"
+            aria-label="Search scope entries"
+            className="min-w-[200px] flex-1 rounded-lg border border-white/10 bg-background px-3 py-1.5 font-mono text-xs"
+          />
+          <span className="text-[11px] text-muted-dim">
+            Showing {shown.length.toLocaleString()} of {(total ?? shown.length).toLocaleString()}
+          </span>
+        </div>
+      ) : null}
+
+      {query && shown.length === 0 ? (
+        <p className="mb-3 text-xs text-muted-dim">No scope entry matches &quot;{query}&quot;.</p>
+      ) : entries.length === 0 ? (
         <p className="mb-3 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-400">
           No scope entries yet — active workflows will be refused until you add the authorized domains, IPs, or CIDRs here.
         </p>
       ) : (
-        <ul className="mb-3 flex flex-col gap-1.5">
-          {entries.map((e) => (
+        <ul className="mb-3 flex max-h-80 flex-col gap-1.5 overflow-y-auto">
+          {shown.map((e) => (
             <li
               key={e.id}
               className="flex items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-3 py-1.5 text-xs"

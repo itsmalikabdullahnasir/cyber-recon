@@ -75,12 +75,12 @@ export function Donut({
           })}
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        {centerValue !== undefined && <span className="text-2xl font-bold leading-none">{centerValue}</span>}
+        {centerValue !== undefined && <span className="text-2xl font-bold leading-none">{typeof centerValue === "number" ? centerValue.toLocaleString() : centerValue}</span>}
         {centerLabel && <span className="mt-1 text-[9px] uppercase tracking-widest text-muted-dim">{centerLabel}</span>}
       </div>
       {hovered !== null && (
         <div className="pointer-events-none absolute -top-2 left-1/2 z-10 -translate-x-1/2 rounded-md border border-white/10 bg-surface-raised px-2 py-1 text-[10px] shadow-lg">
-          {data[hovered].label}: <span className="font-semibold">{data[hovered].value}</span>
+          {data[hovered].label}: <span className="font-semibold">{data[hovered].value.toLocaleString()}</span>
         </div>
       )}
     </div>
@@ -186,12 +186,11 @@ export function BarList({
   className?: string;
 }) {
   const max = Math.max(1, ...data.map((d) => d.value));
-  const [hovered, setHovered] = useState<string | null>(null);
   return (
     <div className={`flex flex-col gap-2 ${className}`}>
       {data.map((d) => (
         <div key={d.label} className="flex items-center gap-2 text-[11px]">
-          <span className="w-20 shrink-0 text-muted-dim">{d.label}</span>
+          <span className="w-14 shrink-0 text-muted-dim">{d.label}</span>
           <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-white/[0.04]">
             <div
               className="absolute inset-y-0 left-0 rounded-full"
@@ -201,12 +200,9 @@ export function BarList({
                 boxShadow: `0 0 8px ${d.color}66`,
                 transition: "width 0.6s ease",
               }}
-              onMouseEnter={() => setHovered(d.label)}
-              onMouseLeave={() => setHovered(null)}
             />
           </div>
-          <span className="w-6 shrink-0 text-right font-mono tabular-nums">{d.value}</span>
-          {hovered === d.label && <span className="text-[9px] text-accent">{d.value}</span>}
+          <span className="w-12 shrink-0 text-right font-mono tabular-nums">{d.value.toLocaleString()}</span>
         </div>
       ))}
     </div>

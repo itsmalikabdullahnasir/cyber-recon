@@ -1,12 +1,11 @@
 # /etc/caddy/Caddyfile
 # Replace the hostname with your own DNS name if you have one. sslip.io resolves
-# 145-241-119-168.sslip.io -> 145.241.119.168, so Caddy can get a real Let's Encrypt
+# 145-241-125-158.sslip.io -> 145.241.125.158, so Caddy can get a real Let's Encrypt
 # cert. Only port 443 is needed: Caddy uses the TLS-ALPN challenge.
-{
-	email you@example.com
-}
+# Optional: add a global block with "email you@yourdomain" for expiry notices.
+# Do not leave a placeholder address: Let's Encrypt rejects example.com.
 
-145-241-119-168.sslip.io {
+145-241-125-158.sslip.io {
 	# If you have fixed egress IPs (Vercel Static IPs / Secure Compute), allow only them:
 	# @blocked not remote_ip 198.51.100.10 198.51.100.11
 	# respond @blocked 403
@@ -25,11 +24,11 @@
 	handle /health {
 		reverse_proxy 127.0.0.1:8000
 	}
-	# Read-only endpoints the dashboard needs (both still require the worker
+	# Read-only endpoints the dashboard needs (all still require the worker
 	# secret header, which the worker itself checks).
 	@reads {
 		method GET
-		path /modules /queue
+		path /modules /queue /diagnostics /diagnostics/bundle /screenshots/*
 	}
 	handle @reads {
 		reverse_proxy 127.0.0.1:8000

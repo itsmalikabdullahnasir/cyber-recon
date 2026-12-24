@@ -47,52 +47,13 @@ body {
   overflow: hidden;
   pointer-events: none;
 }
-.aurora::before,
-.aurora::after {
-  content: "";
-  position: absolute;
-  width: 55vw;
-  height: 55vw;
-  border-radius: 9999px;
-  filter: blur(120px);
-  opacity: 0.5;
+.aurora {
+  /* Plain gradients look the same as blurred shapes but are painted once. */
+  background:
+    radial-gradient(50vw 50vw at 8% 0%, color-mix(in srgb, var(--color-accent) 20%, transparent), transparent 70%),
+    radial-gradient(50vw 50vw at 95% 100%, color-mix(in srgb, var(--color-fuchsia) 15%, transparent), transparent 70%);
 }
-.aurora::before {
-  top: -18vw;
-  left: -10vw;
-  background: radial-gradient(circle, var(--color-accent), transparent 65%);
-  animation: aurora-a 22s ease-in-out infinite alternate;
-}
-.aurora::after {
-  bottom: -22vw;
-  right: -12vw;
-  background: radial-gradient(circle, var(--color-fuchsia), transparent 65%);
-  animation: aurora-b 26s ease-in-out infinite alternate;
-}
-.light .aurora::before,
-.light .aurora::after { opacity: 0.22; }
-
-@keyframes aurora-a {
-  from { transform: translate(0, 0) scale(1); }
-  to { transform: translate(8vw, 6vw) scale(1.15); }
-}
-@keyframes aurora-b {
-  from { transform: translate(0, 0) scale(1.1); }
-  to { transform: translate(-6vw, -4vw) scale(1); }
-}
-
-@media (max-width: 640px) {
-  .dotgrid__glow,
-  .dotgrid__ripple {
-    display: none;
-  }
-
-  .aurora::before,
-  .aurora::after {
-    animation: none;
-    filter: blur(80px);
-  }
-}
+.light .aurora { opacity: .5; }
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -124,6 +85,19 @@ body {
   --color-success: #059669;
   --color-warning: #d97706;
   --color-info: #6366f1;
+}
+
+/* Status text uses pale shades made for the dark theme; darken them on white. */
+.light {
+  --color-rose-100: #9f1239; --color-rose-200: #9f1239; --color-rose-300: #be123c; --color-rose-400: #e11d48;
+  --color-amber-100: #92400e; --color-amber-200: #92400e; --color-amber-300: #b45309; --color-amber-400: #d97706;
+  --color-emerald-100: #065f46; --color-emerald-200: #065f46; --color-emerald-300: #047857; --color-emerald-400: #059669;
+  --color-indigo-100: #3730a3; --color-indigo-200: #3730a3; --color-indigo-300: #4338ca; --color-indigo-400: #4f46e5;
+  --color-pink-100: #9d174d; --color-pink-200: #9d174d; --color-pink-300: #be185d; --color-pink-400: #db2777;
+  --color-blue-100: #1e40af; --color-blue-200: #1e40af; --color-blue-300: #1d4ed8; --color-blue-400: #2563eb;
+  --color-orange-100: #9a3412; --color-orange-200: #9a3412; --color-orange-300: #c2410c; --color-orange-400: #ea580c;
+  --color-violet-100: #5b21b6; --color-violet-200: #5b21b6; --color-violet-300: #6d28d9; --color-violet-400: #7c3aed;
+  --color-cyan-100: #155e75; --color-cyan-200: #155e75; --color-cyan-300: #0e7490; --color-cyan-400: #0891b2;
 }
 
 .light body {
@@ -324,23 +298,11 @@ body {
 
 /* ---- Interactive dot-grid backdrop (mounted app-wide in layout) -------- */
 .dotgrid { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
-.dotgrid__layer, .dotgrid__glow {
+.dotgrid__layer {
   position: absolute; inset: 0;
   background-image: radial-gradient(circle at center, var(--dot-color, rgba(168, 85, 247, .55)) 1px, transparent 1.6px);
   background-size: 26px 26px;
 }
 .dotgrid__layer { --dot-color: color-mix(in srgb, var(--color-accent) 50%, transparent); opacity: .16; }
 .light .dotgrid__layer { opacity: .1; }
-.light .dotgrid__glow { opacity: .55; }
-.dotgrid__glow {
-  --dot-color: color-mix(in srgb, var(--color-accent) 85%, white);
-  opacity: .9;
-  -webkit-mask-image: radial-gradient(circle 150px at var(--mx, -999px) var(--my, -999px), #000 0%, transparent 75%);
-  mask-image: radial-gradient(circle 150px at var(--mx, -999px) var(--my, -999px), #000 0%, transparent 75%);
-}
-.dotgrid__ripple {
-  position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
-  border-radius: 9999px; border: 1px solid color-mix(in srgb, var(--color-accent) 80%, white);
-  opacity: .75; transform: scale(0); animation: dotgrid-ripple 900ms ease-out forwards;
-}
-@keyframes dotgrid-ripple { to { transform: scale(26); opacity: 0; } }
+

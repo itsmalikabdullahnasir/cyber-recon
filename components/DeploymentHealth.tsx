@@ -46,6 +46,7 @@ export function DeploymentHealth({
 }) {
   const [showChecklist, setShowChecklist] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const ready = health?.ready === true;
   const score = quality?.score ?? 0;
@@ -65,8 +66,20 @@ export function DeploymentHealth({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const expanded = open || !ready;
+
   return (
-    <section className="grid gap-4 lg:grid-cols-2">
+    <section className="card p-4">
+      <button type="button" aria-expanded={expanded} onClick={() => setOpen((value) => !value)} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-left text-xs">
+        <span className="flex items-center gap-2 font-semibold">
+          <span className={`h-2 w-2 rounded-full ${ready ? "bg-emerald-400" : "bg-amber-400"}`} />
+          {ready ? "Database healthy" : "Database needs attention"}
+        </span>
+        <span className="text-muted-dim">Finding data quality {quality ? `${score}%` : "unavailable"}</span>
+        {ready && <span className="ml-auto text-accent">{open ? "Hide details" : "Details"}</span>}
+      </button>
+      {expanded && (
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
       {/* Database Health Card */}
       <div
         className={`rounded-xl border p-4.5 transition-all ${
@@ -231,7 +244,7 @@ export function DeploymentHealth({
           <Metric label="Complete" value={quality?.complete} />
           <Metric label="Incomplete" value={quality?.incomplete} alert={!!quality?.incomplete && quality.incomplete > 0} />
           <Metric label="Duplicates" value={quality?.duplicates} />
-          <Metric label="Stale (&gt;30d)" value={quality?.stale} />
+          <Metric label="Older than 30d" value={quality?.stale} />
           <Metric label="Unassigned" value={quality?.unassigned} alert={!!quality?.unassigned && quality.unassigned > 0} />
         </div>
 
@@ -239,7 +252,7 @@ export function DeploymentHealth({
         {(quality?.unassigned ?? 0) > 0 && (
           <div className="mt-3 flex items-center justify-between rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-1.5 text-xs text-amber-300">
             <span>
-              <strong>{quality?.unassigned} findings</strong> are currently unassigned to team analysts.
+              <strong>{quality?.unassigned?.toLocaleString()} findings</strong> are currently unassigned to team analysts.
             </span>
             <a href="#workbench" className="text-[11px] underline hover:text-amber-200">
               Assign Now
@@ -259,6 +272,8 @@ export function DeploymentHealth({
           </p>
         )}
       </div>
+      </div>
+      )}
     </section>
   );
 }

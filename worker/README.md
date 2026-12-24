@@ -156,7 +156,7 @@ journalctl -u recon-worker -f          # live logs
 *What this does:* starts the worker on boot and restarts it on crash. The unit
 **sets `PATH` and `HOME` explicitly** (systemd does not read `~/.bashrc`), binds
 uvicorn to `127.0.0.1:8000` only (Caddy is the only thing exposed), and caps
-memory (`MemoryMax=850M`) so a runaway tool is killed before the 1 GB box starts
+memory (`MemoryMax=10G`) so a runaway tool is killed before the 12 GB box starts
 swapping to death. `KillMode=control-group` makes sure nmap/nuclei children die
 with the service.
 
@@ -197,7 +197,7 @@ sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
 sudo nano /etc/caddy/Caddyfile      # set your email; keep the sslip.io host or use your own DNS
 sudo systemctl restart caddy
 ```
-`145-241-119-168.sslip.io` resolves to your IP, so Caddy gets a real cert over
+`145-241-125-158.sslip.io` resolves to your IP, so Caddy gets a real cert over
 the TLS-ALPN challenge with no DNS setup. The Caddyfile only proxies `POST /scan`
 and `GET /health`; everything else returns 404.
 
@@ -218,7 +218,7 @@ your hardened chain; `netfilter-persistent save` makes it survive reboots. Port
 **7d. Verify from your laptop:**
 
 ```bash
-curl -s https://145-241-119-168.sslip.io/health      # {"ok":true}
+curl -s https://145-241-125-158.sslip.io/health      # {"ok":true}
 ```
 
 > **Tighten egress (recommended).** If you enable Vercel Static IPs (Pro
@@ -236,7 +236,7 @@ Preview), add **server-side** (not `NEXT_PUBLIC_`):
 
 | Name | Value |
 |------|-------|
-| `RECON_WORKER_URL` | `https://145-241-119-168.sslip.io` |
+| `RECON_WORKER_URL` | `https://145-241-125-158.sslip.io` |
 | `RECON_WORKER_SECRET` | the same `WORKER_SECRET` from Step 2 |
 
 Redeploy. The route is `app/api/recon/route.ts` — it checks your Supabase login,

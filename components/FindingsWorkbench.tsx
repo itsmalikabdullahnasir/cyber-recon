@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import type { Finding, Severity } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 
@@ -153,7 +153,9 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
     }
   };
 
+  const loadId = useRef(0);
   const load = useCallback(async () => {
+    const id = ++loadId.current;
     setLoading(true);
     setError(null);
     const supabase = createClient();
@@ -165,6 +167,8 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
       p_page: page,
       p_page_size: PAGE_SIZE,
     });
+    // A newer search has started; ignore this older answer.
+    if (id !== loadId.current) return;
     if (rpcError || !data) {
       setError(rpcError?.message ?? "Could not load findings.");
     } else {
@@ -243,10 +247,10 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
     <section id="workbench" className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Findings Workbench</p>
-          <h3 className="mt-1 text-lg font-semibold">Triage, Collaboration &amp; Vulnerability Lifecycle</h3>
+          <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Workbench</p>
+          <h3 className="mt-1 text-lg font-semibold">Findings</h3>
           <p className="mt-1 text-xs text-muted-dim">
-            {total.toLocaleString()} total findings indexed ({filteredRows.length} shown on current page).
+            {total.toLocaleString()} match your filters · {filteredRows.length} on this page
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -479,16 +483,15 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
             />
             <span>Select all {filteredRows.length} on page</span>
           </label>
-          <span>Click any finding row to view investigation drawer &amp; timeline</span>
+          <span className="hidden sm:inline">Click a finding for details</span>
         </div>
       )}
 
       {/* Findings List */}
-      <div className="mt-2 space-y-2">
-        {loading && <p className="py-6 text-center text-xs text-muted-dim">Loading findings...</p>}
+      <div className={`mt-2 space-y-2 transition-opacity ${loading ? "opacity-60" : ""}`} aria-busy={loading}>
+        {loading && rows.length === 0 && <p className="py-6 text-center text-xs text-muted-dim">Loading findings...</p>}
 
-        {!loading &&
-          filteredRows.map((finding) => (
+        {filteredRows.map((finding) => (
             <div
               key={finding.group_id}
               className={`rounded-lg border px-3.5 py-2.5 transition-colors ${
@@ -511,7 +514,11 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                       })
                     }
                   />
-                  <span>Select</span>
+                  <span className="sr-only">Select {finding.title}</span>
+                  <span>
+                    First seen {new Date(finding.first_seen_at).toLocaleDateString()} · last seen{" "}
+                    {new Date(finding.last_seen_at).toLocaleDateString()}
+                  </span>
                 </label>
 
                 <div className="flex items-center gap-2 text-[10px]">
@@ -554,7 +561,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                   {finding.severity}
                 </span>
 
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
                   <p className="truncate text-xs font-semibold text-foreground">{finding.title}</p>
                   <p className="mt-0.5 truncate text-[10px] text-muted-dim">
                     Asset:{" "}
@@ -587,15 +594,12 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                   {finding.occurrence_count} run{finding.occurrence_count === 1 ? "" : "s"}
                 </span>
                 <span className="rounded border border-white/10 px-2 py-0.5 text-[10px] text-muted">
-                  View Drawer →
+                  Details →
                 </span>
               </button>
 
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.04] pt-2 text-[10px] text-muted-dim">
-                <span>
-                  First seen: {new Date(finding.first_seen_at).toLocaleDateString()} · Last seen:{" "}
-                  {new Date(finding.last_seen_at).toLocaleDateString()}
-                </span>
+              {finding.occurrences.length > 1 && (
+              <div className="mt-1 flex justify-end text-[10px]">
                 <button
                   type="button"
                   onClick={() =>
@@ -608,9 +612,10 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                   }
                   className="text-accent hover:underline"
                 >
-                  {expanded.has(finding.group_id) ? "Hide Occurrence History ▲" : "Show Occurrence History ▼"}
+                  {expanded.has(finding.group_id) ? "Hide history" : `Show history (${finding.occurrences.length})`}
                 </button>
               </div>
+              )}
 
               {expanded.has(finding.group_id) && (
                 <div className="mt-2.5 space-y-1.5 rounded bg-black/30 p-2 font-mono text-[10px]">
@@ -650,7 +655,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
       {/* Pagination Footer */}
       <div className="mt-4 flex items-center justify-between text-xs text-muted-dim">
         <span>
-          Page {page} of {totalPages} ({total} findings total)
+          Page {page.toLocaleString()} of {totalPages.toLocaleString()} ({total.toLocaleString()} findings)
         </span>
         <div className="flex gap-2">
           <button
@@ -775,7 +780,7 @@ function FindingDetail({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-black/60"
       role="dialog"
       aria-modal="true"
       aria-label="Finding details"

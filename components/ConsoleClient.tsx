@@ -70,7 +70,9 @@ export function ConsoleClient({
   const [scanListError, setScanListError] = useState<string | null>(null);
   const [loadingMoreScans, setLoadingMoreScans] = useState(false);
   const [visibleScans, setVisibleScans] = useState(8);
-  const [resultsHasMore, setResultsHasMore] = useState(false);
+  const [resultsHasMore, setResultsHasMore] = useState(
+    [subsInit, hostsInit, findingsInit].some((rows) => rows.length === 200),
+  );
   const scanStatus = useRef<Map<string, string>>(new Map(initialScans.map((s) => [s.id, s.status])));
   const liveRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -156,7 +158,7 @@ export function ConsoleClient({
       supabase.from("subdomains").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 199),
       supabase.from("hosts").select("*").eq("target_id", id).range(0, 199),
       supabase.from("findings").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 199),
-      supabase.from("scope_entries").select("*").eq("target_id", id).order("created_at", { ascending: true }),
+      supabase.from("scope_entries").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 49),
       supabase.from("engagement_group_members").select("*").eq("group_id", id).order("created_at", { ascending: false }).range(0, 199),
       supabase.from("engagement_group_members").select("id", { count: "exact", head: true }).eq("group_id", id),
     ]);

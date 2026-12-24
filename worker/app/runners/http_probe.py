@@ -4,7 +4,7 @@ import ipaddress
 from pathlib import Path
 
 from ..config import get_settings
-from ..proc import ToolError, read_jsonl, run_tool, write_list
+from ..proc import ToolError, edge_cdn, read_jsonl, run_tool, write_list
 from ..validation import normalize_domain, normalize_public_ip
 
 
@@ -64,7 +64,7 @@ def run(names: list[str], workdir: Path) -> tuple[dict[str, dict], str | None]:
                 ips.append(str(ipaddress.ip_address(str(v))))
             except ValueError:
                 continue
-        cdn_name = str(row.get("cdn_name") or "").lower() or None
+        cdn_name = edge_cdn(row)
         probe = {
             "url": row.get("url"),
             "scheme": row.get("scheme"),
@@ -73,7 +73,7 @@ def run(names: list[str], workdir: Path) -> tuple[dict[str, dict], str | None]:
             "webserver": (row.get("webserver") or "")[:200] or None,
             "tech": sorted({str(t)[:100] for t in row.get("tech") or []}),
             "ips": sorted(set(ips)),
-            "is_cdn": bool(row.get("cdn")) or bool(cdn_name),
+            "is_cdn": cdn_name is not None,
             "cdn_name": cdn_name,
             "asn": _asn(row),
         }

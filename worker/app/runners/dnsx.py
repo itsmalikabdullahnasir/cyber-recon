@@ -4,7 +4,7 @@ import ipaddress
 from pathlib import Path
 
 from ..config import get_settings
-from ..proc import ToolError, read_jsonl, run_tool, write_list
+from ..proc import ToolError, edge_cdn, read_jsonl, run_tool, write_list
 from ..validation import normalize_domain
 
 
@@ -52,7 +52,7 @@ def run(names: list[str], workdir: Path) -> dict[str, dict]:
             continue
         entry = resolved.setdefault(name, {"ips": [], "cdn_name": None})
         entry["ips"] = sorted(set(entry["ips"]) | set(ips))
-        cdn = row.get("cdn_name") or row.get("cdn-name")
+        cdn = edge_cdn(row)
         if cdn:
-            entry["cdn_name"] = str(cdn).lower()
+            entry["cdn_name"] = cdn
     return resolved

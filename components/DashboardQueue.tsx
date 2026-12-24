@@ -5,7 +5,8 @@ import type { Scan } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 
 type Queue = { queued: number; running: number; done: number; failed: number };
-type QueueFilter = "all" | "queued" | "running" | "done" | "failed";
+type BulkAction = "cancel" | "retry" | "clear";
+type QueueFilter = "active" | "all" | "queued" | "running" | "done" | "failed";
 type WorkerState = { ok: boolean; pending?: number | null; latencyMs?: number; error?: string };
 
 function durationMinutes(scan: Scan): number | null {
@@ -23,11 +24,12 @@ export function DashboardQueue({
   scans: Scan[];
   onRefresh: () => void;
 }) {
-  const [filter, setFilter] = useState<QueueFilter>("all");
+  const [filter, setFilter] = useState<QueueFilter>("active");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [worker, setWorker] = useState<WorkerState | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [confirming, setConfirming] = useState<{ action: BulkAction; count: number } | null>(null);
   const [showWorkerHelp, setShowWorkerHelp] = useState(false);
 
   useEffect(() => {
@@ -42,17 +44,21 @@ export function DashboardQueue({
       }
     };
     void check();
-    const timer = setInterval(check, 15000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void check();
+    }, 60000);
     return () => {
       active = false;
       clearInterval(timer);
     };
   }, []);
 
+  // Only tick while a scan is running, to keep the heartbeat age current.
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    if (queue.running === 0) return;
+    const timer = setInterval(() => setNow(Date.now()), 5000);
     return () => clearInterval(timer);
-  }, []);
+  }, [queue.running]);
 
   const averageDuration = useMemo(() => {
     const durations = scans.map(durationMinutes).filter((value): value is number => value !== null);
@@ -70,23 +76,42 @@ export function DashboardQueue({
     return new Map(sorted.map((scan, index) => [scan.id, index + 1]));
   }, [scans]);
 
-  const visible = filter === "all" ? scans : scans.filter((scan) => scan.status === filter);
+  const visible = filter === "all"
+    ? scans
+    : filter === "active"
+      ? scans.filter((scan) => scan.status === "queued" || scan.status === "running")
+      : scans.filter((scan) => scan.status === filter);
   const activeScan = scans.find((scan) => scan.status === "running");
   const heartbeatAge = activeScan?.worker_heartbeat_at
     ? Math.max(0, Math.round((now - new Date(activeScan.worker_heartbeat_at).getTime()) / 1000))
     : null;
 
-  async function runAction(action: "cancel" | "retry" | "clear") {
+  function bulkRpc(action: BulkAction, preview: boolean) {
+    const supabase = createClient();
+    return action === "cancel"
+      ? supabase.rpc("cancel_queued_scans", { p_preview: preview })
+      : action === "retry"
+        ? supabase.rpc("retry_failed_scans", { p_preview: preview })
+        : supabase.rpc("clear_old_scans", { p_days: 7, p_preview: preview });
+  }
+
+  // Step 1: ask the database how many scans would change, then confirm.
+  async function askAction(action: BulkAction) {
     setBusy(true);
     setMessage(null);
-    const supabase = createClient();
-    const rpc =
-      action === "cancel"
-        ? supabase.rpc("cancel_queued_scans")
-        : action === "retry"
-          ? supabase.rpc("retry_failed_scans")
-          : supabase.rpc("clear_old_scans", { p_days: 7 });
-    const { data: changed, error } = await rpc;
+    setConfirming(null);
+    const { data, error } = await bulkRpc(action, true);
+    setBusy(false);
+    if (error) setMessage(error.message);
+    else if (!data) setMessage(action === "retry" ? "No scans failed in the last 7 days." : "Nothing to change.");
+    else setConfirming({ action, count: Number(data) });
+  }
+
+  async function runAction(action: BulkAction) {
+    setBusy(true);
+    setMessage(null);
+    setConfirming(null);
+    const { data: changed, error } = await bulkRpc(action, false);
     setMessage(
       error
         ? error.message
@@ -131,14 +156,13 @@ export function DashboardQueue({
     <section className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Scan Queue</p>
-          <h3 className="mt-1 text-lg font-semibold">Worker Capacity &amp; Pipeline Backlog</h3>
+          <h3 className="mt-1 text-lg font-semibold">Queue and worker</h3>
           <p className="mt-1 text-xs text-muted-dim">
             {queue.queued > 0
               ? `Estimated queue drain: about ${
                   estimate >= 60 ? `${Math.floor(estimate / 60)}h ${estimate % 60}m` : `${estimate}m`
                 } based on recent throughput.`
-              : "No queued work in pipeline."}
+              : "Nothing is waiting."}
           </p>
         </div>
 
@@ -164,7 +188,7 @@ export function DashboardQueue({
             {worker?.ok ? (
               <span className="text-muted-dim">
                 {worker.latencyMs ?? "—"}ms ·{" "}
-                {heartbeatAge === null ? "idle heartbeat" : `heartbeat ${heartbeatAge}s ago`}
+                {heartbeatAge === null ? "idle" : `heartbeat ${heartbeatAge}s ago`}
               </span>
             ) : (
               <span className="text-rose-200">{worker?.error ?? "Scans will queue until reconnect"}</span>
@@ -175,7 +199,7 @@ export function DashboardQueue({
             onClick={() => setShowWorkerHelp(!showWorkerHelp)}
             className="text-[10px] text-muted hover:text-accent underline"
           >
-            {showWorkerHelp ? "Hide Worker Guide ▲" : "Worker Restart Instructions ▼"}
+            {showWorkerHelp ? "Hide restart steps" : "Worker restart steps"}
           </button>
         </div>
 
@@ -183,26 +207,26 @@ export function DashboardQueue({
           <button
             type="button"
             disabled={busy || queue.queued === 0}
-            onClick={() => void runAction("cancel")}
+            onClick={() => void askAction("cancel")}
             className="rounded-md border border-rose-500/30 px-2.5 py-1.5 text-[11px] text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
           >
-            Cancel Queued ({queue.queued})
+            Cancel queued
           </button>
           <button
             type="button"
             disabled={busy || queue.failed === 0}
-            onClick={() => void runAction("retry")}
+            onClick={() => void askAction("retry")}
             className="rounded-md border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-300 hover:bg-amber-500/10 disabled:opacity-40"
           >
-            Retry Failed ({queue.failed})
+            Retry recent failures
           </button>
           <button
             type="button"
             disabled={busy}
-            onClick={() => void runAction("clear")}
+            onClick={() => void askAction("clear")}
             className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
           >
-            Clear &gt;7d Scans
+            Clear old scans
           </button>
         </div>
       </div>
@@ -228,9 +252,10 @@ sudo journalctl -u recon-worker -f`}
       )}
 
       {/* Filter Tabs */}
-      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-6">
         {(
           [
+            ["active", "Active", queue.queued + queue.running],
             ["all", "All", queue.queued + queue.running + queue.done + queue.failed],
             ["queued", "Queued", queue.queued],
             ["running", "Running", queue.running],
@@ -254,7 +279,21 @@ sudo journalctl -u recon-worker -f`}
         ))}
       </div>
 
-      {message && <p className="mt-3 text-xs text-accent">{message}</p>}
+      {message && <p role="status" className="mt-3 text-xs text-accent">{message}</p>}
+
+      {confirming && (
+        <div role="alertdialog" aria-label="Confirm" className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 text-xs">
+          <p className="min-w-[220px] flex-1">
+            {confirming.action === "cancel" && <>Cancel <strong>{confirming.count.toLocaleString()}</strong> waiting scan(s)?</>}
+            {confirming.action === "retry" && <>Run <strong>{confirming.count.toLocaleString()}</strong> recently failed scan(s) again? Full scans actively probe their targets.</>}
+            {confirming.action === "clear" && <>Permanently delete <strong>{confirming.count.toLocaleString()}</strong> finished scan(s) older than 7 days, with their logs? Hosts and findings are kept. This cannot be undone.</>}
+          </p>
+          <button type="button" autoFocus onClick={() => setConfirming(null)} className="rounded-md border border-white/10 px-3 py-1.5 text-muted hover:text-foreground">Keep</button>
+          <button type="button" disabled={busy} onClick={() => void runAction(confirming.action)} className="rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-40">
+            {confirming.action === "cancel" ? "Cancel scans" : confirming.action === "retry" ? "Run again" : "Delete scans"}
+          </button>
+        </div>
+      )}
 
       {/* Scans Table */}
       {visible.length > 0 && (

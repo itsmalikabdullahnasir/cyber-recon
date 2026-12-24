@@ -19,7 +19,9 @@ export function WorkerStatus() {
       }
     };
     void check();
-    const timer = setInterval(check, 15000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void check();
+    }, 60000);
     return () => {
       active = false;
       clearInterval(timer);
