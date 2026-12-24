@@ -21,7 +21,10 @@ from .config import get_settings
 from .modules.registry import MODULES
 from .proc import ToolError
 from .runners import (
+    api_discovery,
     dnsx,
+    email_dns,
+    exposure,
     feroxbuster,
     http_probe,
     nikto,
@@ -29,9 +32,12 @@ from .runners import (
     nuclei,
     origin,
     screenshot,
+    subdomain_takeover,
     subfinder,
     testssl,
     wafw00f,
+    wayback,
+    web_headers,
     whatweb,
 )
 from .scope import Scope
@@ -392,6 +398,11 @@ class Pipeline:
         else:
             self.stage("cve", "skipped", detail="disabled by selected pipeline or local CVE DB not synced")
 
+        # Lightweight passive modules (HTTP/DNS only, read-only). Skipped in the
+        # fast bulk "enrich" path so single-host rescans stay quick.
+        if self.mode != "enrich":
+            self._run_passive_modules(value, kind, probes)
+
         if self.mode != "full":
             self.stage("nmap", "skipped", detail="passive mode")
             self.stage("nuclei", "skipped", detail="passive mode")
@@ -476,6 +487,8 @@ class Pipeline:
             lambda: self._run_nuclei(urls, probes, cdn_skipped),
             lambda: self._run_feroxbuster(inscope),
             lambda: self._run_nikto(inscope),
+            lambda: self._run_exposure(inscope),
+            lambda: self._run_api_discovery(inscope),
         ])
 
     def _run_nuclei(self, urls: list[str], probes: dict[str, dict], cdn_skipped: int) -> None:
@@ -856,6 +869,134 @@ class Pipeline:
         self._each_host(inscope, lambda item: nikto.run(self._url_for(*item), self.workdir, self._safe(item[0])), done, key=self._server_of)
         n = self._save_findings(rows)
         self.stage("nikto", "done", hosts=len(inscope), findings=n, **({"errors": errors[:10]} if errors else {}))
+
+    # -- lightweight Python modules (HTTP/DNS only, no external binary) -------
+    def _module_rows(self, results: list[dict], *, source: str, ftype: str, where: str,
+                     host_id: str | None = None, subdomain_id: str | None = None,
+                     affected_url: str | None = None) -> list[dict]:
+        """Turn a runner's plain finding dicts into finding rows for this scan."""
+        rows = []
+        for f in results:
+            rows.append({
+                "target_id": self.target_id, "host_id": host_id, "subdomain_id": subdomain_id,
+                "scan_id": self.scan_id, "title": f["title"][:300], "type": ftype,
+                "severity": f["severity"], "status": "New", "affected_url": affected_url,
+                "evidence": f["evidence"][:4000], "remediation": f.get("remediation"),
+                "found_by": "recon-worker", "source": source,
+                "tags": [t for t in (source, f.get("tag")) if t],
+                # _save_findings recomputes the real fingerprint from title+url.
+                "fingerprint": f"{source}:{self.target_id}:{where}:{f.get('tag')}",
+            })
+        return rows
+
+    def _guarded(self, stage_name: str, fn: Callable[[], None]) -> None:
+        """Run a module; a failure in a new module must never fail the scan."""
+        try:
+            fn()
+        except ScanCancelled:
+            raise
+        except Exception as e:
+            log.exception("module %s failed", stage_name)
+            self.stage(stage_name, "done", error=str(e)[:200])
+
+    def _run_passive_modules(self, domain: str, kind: str, probes: dict[str, dict]) -> None:
+        items = sorted(probes.items())[: self.s.max_heavy_hosts]
+        jobs: list[Callable[[], None]] = [
+            lambda: self._guarded("web_headers", lambda: self._run_web_headers(items)),
+        ]
+        if kind == "domain":
+            jobs += [
+                lambda: self._guarded("email_dns", lambda: self._run_email_dns(domain)),
+                lambda: self._guarded("wayback", lambda: self._run_wayback(domain)),
+                lambda: self._guarded("subdomain_takeover", self._run_takeover),
+            ]
+        self._side_by_side(jobs)
+
+    def _web_done(self, rows: list[dict], source: str, ftype: str):
+        """Build an _each_host apply() that collects module findings per host."""
+        def done(_i: int, item: tuple[str, dict], res: list | None, error: Exception | None) -> None:
+            name, p = item
+            if error:
+                log.warning("%s %s: %s", source, name, error)
+                return
+            url = self._url_for(name, p)
+            ip = self._host_ip_for(p)
+            rows.extend(self._module_rows(
+                res or [], source=source, ftype=ftype, where=url, affected_url=url,
+                host_id=self.hosts[ip]["id"] if ip else None,
+                subdomain_id=self.subs[name]["id"] if name in self.subs else None))
+        return done
+
+    def _run_web_headers(self, items: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("web_headers") and getattr(self.s, "enable_web_headers", True)):
+            self.stage("web_headers", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        if not items:
+            self.stage("web_headers", "skipped", detail="no live hosts"); return
+        self.stage("web_headers", "running", hosts=len(items))
+        rows: list[dict] = []
+        self._each_host(items, lambda item: web_headers.check(self._url_for(*item)),
+                        self._web_done(rows, "web-headers", "web"), key=self._server_of)
+        self.stage("web_headers", "done", hosts=len(items), findings=self._save_findings(rows))
+
+    def _run_exposure(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("exposure") and getattr(self.s, "enable_exposure", True)):
+            self.stage("exposure", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        if not inscope:
+            self.stage("exposure", "skipped", detail="no in-scope live hosts"); return
+        self.stage("exposure", "running", hosts=len(inscope))
+        rows: list[dict] = []
+        self._each_host(inscope, lambda item: exposure.check(self._url_for(*item)),
+                        self._web_done(rows, "exposure", "exposure"), key=self._server_of)
+        self.stage("exposure", "done", hosts=len(inscope), findings=self._save_findings(rows))
+
+    def _run_api_discovery(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("api_discovery") and getattr(self.s, "enable_api_discovery", True)):
+            self.stage("api_discovery", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        if not inscope:
+            self.stage("api_discovery", "skipped", detail="no in-scope live hosts"); return
+        self.stage("api_discovery", "running", hosts=len(inscope))
+        rows: list[dict] = []
+        self._each_host(inscope, lambda item: api_discovery.check(self._url_for(*item)),
+                        self._web_done(rows, "api-discovery", "api"), key=self._server_of)
+        self.stage("api_discovery", "done", hosts=len(inscope), findings=self._save_findings(rows))
+
+    def _run_email_dns(self, domain: str) -> None:
+        if not (self._enabled("email_dns") and getattr(self.s, "enable_email_dns", True)):
+            self.stage("email_dns", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        self.stage("email_dns", "running", domain=domain)
+        rows = self._module_rows(email_dns.check(domain), source="email-dns", ftype="dns",
+                                 where=domain, affected_url=domain)
+        self.stage("email_dns", "done", findings=self._save_findings(rows))
+
+    def _run_wayback(self, domain: str) -> None:
+        if not (self._enabled("wayback") and getattr(self.s, "enable_wayback", True)):
+            self.stage("wayback", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        self.stage("wayback", "running", domain=domain)
+        result = wayback.check(domain)
+        rows = self._module_rows([result] if result else [], source="wayback", ftype="recon",
+                                 where=domain, affected_url=domain)
+        self.stage("wayback", "done", findings=self._save_findings(rows))
+
+    def _run_takeover(self) -> None:
+        if not (self._enabled("subdomain_takeover") and getattr(self.s, "enable_takeover", True)):
+            self.stage("subdomain_takeover", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        names = [n for n, s in self.subs.items()
+                 if s.get("scan_id") == self.scan_id and s.get("status") == "Active"][:300]
+        if not names:
+            self.stage("subdomain_takeover", "skipped", detail="no active subdomains"); return
+        self.stage("subdomain_takeover", "running", subdomains=len(names))
+        rows: list[dict] = []
+
+        def done(_i: int, name: str, res: dict | None, error: Exception | None) -> None:
+            if error:
+                log.warning("takeover %s: %s", name, error)
+                return
+            if res:
+                rows.extend(self._module_rows([res], source="takeover", ftype="takeover", where=name,
+                            subdomain_id=self.subs[name]["id"] if name in self.subs else None,
+                            affected_url=f"https://{name}"))
+        self._each_host(names, lambda n: subdomain_takeover.check(n), done, key=lambda n: n)
+        self.stage("subdomain_takeover", "done", subdomains=len(names), findings=self._save_findings(rows))
 
     def _apply_nmap(self, ip: str, result: dict) -> None:
         ports = result["ports"]
