@@ -10,6 +10,7 @@ import logging
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,34 @@ log = logging.getLogger(__name__)
 
 class ToolError(RuntimeError):
     pass
+
+
+class ToolRows(list):
+    """Tool results, with a note when they are incomplete."""
+
+    note: str | None = None
+
+
+# Scans (by work directory) the user stopped: their tools are killed at once.
+_cancelled: set[Path] = set()
+_slots: threading.BoundedSemaphore | None = None
+_slots_lock = threading.Lock()
+
+
+def cancel(workdir: Path) -> None:
+    _cancelled.add(workdir)
+
+
+def clear_cancel(workdir: Path) -> None:
+    _cancelled.discard(workdir)
+
+
+def _tool_slots() -> threading.BoundedSemaphore:
+    global _slots
+    with _slots_lock:
+        if _slots is None:
+            _slots = threading.BoundedSemaphore(getattr(get_settings(), "max_tools", 6))
+        return _slots
 
 
 @dataclass
@@ -44,6 +73,18 @@ def _kill(proc: subprocess.Popen) -> None:
 
 
 def run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None = None) -> ToolResult:
+    """Run one tool, waiting for a free slot so parallel scans can't overload the VM."""
+    slots = _tool_slots()
+    while not slots.acquire(timeout=2):
+        if workdir in _cancelled:
+            raise ToolError("scan was stopped")
+    try:
+        return _run_tool(args, timeout, workdir, name, inactivity_timeout)
+    finally:
+        slots.release()
+
+
+def _run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None) -> ToolResult:
     if not args or not all(isinstance(a, str) for a in args):
         raise ToolError("args must be a non-empty list of strings")
     if not os.access(args[0], os.X_OK):
@@ -73,6 +114,9 @@ def run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity
                 break  # finished on its own
             except subprocess.TimeoutExpired:
                 now = time.monotonic()
+                if workdir in _cancelled:
+                    _kill(proc)
+                    raise ToolError("scan was stopped")
                 if now - start >= timeout:
                     timed_out = True
                     log.warning("%s hit hard timeout %ss, killing", name, timeout)

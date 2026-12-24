@@ -37,12 +37,10 @@ def run(url: str, workdir: Path, name: str) -> list[dict]:
             "--no-state", "--silent",
             "-k",  # don't fail on self-signed certs
             "--timeout", "10",
+            "--time-limit", f"{max(30, s.feroxbuster_timeout - 30)}s",
         ],
-        timeout=s.feroxbuster_timeout, workdir=workdir, name=f"ferox-{name}",
-        inactivity_timeout=s.waf_inactivity_timeout,
+        timeout=s.feroxbuster_timeout, workdir=workdir, name=f"ferox-{name}",  # silent until it finds something, so no silence watchdog
     )
-    if result.inactive and not out.exists():
-        raise ToolError(f"no output in {s.waf_inactivity_timeout}s — target likely behind a WAF/Cloudflare")
     if result.returncode != 0 and not out.exists():
         raise ToolError(f"feroxbuster failed: {result.stderr_tail[-300:]}")
 

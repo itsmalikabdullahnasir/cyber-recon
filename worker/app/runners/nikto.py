@@ -20,11 +20,8 @@ def run(url: str, workdir: Path, name: str) -> list[dict]:
             "-Tuning", "123bde",  # file/dir/info checks; skip DoS & brute tuning
             "-nointeractive", "-ask", "no",
         ],
-        timeout=s.nikto_timeout, workdir=workdir, name=f"nikto-{name}",
-        inactivity_timeout=s.waf_inactivity_timeout,
+        timeout=s.nikto_timeout, workdir=workdir, name=f"nikto-{name}",  # -maxtime stops it; it can be silent for minutes
     )
-    if result.inactive and not out.exists():
-        raise ToolError(f"no output in {s.waf_inactivity_timeout}s — target likely behind a WAF/Cloudflare")
     if not out.exists():
         # Old nikto releases have no JSON output and exit with an error. Report
         # that instead of showing a scan that never ran as "no findings".
@@ -34,7 +31,7 @@ def run(url: str, workdir: Path, name: str) -> list[dict]:
     try:
         data = json.loads(out.read_text(encoding="utf-8", errors="replace") or "{}")
     except json.JSONDecodeError:
-        return []
+        raise ToolError("nikto stopped before finishing its report")
     # nikto JSON is sometimes a list of host objects, sometimes a single object.
     hosts = data if isinstance(data, list) else [data]
     findings = []

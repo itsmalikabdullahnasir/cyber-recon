@@ -12,7 +12,11 @@ Browser ──login──> Vercel /api/recon ──X-Worker-Secret──> VM: Ca
                         └── inserts scans row (as you) ──> Supabase <── service role writes results
 ```
 
-Pipeline per scan: **subfinder → dnsx → httpx (+CDN flag) → nmap → local CVE match → nuclei**.
+Pipeline per scan: **subfinder → dnsx → httpx (+CDN flag) → nmap → local CVE match →
+testssl + nuclei + feroxbuster + nikto (side by side)**.
+Two scans run at once, and each tool works on up to four servers at a time but
+never twice on the same server. Tune with `SCAN_CONCURRENCY`, `HOST_PARALLEL`,
+`PARALLEL_STAGES`, `MAX_TOOLS` and `NUCLEI_RATE` in `.env`.
 Passive stages (subfinder/dnsx/httpx) run on any valid target. **Active stages
 (nmap, nuclei) run only when the Target is `In Scope` and the host matches a
 `scope_entries` row.** CVE matching is done against a local NVD mirror on the VM
@@ -87,8 +91,9 @@ ls -1 /usr/bin/feroxbuster /usr/bin/wafw00f /usr/bin/nikto \
 
 If `feroxbuster` isn't in the Ubuntu repo for your release, grab the static
 binary: `curl -sL https://raw.githubusercontent.com/epi052/feroxbuster/main/install-nix.sh | bash` then move `./feroxbuster` to `/usr/bin/`. Set the real paths in `.env`
-(`FEROXBUSTER_BIN`, `WORDLIST`, `TESTSSL_BIN`, …). `nikto` is **off by default**
-(`ENABLE_NIKTO=false`) because it's noisy and slow — flip it on per your needs.
+(`FEROXBUSTER_BIN`, `WORDLIST`, `TESTSSL_BIN`, …). `nikto` is on in `.env.example`;
+set `ENABLE_NIKTO=false` if it is too noisy or slow. Ubuntu's packaged nikto is too old to
+write JSON reports: clone https://github.com/sullo/nikto and point `NIKTO_BIN` at it.
 
 ---
 

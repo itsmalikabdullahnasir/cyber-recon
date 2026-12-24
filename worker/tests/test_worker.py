@@ -197,6 +197,9 @@ class FakeDB:
             rows = rows[: int(ctrl["limit"])]
         return rows
 
+    def select_all(self, table, filters, columns="*"):
+        return self.select(table, filters, columns)
+
     def insert(self, table, rows, on_conflict=None, ignore_duplicates=False):
         out = []
         for r in rows if isinstance(rows, list) else [rows]:
@@ -290,8 +293,14 @@ def _scan(mode="full"):
     return {"id": "s1", "target_id": "t1", "mode": mode, "input": "example.com", "requested_by_email": "me@x.io", "stages": {}}
 
 
-def test_full_pipeline_respects_scope_and_cdn(fake_tools):
+@pytest.mark.parametrize("parallel", [False, True])
+def test_full_pipeline_respects_scope_and_cdn(fake_tools, monkeypatch, parallel):
+    from app import pipeline
     from app.pipeline import Pipeline
+
+    settings = pipeline.get_settings()
+    settings.parallel_stages, settings.host_parallel = parallel, 4 if parallel else 1
+    monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
 
     db = FakeDB([{"kind": "domain", "value": "example.com"}, {"kind": "domain", "value": "www.example.com"},
                  {"kind": "domain", "value": "cdn.example.com"}])
@@ -325,11 +334,11 @@ def test_full_pipeline_respects_scope_and_cdn(fake_tools):
     assert "PHP:7.4.3" in host["tech"]
     # Active web tools run on in-scope, NON-CDN hosts only: example.com + www
     # (both non-CDN). cdn.example.com is in scope but CDN -> skipped.
-    assert fake_tools["testssl"] == [] and len(fake_tools["ferox"]) == 2
+    assert sorted(fake_tools["testssl"]) == ["example.com", "www.example.com"] and len(fake_tools["ferox"]) == 2
     assert "https://other.example.com" not in fake_tools["ferox"]  # out of scope, never dir-scanned
     assert "https://cdn.example.com" not in fake_tools["ferox"]  # CDN edge, skipped
     assert host["dirs"][0]["path"] == "/admin"
-    assert not any(f["source"] == "testssl" for f in db.tables["findings"])
+    assert any(f["source"] == "testssl" for f in db.tables["findings"])
     dir_findings = [f for f in db.tables["findings"] if f["source"] == "feroxbuster"]
     assert dir_findings and dir_findings[0]["severity"] == "Low"
     assert scan["stages"]["nikto"]["status"] == "skipped"  # disabled by default
@@ -384,7 +393,7 @@ def test_poller_claims_oldest_and_counts(monkeypatch):
     db = FakeDB([])
     for i, ts in enumerate(["2026-01-01", "2026-01-02", "2026-01-03"]):
         db.tables["scans"].append({
-            "id": f"s{i}", "target_id": "t1", "mode": "passive", "input": "example.com",
+            "id": f"s{i}", "target_id": "t1", "mode": "passive", "input": "example.com" if i == 0 else f"d{i}.example",
             "status": "queued", "created_at": ts, "stages": {},
         })
     wrapper = type("D", (), {"select": db.select, "update": db.update, "close": lambda s=None: None})()
@@ -404,6 +413,21 @@ def test_poller_claims_oldest_and_counts(monkeypatch):
     jobs.recover_stale()
     statuses = {r["id"]: r["status"] for r in db.tables["scans"]}
     assert statuses["s0"] == "queued" and statuses["s1"] == "queued" and statuses["s2"] == "queued"
+
+
+def test_same_domain_is_not_scanned_twice_at_once(monkeypatch):
+    from app import jobs
+    db = FakeDB([])
+    for sid, name in (("s0", "example.com"), ("s1", "Example.com"), ("s2", "other.example")):
+        db.tables["scans"].append({"id": sid, "input": name, "status": "queued", "created_at": sid})
+    wrapper = type("D", (), {"select": db.select, "update": db.update, "close": lambda s=None: None})()
+    monkeypatch.setattr(jobs, "Supabase", lambda: wrapper)
+    p = jobs.Poller()
+    assert p._claim_next()["id"] == "s0"
+    assert p._claim_next()["id"] == "s2"  # s1 waits for s0
+    assert p._claim_next() is None
+    p._inputs.pop("s0")
+    assert p._claim_next()["id"] == "s1"
 
 
 # --- API -----------------------------------------------------------------------
@@ -473,3 +497,96 @@ def test_findings_belong_to_the_user_who_requested_the_scan(fake_tools):
     Pipeline(db, scan).run()
     assert db.tables["findings"]
     assert {f.get("owner_id") for f in db.tables["findings"]} == {"user-1"}
+
+
+# --- parallel engine ------------------------------------------------------------
+def _bare_pipeline(monkeypatch, tmp_path, **settings):
+    from app import pipeline
+    monkeypatch.setattr(pipeline, "get_settings", lambda: type("S", (), {"results_dir": tmp_path, **settings})())
+    db = FakeDB([])
+    db.tables["scans"].append({**_scan(), "status": "running"})
+    return pipeline.Pipeline(db, _scan())
+
+
+def test_select_all_reads_past_the_1000_row_cap():
+    """Supabase returns at most 1000 rows per request; scope lists are larger."""
+    from app.supa import Supabase
+    db = Supabase.__new__(Supabase)
+    data = [{"id": i} for i in range(2500)]
+    db.select = lambda table, f, columns="*": data[int(f["offset"]):int(f["offset"]) + min(1000, int(f["limit"]))]
+    assert db.select_all("scope_entries", {}) == data
+
+
+def test_hosts_run_in_parallel_but_one_server_is_never_hit_twice_at_once(monkeypatch, tmp_path):
+    import threading
+    import time
+    p = _bare_pipeline(monkeypatch, tmp_path, host_parallel=4)
+    active, peak, overlap, lock, seen = [], [0], [], threading.Lock(), []
+
+    def work(item):
+        with lock:
+            if item[0] in active:
+                overlap.append(item)
+            active.append(item[0])
+            peak[0] = max(peak[0], len(active))
+        time.sleep(0.05)
+        with lock:
+            active.remove(item[0])
+        if item == ("b", 1):
+            raise RuntimeError("boom")
+        return item
+
+    p._each_host([(s, i) for s in "abc" for i in range(2)], work,
+                 lambda n, item, result, error: seen.append((n, item, result, bool(error))), key=lambda i: i[0])
+    assert not overlap and peak[0] == 3
+    assert [n for n, *_ in seen] == [1, 2, 3, 4, 5, 6]
+    assert [item for _, item, _, failed in seen if failed] == [("b", 1)]
+
+
+def test_stop_kills_the_running_tool(monkeypatch, tmp_path):
+    import sys
+    import threading
+    import time
+    from app import proc
+    timer = threading.Timer(0.5, proc.cancel, [tmp_path])
+    timer.start()
+    began = time.monotonic()
+    with pytest.raises(proc.ToolError, match="stopped"):
+        proc.run_tool([sys.executable, "-c", "import time; time.sleep(60)"], timeout=60, workdir=tmp_path, name="sleep")
+    assert time.monotonic() - began < 15
+    proc.clear_cancel(tmp_path)
+
+
+def test_scan_stopped_in_last_stage_is_not_marked_done(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    monkeypatch.setattr(p, "_run", lambda: p.db.tables["scans"][0].update(status="failed"))
+    p.run()
+    assert p.db.tables["scans"][0]["status"] == "failed"
+    assert p.db.tables["scans"][0]["error"] == "cancelled by user"
+
+
+def test_silent_tools_are_not_killed_as_waf(monkeypatch, tmp_path):
+    """nuclei/feroxbuster/nikto print nothing on a clean site; that is not a WAF."""
+    from app.proc import ToolResult
+    from app.runners import feroxbuster, nikto, nuclei
+    for mod, call in ((nuclei, lambda: nuclei.run(["https://a.example"], tmp_path)),
+                      (feroxbuster, lambda: feroxbuster.run("https://a.example", tmp_path, "a")),
+                      (nikto, lambda: nikto.run("https://a.example", tmp_path, "a"))):
+        used = {}
+        monkeypatch.setattr(mod, "run_tool", lambda args, **kw: used.update(kw) or ToolResult(0, "", False))
+        assert call() == []
+        assert used.get("inactivity_timeout") is None, mod.__name__
+
+
+def test_partial_nuclei_results_say_so(monkeypatch, tmp_path):
+    from app.proc import ToolResult
+    from app.runners import nuclei
+    monkeypatch.setattr(nuclei, "run_tool", lambda args, **kw: ToolResult(-15, "", True))
+    assert "partial" in nuclei.run(["https://a.example"], tmp_path).note
+
+
+def test_existing_host_beyond_first_page_is_reused(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p.db.tables["hosts"] = [{"id": "h1", "target_id": "t1", "ip": "93.184.216.34"}]
+    p._upsert_hosts({"93.184.216.34": {"status": "Live"}})
+    assert len(p.db.tables["hosts"]) == 1 and p.db.tables["hosts"][0]["status"] == "Live"

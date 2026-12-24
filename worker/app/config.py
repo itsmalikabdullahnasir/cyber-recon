@@ -65,7 +65,15 @@ class Settings:
     ferox_max_results: int = field(default_factory=lambda: _int("FEROX_MAX_RESULTS", 200))
     ferox_status: str = field(default_factory=lambda: os.environ.get("FEROX_STATUS", "200,204,301,302,307,401,403,405,500"))
 
-    # Resource limits (1 vCPU / 1 GB RAM).
+    # Parallelism. MAX_TOOLS caps external programs across all running scans.
+    scan_concurrency: int = field(default_factory=lambda: max(1, _int("SCAN_CONCURRENCY", 2)))
+    host_parallel: int = field(default_factory=lambda: max(1, _int("HOST_PARALLEL", 4)))
+    parallel_stages: bool = field(default_factory=lambda: _bool("PARALLEL_STAGES", True))
+    max_tools: int = field(default_factory=lambda: max(1, _int("MAX_TOOLS", 6)))
+    nuclei_rate: int = field(default_factory=lambda: _int("NUCLEI_RATE", 50))
+    nuclei_concurrency: int = field(default_factory=lambda: _int("NUCLEI_CONCURRENCY", 25))
+
+    # Resource limits.
     queue_max: int = field(default_factory=lambda: _int("QUEUE_MAX", 5))
     max_subdomains: int = field(default_factory=lambda: _int("MAX_SUBDOMAINS", 500))
     max_heavy_hosts: int = field(default_factory=lambda: _int("MAX_HEAVY_HOSTS", 20))
