@@ -66,8 +66,8 @@ function SparkMini({ data, color }: { data: number[]; color?: string }) {
     <svg width={w} height={h} className="overflow-visible">
       <defs>
         <linearGradient id={`sm-${color?.replace("#", "") ?? "a"}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color ?? "#a855f7"} stopOpacity="0.4" />
-          <stop offset="100%" stopColor={color ?? "#a855f7"} stopOpacity="0" />
+          <stop offset="0%" stopColor={color ?? "#7c74f2"} stopOpacity="0.4" />
+          <stop offset="100%" stopColor={color ?? "#7c74f2"} stopOpacity="0" />
         </linearGradient>
       </defs>
       <polygon
@@ -77,7 +77,7 @@ function SparkMini({ data, color }: { data: number[]; color?: string }) {
       <polyline
         points={points}
         fill="none"
-        stroke={color ?? "#a855f7"}
+        stroke={color ?? "#7c74f2"}
         strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"

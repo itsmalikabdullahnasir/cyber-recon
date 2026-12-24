@@ -89,7 +89,7 @@ export function Donut({
 
 export function AreaChart({
   points,
-  color = "#a855f7",
+  color = "#7c74f2",
   height = 64,
   className = "",
 }: {

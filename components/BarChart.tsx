@@ -12,7 +12,7 @@ export function BarChart({
   const h = height ?? 60;
   const max = Math.max(...data.map((d) => d.value), 1);
   const defaultColors = [
-    "#a855f7", "#d946ef", "#ec4899", "#f43f5e", "#f59e0b",
+    "#7c74f2", "#3b82f6", "#f97316", "#ef4444", "#eab308",
     "#818cf8", "#c084fc", "#f472b6",
   ];
 
