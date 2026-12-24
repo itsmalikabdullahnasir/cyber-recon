@@ -741,7 +741,7 @@ class Pipeline:
                 rows.append({
                     "target_id": self.target_id, "host_id": host_id,
                     "subdomain_id": sub["id"] if sub else None, "scan_id": self.scan_id,
-                    "title": f"TLS: {f['finding']}"[:300], "type": "tls",
+                    "title": testssl.title(f), "type": "tls",
                     "severity": app_severity(f["severity"]), "status": "New",
                     "cve_id": f["cve"], "affected_url": p.get("url") or f"https://{name}",
                     "evidence": f"testssl.sh {f['id']}: {f['finding']}"[:4000],
