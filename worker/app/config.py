@@ -29,6 +29,8 @@ class Settings:
     results_dir: Path = field(default_factory=lambda: Path(os.environ.get("RESULTS_DIR", "/home/ubuntu/recon/results")))
     cve_db_path: Path = field(default_factory=lambda: Path(os.environ.get("CVE_DB_PATH", "/home/ubuntu/recon/cve.sqlite3")))
     nvd_api_key: str = field(default_factory=lambda: os.environ.get("NVD_API_KEY", "").strip())
+    # Optional Discord webhook for scan alerts (failures, high/critical findings). Empty = off.
+    discord_webhook_url: str = field(default_factory=lambda: os.environ.get("DISCORD_WEBHOOK_URL", "").strip())
 
     # Tool binaries. Full paths so the service never depends on ~/.bashrc.
     subfinder_bin: str = field(default_factory=lambda: os.environ.get("SUBFINDER_BIN", "/home/ubuntu/.pdtm/go/bin/subfinder"))

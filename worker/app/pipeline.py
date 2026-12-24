@@ -51,6 +51,18 @@ def app_severity(value: str | None) -> str:
     return SEVERITY_MAP.get(str(value or "").lower(), "Info")
 
 
+def cve_confidence(in_kev: bool) -> tuple[str, list[str]]:
+    """Triage priority + tags for a version-based CVE match.
+
+    These matches come from a product+version string, not an exploit, so most
+    are noise. CISA's Known Exploited list is the signal worth surfacing, so KEV
+    hits are pushed to the top of triage and the rest are marked low/unconfirmed.
+    """
+    if in_kev:
+        return "Critical", ["cve", "auto", "kev", "known-exploited"]
+    return "Low", ["cve", "auto", "unconfirmed"]
+
+
 class ScanRefused(Exception):
     pass
 
@@ -84,6 +96,7 @@ class Pipeline:
         self.findings_new = 0
         self.findings_updated = 0
         self.findings_reopened = 0
+        self.findings_critical_high = 0  # new High/Critical this scan, for alerts
         # Stages can run side by side; this guards the shared state above.
         self._lock = threading.RLock()
         self._cancel = threading.Event()
@@ -253,6 +266,7 @@ class Pipeline:
                             "duration_seconds": max(0, int((datetime.fromisoformat(now_iso()) - datetime.fromisoformat(started)).total_seconds()))})
             self.db.notify(self.email, f"❌ Scan failed — {self.scan['input']}", str(e)[:300], self.target_id)
             self.db.activity(self.target_id, "Recon scan failed", f"{self.scan['input']}: {str(e)[:300]}")
+            self.db.discord(f"\u274c **{self.scan['input']}** scan failed: {str(e)[:300]}")
             return
 
         try:
@@ -275,6 +289,12 @@ class Pipeline:
             summary += f" · {self.findings_reopened} fixed finding(s) seen again and reopened"
         self.db.notify(self.email, f"✅ Scan complete — {self.scan['input']}", summary, self.target_id)
         self.db.activity(self.target_id, f"Recon scan ({self.mode}) finished", summary)
+        # Only ping Discord when a scan is worth a look, so bulk runs don't flood it.
+        if self.findings_critical_high or self.findings_reopened:
+            self.db.discord(
+                f"\U0001f6a8 **{self.scan['input']}** — {self.findings_critical_high} new high/critical "
+                f"finding(s), {self.findings_new} new total, {live} live host(s)."
+                + (f" {self.findings_reopened} fixed finding(s) reopened." if self.findings_reopened else ""))
 
     def _completed_stage_count(self) -> int:
         return sum(
@@ -927,6 +947,7 @@ class Pipeline:
         for chunk in range(0, len(new), 100):
             self.db.insert("findings", new[chunk:chunk + 100], on_conflict="fingerprint", ignore_duplicates=True)
         self.findings_new += len(new)
+        self.findings_critical_high += sum(1 for r in new if r.get("severity") in ("Critical", "High"))
         self._bump_hosts(new)
         return len(new)
 
@@ -961,30 +982,41 @@ class Pipeline:
         """matches: (product label, version, vendor, nvd product, host_ip, subdomain name)"""
         rows = []
         with cve_db.connect(readonly=True) as conn:
+            kev = cve_db.load_kev(conn)
             for label, version, vendor, product, ip, sub in matches:
                 for c in cve_db.lookup(conn, product, version, vendor, self.s.cve_max_per_product):
                     where = sub or ip
                     host = self.hosts.get(ip) if ip else None
                     sub_row = self.subs.get(sub) if sub else None
+                    in_kev = c["id"] in kev
+                    priority, tags = cve_confidence(in_kev)
+                    prefix = "\U0001f525 KEV " if in_kev else ""
+                    if in_kev:
+                        note = ("\n\n\u26a0 CISA KEV: this CVE is on the Known Exploited Vulnerabilities "
+                                "catalog — attackers use it in the wild. Prioritize confirming and patching.")
+                    else:
+                        note = ("\n\nVersion-based match only (local NVD mirror): the banner version falls in the "
+                                "affected range, but this is not proof the host is exploitable. Confirm before reporting.")
                     rows.append({
                         "target_id": self.target_id,
                         "host_id": host["id"] if host else None,
                         "subdomain_id": sub_row["id"] if sub_row else None,
                         "scan_id": self.scan_id,
-                        "title": f"{c['id']}: {label} {version}"[:300],
+                        "title": f"{prefix}{c['id']}: {label} {version}"[:300],
                         "type": "CVE",
                         "severity": app_severity(c["severity"]),
                         "status": "New",
+                        "finding_priority": priority,
                         "cvss": c["cvss"],
                         "cwe": c["cwe"],
                         "cve_id": c["id"],
                         "affected_url": sub_row.get("url") if sub_row else None,
-                        "evidence": (f"{c['summary']}\n\nVersion match: {label} {version} on {where} "
-                                     f"(local NVD mirror). Unconfirmed: verify before reporting.")[:4000],
-                        "remediation": f"Upgrade {label} beyond the affected range. https://nvd.nist.gov/vuln/detail/{c['id']}",
+                        "evidence": (f"{c['summary']}\n\nMatched {label} {version} on {where}.{note}")[:4000],
+                        "remediation": (f"Upgrade {label} beyond the affected range. https://nvd.nist.gov/vuln/detail/{c['id']}"
+                                        + ("\nCISA KEV: https://www.cisa.gov/known-exploited-vulnerabilities-catalog" if in_kev else "")),
                         "found_by": "recon-worker",
                         "source": "cve-local",
-                        "tags": ["cve", "auto"],
+                        "tags": tags,
                         "fingerprint": f"cve:{self.target_id}:{where}:{c['id']}",
                     })
         return rows

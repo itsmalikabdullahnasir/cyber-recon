@@ -560,11 +560,11 @@ function StatMini({ label, value }: { label: string; value: ReactNode }) {
 type ScanDetails = { hosts: Host[]; subs: Subdomain[]; finds: Finding[] };
 
 const SEV_COLOR: Record<string, string> = {
-  Critical: "#f43f5e",
-  High: "#ec4899",
-  Medium: "#f59e0b",
-  Low: "#a855f7",
-  Info: "#5c5775",
+  Critical: "#ef4444",
+  High: "#f97316",
+  Medium: "#eab308",
+  Low: "#3b82f6",
+  Info: "#71717a",
 };
 
 // Which finding `source` values belong to which module/stage.

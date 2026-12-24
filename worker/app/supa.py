@@ -74,6 +74,16 @@ class Supabase:
         except Exception:
             log.exception("notification insert failed")
 
+    def discord(self, content: str) -> None:
+        """Post a short alert to the configured Discord webhook, if any."""
+        url = get_settings().discord_webhook_url
+        if not url:
+            return
+        try:
+            httpx.post(url, json={"content": content[:1900]}, timeout=10)
+        except Exception:
+            log.exception("discord post failed")
+
     def activity(self, target_id: str, action: str, detail: str) -> None:
         try:
             self.insert("activities", {

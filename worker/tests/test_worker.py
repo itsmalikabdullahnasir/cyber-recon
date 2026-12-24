@@ -168,6 +168,60 @@ def test_cve_lookup(cvedb):
     assert cve_db.is_ready(cvedb)
 
 
+def test_cve_confidence_splits_kev_from_version_noise():
+    from app.pipeline import cve_confidence
+    kev_priority, kev_tags = cve_confidence(True)
+    noise_priority, noise_tags = cve_confidence(False)
+    assert kev_priority == "Critical" and "kev" in kev_tags and "known-exploited" in kev_tags
+    assert noise_priority == "Low" and "unconfirmed" in noise_tags and "kev" not in noise_tags
+
+
+def test_kev_sync_and_load(cvedb, monkeypatch):
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"vulnerabilities": [{"cveID": "CVE-2021-23017"}, {"cveID": "cve-2099-0001"}, {}]}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url):
+            return FakeResp()
+
+    monkeypatch.setattr(cve_db.httpx, "Client", FakeClient)
+    assert cve_db.sync_kev() == 2  # the empty entry is skipped
+    with cve_db.connect(cvedb, readonly=True) as conn:
+        assert cve_db.load_kev(conn) == {"CVE-2021-23017", "CVE-2099-0001"}  # ids upper-cased
+
+
+def test_kev_cves_are_flagged_and_noise_deprioritised(monkeypatch, tmp_path, cvedb):
+    p = _bare_pipeline(monkeypatch, tmp_path, cve_max_per_product=10)
+    conn = cve_db.connect(cvedb)
+    with conn:
+        conn.execute("insert into kev values ('CVE-2021-23017')")  # nginx CVE is known-exploited
+    conn.close()
+    p.hosts = {"1.1.1.1": {"id": "h1", "target_id": p.target_id, "ip": "1.1.1.1"}}
+    rows = p._cve_rows([
+        ("nginx", "1.18.0", None, "nginx", "1.1.1.1", None),
+        ("openssh", "8.2p1", "openbsd", "openssh", "1.1.1.1", None),
+    ])
+    by_cve = {r["cve_id"]: r for r in rows}
+    kev_row, noise_row = by_cve["CVE-2021-23017"], by_cve["CVE-2020-15778"]
+    assert kev_row["finding_priority"] == "Critical" and "kev" in kev_row["tags"]
+    assert kev_row["title"].startswith("\U0001f525 KEV ") and "CISA KEV" in kev_row["evidence"]
+    assert noise_row["finding_priority"] == "Low" and "unconfirmed" in noise_row["tags"]
+    assert not noise_row["title"].startswith("\U0001f525")
+
+
 # --- full pipeline with fake tools + fake Supabase ------------------------------
 class FakeDB:
     def __init__(self, scope_rows, target_scope="In Scope"):
@@ -230,6 +284,9 @@ class FakeDB:
 
     def activity(self, target_id, action, detail):
         self.tables["activities"].append({"action": action})
+
+    def discord(self, content):
+        self.tables.setdefault("discord", []).append(content)
 
 
 @pytest.fixture

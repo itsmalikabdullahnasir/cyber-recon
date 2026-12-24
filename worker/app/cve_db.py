@@ -41,7 +41,11 @@ create table if not exists cpe_match (
 create index if not exists cpe_match_product on cpe_match(product, vendor);
 create index if not exists cpe_match_cve on cpe_match(cve_id);
 create table if not exists meta (k text primary key, v text);
+create table if not exists kev (cve_id text primary key);
 """
+
+# CISA Known Exploited Vulnerabilities — CVEs seen used in real attacks. Free, no key.
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 
 # httpx tech / nmap product names -> (NVD vendor or None, NVD product)
 ALIASES: dict[str, tuple[str | None, str]] = {
@@ -215,6 +219,31 @@ def is_ready(path: Path | None = None) -> bool:
         return conn.execute("select count(*) from cves").fetchone()[0] > 0
 
 
+def load_kev(conn: sqlite3.Connection) -> set[str]:
+    """The set of CVE ids on CISA's Known Exploited Vulnerabilities catalog."""
+    try:
+        return {r[0] for r in conn.execute("select cve_id from kev")}
+    except sqlite3.OperationalError:
+        return set()  # table not created yet (old DB)
+
+
+def sync_kev() -> int:
+    """Refresh the KEV table from CISA. Independent of the NVD mirror."""
+    conn = connect()
+    try:
+        with httpx.Client(timeout=60) as client:
+            res = client.get(KEV_URL)
+            res.raise_for_status()
+            ids = [str(v.get("cveID", "")).upper() for v in (res.json().get("vulnerabilities") or []) if v.get("cveID")]
+        with conn:
+            conn.execute("delete from kev")
+            conn.executemany("insert or ignore into kev values (?)", [(i,) for i in ids])
+        log.info("KEV sync: %d known-exploited CVEs", len(ids))
+        return len(ids)
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Sync from NVD
 # ---------------------------------------------------------------------------
@@ -329,6 +358,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_sync = sub.add_parser("sync")
     p_sync.add_argument("--full", action="store_true")
+    sub.add_parser("kev")
     p_look = sub.add_parser("lookup")
     p_look.add_argument("product")
     p_look.add_argument("version")
@@ -336,7 +366,15 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.cmd == "sync":
-        print(f"synced {sync(full=args.full)} CVEs")
+        n = sync(full=args.full)
+        try:
+            k = sync_kev()
+        except Exception as e:  # KEV is a bonus signal; never fail the nightly CVE sync over it
+            log.warning("KEV sync failed: %s", e)
+            k = -1
+        print(f"synced {n} CVEs, {k} known-exploited (KEV)")
+    elif args.cmd == "kev":
+        print(f"synced {sync_kev()} known-exploited CVEs")
     elif args.cmd == "lookup":
         vendor, product, _ = resolve_product(args.product)
         with connect(readonly=True) as conn:

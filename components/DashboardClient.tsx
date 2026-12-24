@@ -28,11 +28,11 @@ const DashboardScanRow = dynamic(
 );
 
 const SEVERITY_COLORS: Record<string, string> = {
-  Critical: "#f43f5e",
-  High: "#ec4899",
-  Medium: "#f59e0b",
-  Low: "#a855f7",
-  Info: "#5c5775",
+  Critical: "#ef4444",
+  High: "#f97316",
+  Medium: "#eab308",
+  Low: "#3b82f6",
+  Info: "#71717a",
 };
 type MetricKey = "targets" | "hosts" | "liveHosts" | "findings" | "criticalFindings" | "scans" | "activeScans";
 type ScanSummary = {
@@ -587,10 +587,10 @@ export function DashboardClient({
 
       {/* KPI row */}
       <div className="animate-fade-in grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Targets" value={counts.targets} error={countErrors.targets} loading={countLoading} onRetry={() => void retryMetric("targets")} color="#a855f7" />
-        <KpiCard label="Live hosts" value={liveHosts} error={countErrors.liveHosts} loading={countLoading} onRetry={() => void retryMetric("liveHosts")} sub={counts.hosts === null ? undefined : `${fmt(counts.hosts)} total`} color="#d946ef" />
-        <KpiCard label="Findings" value={displayedFindings} error={countErrors.findings} loading={countLoading} onRetry={() => void retryMetric("findings")} sub={criticalFindings === null ? undefined : `${fmt(criticalFindings)} critical or high`} color="#ec4899" accent={(criticalFindings ?? 0) > 0} />
-        <KpiCard label="Active scans" value={activeScans} error={countErrors.activeScans} loading={countLoading} onRetry={() => void retryMetric("activeScans")} sub={counts.scans === null ? undefined : `${queueState.running} running · ${fmt(counts.scans)} all time`} color="#f59e0b" live={queueState.running > 0} series={scanSeries} />
+        <KpiCard label="Targets" value={counts.targets} error={countErrors.targets} loading={countLoading} onRetry={() => void retryMetric("targets")} color="#7c74f2" />
+        <KpiCard label="Live hosts" value={liveHosts} error={countErrors.liveHosts} loading={countLoading} onRetry={() => void retryMetric("liveHosts")} sub={counts.hosts === null ? undefined : `${fmt(counts.hosts)} total`} color="#7c74f2" />
+        <KpiCard label="Findings" value={displayedFindings} error={countErrors.findings} loading={countLoading} onRetry={() => void retryMetric("findings")} sub={criticalFindings === null ? undefined : `${fmt(criticalFindings)} critical or high`} color="#7c74f2" />
+        <KpiCard label="Active scans" value={activeScans} error={countErrors.activeScans} loading={countLoading} onRetry={() => void retryMetric("activeScans")} sub={counts.scans === null ? undefined : `${queueState.running} running · ${fmt(counts.scans)} all time`} color="#7c74f2" live={queueState.running > 0} series={scanSeries} />
       </div>
 
       {/* Charts */}
@@ -722,7 +722,7 @@ export function DashboardClient({
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 px-8 py-20 text-center">
               <div className="mb-3 text-4xl opacity-20">🎯</div>
               <p className="text-sm font-medium text-muted">No targets found</p>
-              <Link href="/targets/new" className="mt-4 inline-flex rounded-lg bg-accent px-5 py-2 text-xs font-semibold text-black transition-all hover:bg-accent-dim">
+              <Link href="/targets/new" className="mt-4 inline-flex rounded-lg bg-accent px-5 py-2 text-xs font-semibold text-white transition hover:bg-accent-dim">
                 + Add target
               </Link>
             </div>
@@ -783,7 +783,7 @@ export function DashboardClient({
       <Link
         href="/targets/new"
         aria-label="Add target"
-        className="fixed bottom-6 right-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-accent text-2xl font-bold text-white shadow-[0_0_24px_rgba(168,85,247,0.4)] transition-all hover:scale-110"
+        className="fixed bottom-6 right-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-accent text-2xl font-semibold text-white shadow-lg transition hover:bg-accent-dim"
       >
         +
       </Link>
@@ -808,9 +808,9 @@ export function DashboardClient({
 }
 
 function KpiCard({
-  label, value, sub, color, series, accent, live, loading, error, onRetry,
+  label, value, sub, color, series, live, loading, error, onRetry,
 }: {
-  label: string; value: number | null; sub?: string; color: string; series?: number[]; accent?: boolean; live?: boolean;
+  label: string; value: number | null; sub?: string; color: string; series?: number[]; live?: boolean;
   loading?: boolean; error?: string | null; onRetry?: () => void;
 }) {
   return (
@@ -820,7 +820,7 @@ function KpiCard({
         {live && <span className="pulse-dot inline-block h-1.5 w-1.5 rounded-full bg-amber-400 text-amber-400" />}
       </div>
       <div className="mt-1.5 flex items-end justify-between gap-2">
-        <span className={`animate-count text-3xl font-bold tabular-nums ${accent ? "text-rose-400" : ""}`} style={accent ? undefined : { color }}>
+        <span className="animate-count text-3xl font-semibold tracking-tight tabular-nums text-foreground">
           {loading ? <span className="inline-block h-8 w-20 animate-pulse rounded bg-white/10" /> : error ? (
             <button type="button" onClick={onRetry} title={error} className="text-sm font-medium text-rose-300 hover:text-rose-200">
               — <span className="text-[10px] underline underline-offset-2">retry</span>
