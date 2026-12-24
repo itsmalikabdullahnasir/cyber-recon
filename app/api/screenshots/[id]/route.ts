@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   const url = process.env.RECON_WORKER_URL?.replace(/\/$/, "");
   const secret = process.env.RECON_WORKER_SECRET;
   if (!url || !secret) return NextResponse.json({ error: "Worker is not configured" }, { status: 503 });

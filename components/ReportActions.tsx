@@ -1,19 +1,30 @@
 "use client";
 
 import { useState } from "react";
-import type { Finding, Host, Scan, Target } from "@/lib/types";
+import type { Finding, Host, Target } from "@/lib/types";
+import { createClient } from "@/lib/supabase/client";
+import { selectAll } from "@/lib/supabase/selectAll";
+import { downloadFile, toCsv } from "@/lib/csv";
 
-function csvCell(value: unknown): string {
-  return `"${String(value ?? "").replaceAll('"', '""')}"`;
-}
+const RANK: Record<string, number> = { Critical: 5, High: 4, Medium: 3, Low: 2, Info: 1 };
+const REPORT_ROWS = 500;
 
-function download(name: string, body: string, type: string) {
-  const url = URL.createObjectURL(new Blob([body], { type }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  URL.revokeObjectURL(url);
+type ReportData = { hosts: Host[]; hostById: Map<string, Host>; findings: Finding[]; scanCount: number };
+
+/** Everything recorded for the target, worst findings first. */
+async function loadReportData(targetId: string): Promise<ReportData> {
+  const supabase = createClient();
+  const [hosts, findings, scans] = await Promise.all([
+    selectAll<Host>((from, to) => supabase.from("hosts")
+      .select("id, ip, hostname, status, open_ports, tech, services, risk_score").eq("target_id", targetId).order("id").range(from, to) as never),
+    selectAll<Finding>((from, to) => supabase.from("findings")
+      .select("id, host_id, title, severity, status, cve_id, cvss, affected_url, remediation, created_at").eq("target_id", targetId).order("id").range(from, to) as never),
+    supabase.from("scans").select("id", { count: "exact", head: true }).eq("target_id", targetId),
+  ]);
+  if (scans.error) throw new Error(scans.error.message);
+  hosts.sort((a, b) => (b.risk_score ?? 0) - (a.risk_score ?? 0));
+  findings.sort((a, b) => RANK[b.severity] - RANK[a.severity] || (b.cvss ?? 0) - (a.cvss ?? 0));
+  return { hosts, hostById: new Map(hosts.map((host) => [host.id, host])), findings, scanCount: scans.count ?? 0 };
 }
 
 function escapeHtml(value: unknown): string {
@@ -32,9 +43,7 @@ function escapeHtml(value: unknown): string {
 
 function buildExecutiveHtml(
   target: Target,
-  hosts: Host[],
-  findings: Finding[],
-  scans: Scan[]
+  { hosts, hostById, findings, scanCount }: ReportData,
 ): string {
   const critical = findings.filter((f) => f.severity === "Critical").length;
   const high = findings.filter((f) => f.severity === "High").length;
@@ -42,10 +51,12 @@ function buildExecutiveHtml(
   const low = findings.filter((f) => f.severity === "Low").length;
   const fixed = findings.filter((f) => f.status === "Fixed").length;
   const total = findings.length;
-  const fixRate = total > 0 ? Math.round((fixed / total) * 100) : 100;
+  const fixRate = total > 0 ? `${Math.round((fixed / total) * 100)}%` : "—";
 
-  const rows = findings.slice(0, 150).map((finding) => {
-    const host = hosts.find((h) => h.id === finding.host_id);
+  const liveHosts = hosts.filter((h) => h.status === "Live").length;
+  const listed = findings.filter((f) => f.status !== "False Positive");
+  const rows = listed.slice(0, REPORT_ROWS).map((finding) => {
+    const host = hostById.get(finding.host_id ?? "");
     return `
     <tr>
       <td><span class="badge ${finding.severity.toLowerCase()}">${escapeHtml(finding.severity)}</span></td>
@@ -106,22 +117,23 @@ function buildExecutiveHtml(
       <div class="meta">
         Scope Target: <strong>${escapeHtml(target.domain ?? target.ip_range ?? "Target Scope")}</strong> · 
         Assessment Date: ${escapeHtml(new Date().toLocaleDateString())} · 
-        Scans Executed: ${scans.length}
+        Scans run: ${scanCount}
       </div>
     </div>
     <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
   </div>
 
   <div class="stats">
-    <div class="stat"><div class="stat-label">Hosts Live</div><span class="stat-value">${hosts.length}</span></div>
+    <div class="stat"><div class="stat-label">Live hosts</div><span class="stat-value">${liveHosts} / ${hosts.length}</span></div>
     <div class="stat"><div class="stat-label">Total Findings</div><span class="stat-value">${total}</span></div>
     <div class="stat"><div class="stat-label">Critical</div><span class="stat-value critical-val">${critical}</span></div>
     <div class="stat"><div class="stat-label">High / Med / Low</div><span class="stat-value high-val">${high} / ${medium} / ${low}</span></div>
     <div class="stat"><div class="stat-label">Fixed Issues</div><span class="stat-value fixed-val">${fixed}</span></div>
-    <div class="stat"><div class="stat-label">Remediation Rate</div><span class="stat-value">${fixRate}%</span></div>
+    <div class="stat"><div class="stat-label">Remediation Rate</div><span class="stat-value">${fixRate}</span></div>
   </div>
 
   <h2>Identified Security Findings</h2>
+  ${listed.length > REPORT_ROWS ? `<p class="text-muted">The ${REPORT_ROWS} most serious of ${listed.length} findings. The remediation CSV lists all of them.</p>` : ""}
   <table>
     <thead>
       <tr>
@@ -139,7 +151,7 @@ function buildExecutiveHtml(
 
   <div class="footer">
     <span>CONFIDENTIAL · Generated by Cyber Recon Platform</span>
-    <span>Page 1 of 1 · Authorized Penetration Testing &amp; Attack Surface Intelligence</span>
+    <span>Version-based matches need manual confirmation before they are reported.</span>
   </div>
 </body>
 </html>`;
@@ -147,18 +159,28 @@ function buildExecutiveHtml(
 
 export function ReportActions({
   target,
-  hosts,
-  findings,
-  scans,
 }: {
   target: Target;
-  hosts: Host[];
-  findings: Finding[];
-  scans: Scan[];
 }) {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileName = target.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
 
-  function exportHostReport() {
+  async function withData(run: (data: ReportData) => void | Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await run(await loadReportData(target.id));
+    } catch (e) {
+      setError(`Could not build the report: ${e instanceof Error ? e.message : "unknown error"}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function exportHostReport({ hosts, findings }: ReportData) {
+    const byHost = Map.groupBy(findings, (finding) => finding.host_id);
     const header = [
       "ip",
       "hostname",
@@ -171,7 +193,7 @@ export function ReportActions({
       "risk_score",
     ];
     const rows = hosts.map((host) => {
-      const related = findings.filter((finding) => finding.host_id === host.id);
+      const related = byHost.get(host.id) ?? [];
       return [
         host.ip,
         host.hostname,
@@ -182,18 +204,12 @@ export function ReportActions({
         related.filter((f) => f.severity === "Critical").length,
         related.filter((f) => f.severity === "High").length,
         host.risk_score ?? 0,
-      ]
-        .map(csvCell)
-        .join(",");
+      ];
     });
-    download(
-      `${target.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-host-inventory.csv`,
-      [header.join(","), ...rows].join("\n"),
-      "text/csv"
-    );
+    downloadFile(`${fileName}-host-inventory.csv`, toCsv(header, rows), "text/csv");
   }
 
-  function exportRemediationReport() {
+  function exportRemediationReport({ hostById, findings }: ReportData) {
     const header = [
       "title",
       "severity",
@@ -206,7 +222,7 @@ export function ReportActions({
       "created_at",
     ];
     const rows = findings.map((f) => {
-      const host = hosts.find((h) => h.id === f.host_id);
+      const host = hostById.get(f.host_id ?? "");
       return [
         f.title,
         f.severity,
@@ -217,18 +233,12 @@ export function ReportActions({
         f.affected_url ?? "",
         f.remediation ?? "",
         f.created_at,
-      ]
-        .map(csvCell)
-        .join(",");
+      ];
     });
-    download(
-      `${target.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-remediation-actions.csv`,
-      [header.join(","), ...rows].join("\n"),
-      "text/csv"
-    );
+    downloadFile(`${fileName}-remediation-actions.csv`, toCsv(header, rows), "text/csv");
   }
 
-  function exportVerificationReport() {
+  function exportVerificationReport({ hostById, findings }: ReportData) {
     const fixedFindings = findings.filter((f) => f.status === "Fixed");
     const openFindings = findings.filter((f) => f.status !== "Fixed" && f.status !== "False Positive");
     const summary = [
@@ -236,38 +246,42 @@ export function ReportActions({
       `Verification Date: ${new Date().toISOString()}`,
       `Verified Fixed: ${fixedFindings.length}`,
       `Remaining Open: ${openFindings.length}`,
-      `Remediation Ratio: ${findings.length ? Math.round((fixedFindings.length / findings.length) * 100) : 100}%`,
+      `Remediation Ratio: ${findings.length ? `${Math.round((fixedFindings.length / findings.length) * 100)}%` : "no findings"}`,
       "",
       "--- VERIFIED FIXED VULNERABILITIES ---",
       ...fixedFindings.map(
-        (f) => `[FIXED] ${f.severity} - ${f.title} (${hosts.find((h) => h.id === f.host_id)?.ip ?? "host"})`
+        (f) => `[FIXED] ${f.severity} - ${f.title} (${hostById.get(f.host_id ?? "")?.ip ?? "host"})`
       ),
       "",
       "--- OUTSTANDING EXPOSURES ---",
       ...openFindings.map(
-        (f) => `[OPEN] ${f.severity} - ${f.title} (${hosts.find((h) => h.id === f.host_id)?.ip ?? "host"})`
+        (f) => `[OPEN] ${f.severity} - ${f.title} (${hostById.get(f.host_id ?? "")?.ip ?? "host"})`
       ),
     ].join("\n");
 
-    download(
-      `${target.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-verification-report.txt`,
-      summary,
-      "text/plain"
-    );
+    downloadFile(`${fileName}-verification-report.txt`, summary, "text/plain");
   }
 
   function openExecutiveReport() {
+    // Opened before loading: browsers block windows that open later than the click.
     const report = window.open("", "_blank");
-    if (!report) return;
-    report.document.write(buildExecutiveHtml(target, hosts, findings, scans));
-    report.document.close();
+    if (!report) {
+      setError("The browser blocked the report window. Allow pop-ups for this site.");
+      return;
+    }
+    report.document.write("<p style='font:14px sans-serif;padding:40px'>Building the report…</p>");
+    void withData((data) => {
+      report.document.open();
+      report.document.write(buildExecutiveHtml(target, data));
+      report.document.close();
+    });
   }
 
-  function copyReportSummary() {
+  async function copyReportSummary({ hosts, findings }: ReportData) {
     const critical = findings.filter((f) => f.severity === "Critical").length;
     const high = findings.filter((f) => f.severity === "High").length;
-    const summary = `🛡️ **Cyber Recon Executive Summary: ${target.name}**\n- Domain: ${target.domain ?? "N/A"}\n- Hosts Live: ${hosts.length}\n- Findings Total: ${findings.length}\n- Critical: ${critical} | High: ${high}\n- Assessment Generated: ${new Date().toLocaleString()}`;
-    void navigator.clipboard.writeText(summary);
+    const summary = `🛡️ **Cyber Recon Executive Summary: ${target.name}**\n- Domain: ${target.domain ?? "N/A"}\n- Live hosts: ${hosts.filter((h) => h.status === "Live").length} of ${hosts.length}\n- Findings Total: ${findings.length}\n- Critical: ${critical} | High: ${high}\n- Assessment Generated: ${new Date().toLocaleString()}`;
+    await navigator.clipboard.writeText(summary);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   }
@@ -276,7 +290,8 @@ export function ReportActions({
     <div className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        onClick={exportHostReport}
+        disabled={busy}
+        onClick={() => void withData(exportHostReport)}
         className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
       >
         Host Inventory CSV
@@ -284,7 +299,8 @@ export function ReportActions({
 
       <button
         type="button"
-        onClick={exportRemediationReport}
+        disabled={busy}
+        onClick={() => void withData(exportRemediationReport)}
         className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
       >
         Remediation Plan CSV
@@ -292,7 +308,8 @@ export function ReportActions({
 
       <button
         type="button"
-        onClick={exportVerificationReport}
+        disabled={busy}
+        onClick={() => void withData(exportVerificationReport)}
         className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
       >
         Verification Report
@@ -300,7 +317,8 @@ export function ReportActions({
 
       <button
         type="button"
-        onClick={copyReportSummary}
+        disabled={busy}
+        onClick={() => void withData(copyReportSummary)}
         className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
       >
         {copiedLink ? "Copied Summary!" : "Copy Summary"}
@@ -308,11 +326,14 @@ export function ReportActions({
 
       <button
         type="button"
+        disabled={busy}
         onClick={openExecutiveReport}
         className="rounded-md border border-accent/30 bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent/20"
       >
-        Executive Branded Report / PDF
+        Executive report (PDF)
       </button>
+      {busy && <span className="text-xs text-muted-dim">Collecting data…</span>}
+      {error && <span className="text-xs text-rose-300">{error}</span>}
     </div>
   );
 }

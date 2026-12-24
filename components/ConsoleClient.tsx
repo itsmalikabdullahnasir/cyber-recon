@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EngagementGroupMember, Finding, Host, ModuleRegistry, PipelineModule, PipelineProfile, Scan, ScopeEntry, Subdomain, Target } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import { selectAll } from "@/lib/supabase/selectAll";
 import { ScopeManager } from "@/components/ScopeManager";
 import { ReconResults } from "@/components/ReconResults";
 import { ScanRow } from "@/components/ScanRow";
@@ -154,12 +155,12 @@ export function ConsoleClient({
   const loadFor = useCallback(async (id: string) => {
     const supabase = createClient();
     const [sc, sd, h, f, scp, gm, gmc] = await Promise.all([
-      supabase.from("scans").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 24),
-      supabase.from("subdomains").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 199),
-      supabase.from("hosts").select("*").eq("target_id", id).range(0, 199),
-      supabase.from("findings").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 199),
-      supabase.from("scope_entries").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 49),
-      supabase.from("engagement_group_members").select("*").eq("group_id", id).order("created_at", { ascending: false }).range(0, 199),
+      supabase.from("scans").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 24),
+      supabase.from("subdomains").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
+      supabase.from("hosts").select("*").eq("target_id", id).order("risk_score", { ascending: false, nullsFirst: false }).order("id").range(0, 199),
+      supabase.from("findings").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
+      supabase.from("scope_entries").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 49),
+      supabase.from("engagement_group_members").select("*").eq("group_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
       supabase.from("engagement_group_members").select("id", { count: "exact", head: true }).eq("group_id", id),
     ]);
     setScans(sc.data ?? []);
@@ -191,6 +192,7 @@ export function ConsoleClient({
         .select("*")
         .eq("group_id", groupId)
         .order("created_at", { ascending: false })
+        .order("id")
         .range(members.length, members.length + 199);
       if (error) throw new Error(error.message);
       setMembers((current) => [...current, ...(data ?? [])]);
@@ -212,6 +214,7 @@ export function ConsoleClient({
         .select("*")
         .eq("group_id", groupId)
         .order("created_at", { ascending: false })
+        .order("id")
         .range(offset, Math.min(offset + 999, memberCount - 1));
       if (error) throw new Error(error.message);
       all.push(...(data ?? []));
@@ -228,12 +231,12 @@ export function ConsoleClient({
         .from("scans")
         .select("input, finished_at")
         .eq("target_id", groupId)
-        .not("finished_at", "is", null)
+        .gte("finished_at", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
         .order("finished_at", { ascending: false })
         .range(offset, offset + 999);
       if (error) throw new Error(error.message);
       for (const scan of data ?? []) {
-        if (scan.finished_at && Date.now() - new Date(scan.finished_at).getTime() <= 24 * 60 * 60 * 1000) recent.add(scan.input);
+        recent.add(scan.input);
       }
       if (!data || data.length < 1000) break;
     }
@@ -250,6 +253,7 @@ export function ConsoleClient({
         .select("*")
         .eq("target_id", groupId)
         .order("created_at", { ascending: false })
+        .order("id")
         .range(scans.length, scans.length + 24);
       if (error) throw new Error(error.message);
       setScans((current) => [...current, ...(data ?? [])]);
@@ -263,9 +267,9 @@ export function ConsoleClient({
   const loadResults = useCallback(async (id: string) => {
     const supabase = createClient();
     const [sd, h, f] = await Promise.all([
-      supabase.from("subdomains").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 199),
-      supabase.from("hosts").select("*").eq("target_id", id).range(0, 199),
-      supabase.from("findings").select("*").eq("target_id", id).order("created_at", { ascending: false }).range(0, 199),
+      supabase.from("subdomains").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
+      supabase.from("hosts").select("*").eq("target_id", id).order("risk_score", { ascending: false, nullsFirst: false }).order("id").range(0, 199),
+      supabase.from("findings").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
     ]);
     setSubs(sd.data ?? []);
     setHosts(h.data ?? []);
@@ -276,9 +280,9 @@ export function ConsoleClient({
   const loadMoreResults = async () => {
     const supabase = createClient();
     const [sd, h, f] = await Promise.all([
-      supabase.from("subdomains").select("*").eq("target_id", groupId).order("created_at", { ascending: false }).range(subs.length, subs.length + 199),
-      supabase.from("hosts").select("*").eq("target_id", groupId).range(hosts.length, hosts.length + 199),
-      supabase.from("findings").select("*").eq("target_id", groupId).order("created_at", { ascending: false }).range(finds.length, finds.length + 199),
+      supabase.from("subdomains").select("*").eq("target_id", groupId).order("created_at", { ascending: false }).order("id").range(subs.length, subs.length + 199),
+      supabase.from("hosts").select("*").eq("target_id", groupId).order("risk_score", { ascending: false, nullsFirst: false }).order("id").range(hosts.length, hosts.length + 199),
+      supabase.from("findings").select("*").eq("target_id", groupId).order("created_at", { ascending: false }).order("id").range(finds.length, finds.length + 199),
     ]);
     if (sd.error || h.error || f.error) {
       setNotice({ kind: "err", text: sd.error?.message ?? h.error?.message ?? f.error?.message ?? "Could not load more results" });
@@ -477,6 +481,7 @@ export function ConsoleClient({
       } else {
         const refused = (data.results ?? []).filter((r: { status: string }) => r.status !== "accepted");
         const parts = [`${data.accepted}/${data.total} scan(s) queued`];
+        if (data.worker_online === false) parts.push("The scan worker is offline; these start when it is back");
         if (targetsToLaunch.length > 50) parts.push(`(first 50 of ${targetsToLaunch.length.toLocaleString()} — Import the rest)`);
         refused.slice(0, 5).forEach((r: { target: string; error?: string }) => parts.push(`✗ ${r.target}: ${r.error}`));
         setNotice({ kind: data.accepted > 0 ? "ok" : "err", text: parts.join(" · ") });
@@ -509,12 +514,13 @@ export function ConsoleClient({
         ignoreDuplicates: true,
       });
       if (memberError) throw new Error(memberError.message);
-      const [{ data: exSubs }, { data: exHosts }] = await Promise.all([
-        supabase.from("subdomains").select("name").eq("target_id", target),
-        supabase.from("hosts").select("ip").eq("target_id", target),
+      const [exSubs, exHosts] = await Promise.all([
+        selectAll<{ name: string }>((from, to) => supabase.from("subdomains").select("name").eq("target_id", target).order("id").range(from, to)),
+        selectAll<{ ip: string }>((from, to) => supabase.from("hosts").select("ip").eq("target_id", target).order("id").range(from, to)),
       ]);
-      const haveNames = new Set((exSubs ?? []).map((s) => s.name.toLowerCase()));
-      const haveIps = new Set((exHosts ?? []).map((h) => h.ip));
+      const haveNames = new Set(exSubs.map((s) => s.name.toLowerCase()));
+      const haveIps = new Set(exHosts.map((h) => h.ip));
+      const check = ({ error }: { error: { message: string } | null }) => { if (error) throw new Error(error.message); };
       const subRows: Record<string, unknown>[] = [];
       const hostRows: Record<string, unknown>[] = [];
       for (const it of importable) {
@@ -536,10 +542,10 @@ export function ConsoleClient({
       const skipped = importable.length - subRows.length;
       const newNames = subRows.map((r) => r.name as string);
       for (let i = 0; i < subRows.length; i += 500) {
-        await supabase.from("subdomains").insert(subRows.slice(i, i + 500));
+        check(await supabase.from("subdomains").insert(subRows.slice(i, i + 500)));
         setNotice({ kind: "ok", text: `Importing… ${Math.min(i + 500, subRows.length)} / ${subRows.length}` });
       }
-      for (let i = 0; i < hostRows.length; i += 500) await supabase.from("hosts").insert(hostRows.slice(i, i + 500));
+      for (let i = 0; i < hostRows.length; i += 500) check(await supabase.from("hosts").insert(hostRows.slice(i, i + 500)));
 
       let queued = 0;
       let scanCancelled = false;
@@ -559,14 +565,14 @@ export function ConsoleClient({
               `Authorize and queue all ${newNames.length}?`,
           );
           if (ok) {
-            await supabase.from("targets").update({ scope: "In Scope" }).eq("id", target);
+            check(await supabase.from("targets").update({ scope: "In Scope" }).eq("id", target));
             const scopeRows = newNames.map((n) => ({
               target_id: target, kind: "domain", value: n.toLowerCase(), note: "auto-authorized from bulk import",
             }));
             for (let i = 0; i < scopeRows.length; i += 500) {
-              await supabase.from("scope_entries").upsert(scopeRows.slice(i, i + 500), {
+              check(await supabase.from("scope_entries").upsert(scopeRows.slice(i, i + 500), {
                 onConflict: "target_id,kind,value", ignoreDuplicates: true,
-              });
+              }));
             }
           } else {
             scanCancelled = true;
@@ -580,7 +586,7 @@ export function ConsoleClient({
             requested_by_email: userEmail, profile_id, pipeline,
           }));
           for (let i = 0; i < scanRows.length; i += 500) {
-            await supabase.from("scans").insert(scanRows.slice(i, i + 500));
+            check(await supabase.from("scans").insert(scanRows.slice(i, i + 500)));
             setNotice({ kind: "ok", text: `Queueing scans… ${Math.min(i + 500, scanRows.length)} / ${scanRows.length}` });
           }
           queued = scanRows.length;
@@ -591,7 +597,7 @@ export function ConsoleClient({
       await loadFor(target);
       const parts = [`Imported ${subRows.length} new`];
       if (skipped > 0) parts.push(`${skipped} already present (skipped)`);
-      if (queued > 0) parts.push(`${queued} "${selectedPipelineData?.name ?? "scan"}" scans queued — running one at a time`);
+      if (queued > 0) parts.push(`${queued} "${selectedPipelineData?.name ?? "scan"}" scans queued`);
       else if (scanCancelled) parts.push("scanning cancelled (rows imported only)");
       setNotice({ kind: "ok", text: parts.join(" · ") });
       setInput("");
@@ -610,8 +616,9 @@ export function ConsoleClient({
     try {
       const supabase = createClient();
       await supabase.from("scans").update({ status: "failed", error: "group deleted" }).eq("target_id", groupId).eq("status", "queued");
-      await supabase.from("targets").delete().eq("id", groupId); // cascades to hosts/subdomains/findings/scans/scope
-      void writeAudit("group_deleted", groupId, { name: g?.name ?? null });
+      const { error } = await supabase.from("targets").delete().eq("id", groupId); // cascades to hosts/subdomains/findings/scans/scope
+      if (error) throw new Error(error.message);
+      void writeAudit("group_deleted", null, { name: g?.name ?? null });
       setGroupList((list) => list.filter((x) => x.id !== groupId));
       setGroupId(consoleTargetId);
       setNotice({ kind: "ok", text: `Group "${g?.name ?? ""}" deleted.` });
@@ -628,11 +635,12 @@ export function ConsoleClient({
       const supabase = createClient();
       // Cancel queued AND the running scan. The worker checks the row status at
       // each stage boundary and aborts the one in progress.
-      await supabase
+      const { error } = await supabase
         .from("scans")
         .update({ status: "failed", error: "cancelled by user" })
         .eq("target_id", groupId)
         .in("status", ["queued", "running"]);
+      if (error) throw new Error(error.message);
       await refreshPending(groupId);
       await loadFor(groupId);
       setNotice({ kind: "ok", text: "Stopping — pending cancelled; the running scan stops at its next stage." });
@@ -644,18 +652,20 @@ export function ConsoleClient({
   }
 
   async function reRunFailed() {
+    if ((failed ?? 0) > 20 && !confirm(`Queue ${failed?.toLocaleString()} failed scans again? Full scans actively test their targets.`)) return;
     setBusy(true);
     try {
       const supabase = createClient();
       // Resume unfinished/failed scans: re-queue them (poller re-runs in order).
-      await supabase
+      const { error } = await supabase
         .from("scans")
         .update({ status: "queued", error: null, finished_at: null, started_at: null, stage: null, stages: {} })
         .eq("target_id", groupId)
         .eq("status", "failed");
+      if (error) throw new Error(error.message);
       await refreshPending(groupId);
       await loadFor(groupId);
-      setNotice({ kind: "ok", text: "Re-queued failed scans — they resume one at a time." });
+      setNotice({ kind: "ok", text: "Failed scans are queued again." });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : "Could not re-run failed scans" });
     } finally {
@@ -699,7 +709,7 @@ export function ConsoleClient({
         .filter((member) => all || (selectAllMembers ? !excludedMembers.has(member.value) : selectedMembers.has(member.value)))
         .map((member) => member.value)
         .filter((value) => !recent.has(value));
-      if (values.length > 100 && !confirm(`Queue ${values.length.toLocaleString()} scans in batches of 50? The worker processes one scan at a time.`)) return;
+      if (values.length > 100 && !confirm(`Queue ${values.length.toLocaleString()} scans? The worker runs two at a time.`)) return;
       await scanMembers(values);
     } catch (error) {
       setNotice({ kind: "err", text: error instanceof Error ? error.message : "Could not prepare group scan" });
@@ -781,7 +791,7 @@ export function ConsoleClient({
           </svg>
           <div className="flex-1 text-xs text-amber-200">
             <b>Queue running — {pending?.toLocaleString()} scan{pending === 1 ? "" : "s"} remaining.</b>{" "}
-            Scans run one at a time on the VM. You can keep using the app and get a notification as each host completes.
+            The VM runs two at a time. You can add more scans now; you get a notification as each one finishes.
           </div>
           <button
             onClick={stopQueue}
@@ -846,7 +856,7 @@ export function ConsoleClient({
           </label>
           <button
             onClick={() => void launch()}
-            disabled={busy || locked || parsed.length === 0}
+            disabled={busy || parsed.length === 0}
             className="btn btn-accent"
           >
             {busy ? "Working…" : `Run ${Math.min(parsed.length, 50) || ""} scan${Math.min(parsed.length, 50) === 1 ? "" : "s"}`}
@@ -855,7 +865,7 @@ export function ConsoleClient({
             <>
               <button
                 onClick={() => runImport(true)}
-                disabled={busy || locked}
+                disabled={busy}
                 className="btn btn-accent"
                 title={`Load these hosts and queue a "${selectedPipelineData?.name ?? "selected"}" scan (${workflowRisk} risk) for each new one`}
               >
@@ -930,7 +940,7 @@ export function ConsoleClient({
                 </label>
                 <button
                   type="button"
-                  disabled={busy || locked || memberCount === 0}
+                  disabled={busy || memberCount === 0}
                   onClick={() => void scanGroupMembers(true)}
                   className="rounded-md border border-accent/30 bg-accent/15 px-2.5 py-1 text-[10px] font-semibold text-accent disabled:opacity-50"
                 >
@@ -939,7 +949,7 @@ export function ConsoleClient({
                 {selectedMemberCount > 0 && (
                   <button
                     type="button"
-                    disabled={busy || locked}
+                    disabled={busy}
                     onClick={() => void scanGroupMembers(false)}
                     className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-semibold text-amber-300 disabled:opacity-50"
                   >
@@ -978,7 +988,7 @@ export function ConsoleClient({
                     />
                     <span className="min-w-0 flex-1 truncate font-mono">{member.value}</span>
                     <span className={last ? "text-[10px] text-muted-dim" : "text-[10px] text-amber-300"}>
-                      {last ? `scanned ${new Date(last).toLocaleDateString()}` : "not scanned yet"}
+                      {last ? `scanned ${new Date(last).toLocaleDateString(undefined, { dateStyle: "medium" })}` : "not scanned yet"}
                     </span>
                   </label>
                 );
@@ -1017,7 +1027,7 @@ export function ConsoleClient({
 
         {parsed.length > 50 && (
           <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-300">
-            That&apos;s <b>{parsed.length.toLocaleString()}</b> targets. Scanning runs one at a time on your VM, so it&apos;s
+            That&apos;s <b>{parsed.length.toLocaleString()}</b> targets. Scans are
             capped at <b>50 per batch</b>. For a big list like this, click{" "}
             {importable ? <b>⬇ Import {importable.length.toLocaleString()} hosts</b> : <b>Import</b>} to load them instantly,
             then scan the ones you care about (select rows → or run a smaller batch).

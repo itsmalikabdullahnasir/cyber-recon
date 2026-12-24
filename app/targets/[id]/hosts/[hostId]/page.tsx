@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { redirect, notFound } from "next/navigation";
 import Link from "next/link";
 import { HostDetailClient } from "@/components/HostDetailClient";
+import { TopNav } from "@/components/TopNav";
 
 export default async function HostDetailPage({
   params,
@@ -58,7 +59,9 @@ export default async function HostDetailPage({
     ]);
 
   return (
-    <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-6 px-4 py-8">
+    <>
+    <TopNav userEmail={user.email ?? ""} />
+    <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 px-4 py-6 sm:px-6">
       <div>
         <Link
           href={`/targets/${id}`}
@@ -77,5 +80,6 @@ export default async function HostDetailPage({
         scans={scans ?? []}
       />
     </div>
+    </>
   );
 }

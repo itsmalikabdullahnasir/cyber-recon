@@ -83,6 +83,7 @@ class Pipeline:
         self.host_alias: dict[str, str] = {}  # id of an old duplicate host row -> id we use
         self.findings_new = 0
         self.findings_updated = 0
+        self.findings_reopened = 0
         # Stages can run side by side; this guards the shared state above.
         self._lock = threading.RLock()
         self._cancel = threading.Event()
@@ -270,6 +271,8 @@ class Pipeline:
                         "duration_seconds": max(0, int((datetime.fromisoformat(finished) - datetime.fromisoformat(started)).total_seconds())),
                         "hosts_discovered": len(self.hosts), "findings_created": self.findings_new,
                         "findings_updated": self.findings_updated})
+        if self.findings_reopened:
+            summary += f" · {self.findings_reopened} fixed finding(s) seen again and reopened"
         self.db.notify(self.email, f"✅ Scan complete — {self.scan['input']}", summary, self.target_id)
         self.db.activity(self.target_id, f"Recon scan ({self.mode}) finished", summary)
 
@@ -867,7 +870,7 @@ class Pipeline:
         known: dict[tuple, dict] = {}
         for f in filters:
             for row in self.db.select_all("findings", {"target_id": f"eq.{self.target_id}", **f},
-                                          "id,host_id,affected_url,cve_id,title,evidence,occurrence_count"):
+                                          "id,host_id,affected_url,cve_id,title,evidence,occurrence_count,status"):
                 known.setdefault(self._identity(row), row)
         return known
 
@@ -920,11 +923,20 @@ class Pipeline:
             })
         for chunk in range(0, len(seen_again), 100):
             self.db.insert("findings", seen_again[chunk:chunk + 100], on_conflict="id")
+        self._reopen_fixed([known[self._identity(r)] for r in rows if self._identity(r) in known])
         for chunk in range(0, len(new), 100):
             self.db.insert("findings", new[chunk:chunk + 100], on_conflict="fingerprint", ignore_duplicates=True)
         self.findings_new += len(new)
         self._bump_hosts(new)
         return len(new)
+
+    def _reopen_fixed(self, seen: list[dict]) -> None:
+        """Someone marked these as fixed, but this scan still found them."""
+        ids = sorted({f["id"] for f in seen if f.get("status") == "Fixed"})
+        for i in range(0, len(ids), 100):
+            # Filtered on the status so a change made in the meantime is kept.
+            self.findings_reopened += len(self.db.update(
+                "findings", {"id": f"in.({','.join(ids[i:i + 100])})", "status": "eq.Fixed"}, {"status": "New"}))
 
     def _bump_hosts(self, findings: list[dict]) -> None:
         per_host: dict[str, list[str]] = defaultdict(list)

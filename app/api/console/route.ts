@@ -20,8 +20,7 @@ interface ScopeEntry {
 
 export async function POST(request: Request) {
   const workerUrl = process.env.RECON_WORKER_URL;
-  const workerSecret = process.env.RECON_WORKER_SECRET;
-  if (!workerUrl || !workerSecret) {
+  if (!workerUrl) {
     return NextResponse.json({ error: "Worker is not configured" }, { status: 503 });
   }
 
@@ -85,89 +84,69 @@ export async function POST(request: Request) {
 
   const results: { target: string; status: string; scan_id?: string; error?: string }[] = [];
 
+  const valid = new Map<string, { kind: "domain" | "ip"; value: string; mode: Mode }>();
   for (const item of rawList) {
     const itemMode: Mode = item.mode ?? mode;
     const parsed = parseTarget(item.target);
     if (!parsed) {
       results.push({ target: item.target, status: "invalid", error: "not a valid domain or public IP" });
-      continue;
+    } else if (itemMode === "full" && !authorize && !inScope(parsed, entries)) {
+      results.push({
+        target: parsed.value,
+        status: "refused",
+        error: "add this target to the selected group's authorized scope before running an active scan",
+      });
+    } else if (!valid.has(parsed.value)) {
+      valid.set(parsed.value, { ...parsed, mode: itemMode });
     }
-    if (itemMode === "full") {
-      if (authorize) {
-        // User confirmed they're authorized: auto-allow exactly what they typed.
-        await supabase.from("scope_entries").upsert(
-          {
-            target_id: consoleTargetId,
-            kind: parsed.kind === "ip" ? "ip" : "domain",
-            value: parsed.value,
-            note: "auto-authorized from console",
-          },
-          { onConflict: "target_id,kind,value", ignoreDuplicates: true },
-        );
-      } else if (!inScope(parsed, entries)) {
-        results.push({
-          target: parsed.value,
-          status: "refused",
-          error: "add this target to the selected group's authorized scope before running an active scan",
-        });
-        continue;
+  }
+
+  // User confirmed they're authorized: auto-allow exactly what they typed.
+  const toAuthorize = authorize ? [...valid.values()].filter((t) => t.mode === "full") : [];
+  if (toAuthorize.length) {
+    const { error } = await supabase.from("scope_entries").upsert(
+      toAuthorize.map((t) => ({ target_id: consoleTargetId, kind: t.kind, value: t.value, note: "auto-authorized from console" })),
+      { onConflict: "target_id,kind,value", ignoreDuplicates: true },
+    );
+    if (error) return NextResponse.json({ error: `Could not save the authorized scope: ${error.message}` }, { status: 500 });
+  }
+
+  if (valid.size) {
+    const { data: active, error: activeError } = await supabase
+      .from("scans")
+      .select("id, input")
+      .eq("target_id", consoleTargetId)
+      .in("input", [...valid.keys()])
+      .in("status", ["queued", "running"]);
+    if (activeError) return NextResponse.json({ error: activeError.message }, { status: 500 });
+    for (const scan of active ?? []) {
+      if (valid.delete(scan.input)) {
+        results.push({ target: scan.input, status: "duplicate", scan_id: scan.id, error: "already queued or running" });
       }
     }
+  }
 
-    const { data: scan, error: duplicateErr } = await supabase
-      .from("scans")
-      .select("id")
-      .eq("target_id", consoleTargetId)
-      .eq("input", parsed.value)
-      .in("status", ["queued", "running"])
-      .limit(1)
-      .maybeSingle();
-    if (scan) {
-      results.push({ target: parsed.value, status: "duplicate", scan_id: scan.id, error: "already queued or running" });
-      continue;
-    }
-    if (duplicateErr) {
-      results.push({ target: parsed.value, status: "error", error: duplicateErr.message });
-      continue;
-    }
-
-    const { data: createdScan, error: scanErr } = await supabase
-      .from("scans")
-      .insert({
+  // The worker picks queued rows up from the database and checks target and
+  // scope again itself, so all rows are saved at once. If the worker is offline
+  // they simply wait for it.
+  let workerOnline = true;
+  if (valid.size) {
+    const [{ data: created, error: scanErr }, online] = await Promise.all([
+      supabase.from("scans").insert([...valid.values()].map((t) => ({
         target_id: consoleTargetId,
-        input: parsed.value,
-        mode: itemMode,
+        input: t.value,
+        mode: t.mode,
         status: "queued",
         requested_by_email: user.email ?? null,
         profile_id: body.profile_id || null,
         pipeline,
-      })
-      .select("id")
-      .single();
-    if (scanErr || !createdScan) {
-      results.push({ target: parsed.value, status: "error", error: scanErr?.message ?? "insert failed" });
-      continue;
-    }
-
-    try {
-      const res = await fetch(`${workerUrl.replace(/\/$/, "")}/scan`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Worker-Secret": workerSecret },
-        body: JSON.stringify({ target: parsed.value, scan_id: createdScan.id, mode: itemMode, pipeline }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!res.ok) {
-        const detail = (await res.text().catch(() => "")).slice(0, 200);
-        await supabase.from("scans").update({ status: "failed", error: `Worker: ${res.status} ${detail}` }).eq("id", createdScan.id);
-        results.push({ target: parsed.value, status: "worker_error", scan_id: createdScan.id, error: detail });
-      } else {
-        results.push({ target: parsed.value, status: "accepted", scan_id: createdScan.id });
-      }
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "unreachable";
-      await supabase.from("scans").update({ status: "failed", error: `Worker unreachable: ${message}` }).eq("id", createdScan.id);
-      results.push({ target: parsed.value, status: "worker_unreachable", scan_id: createdScan.id, error: message });
-    }
+      }))).select("id, input"),
+      fetch(`${workerUrl.replace(/\/$/, "")}/health`, { cache: "no-store", signal: AbortSignal.timeout(5000) })
+        .then((res) => res.ok, () => false),
+    ]);
+    if (scanErr) return NextResponse.json({ error: scanErr.message }, { status: 500 });
+    for (const scan of created ?? []) results.push({ target: scan.input, status: "accepted", scan_id: scan.id });
+    workerOnline = online;
   }
 
   const accepted = results.filter((r) => r.status === "accepted").length;
@@ -177,7 +156,7 @@ export async function POST(request: Request) {
     action: "scan_batch_requested",
     metadata: { total: rawList.length, accepted, results },
   });
-  return NextResponse.json({ accepted, total: rawList.length, results }, { status: accepted > 0 ? 202 : 400 });
+  return NextResponse.json({ accepted, total: rawList.length, results, worker_online: workerOnline }, { status: accepted > 0 ? 202 : 400 });
 }
 
 function normalizeTargets(raw: unknown): { target: string; mode?: Mode }[] {

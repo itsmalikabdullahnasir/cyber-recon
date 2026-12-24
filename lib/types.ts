@@ -1,6 +1,8 @@
 export type Likelihood = "Info" | "Low" | "Medium" | "High" | "Critical";
 export type HostStatus = "Live" | "Down" | "Filtered";
-export type TargetStatus = "Not Started" | "Recon" | "Scanning" | "Enumeration" | "Exploitation" | "Post-Exploitation" | "Reporting" | "Done";
+// These must match the target_status_t enum in the database.
+export const TARGET_STATUSES = ["Not Started", "Recon", "Testing", "Reporting", "Done"] as const;
+export type TargetStatus = (typeof TARGET_STATUSES)[number];
 export type Scope = "In Scope" | "Out of Scope";
 export type Severity = "Info" | "Low" | "Medium" | "High" | "Critical";
 export type FindingStatus = "New" | "Confirmed" | "Reported" | "Fixed" | "False Positive";
@@ -23,6 +25,22 @@ export interface Target {
   tags: string[] | null;
   updated_at: string;
   is_console?: boolean;
+}
+
+/** Totals over all of a target's rows, from get_target_stats(). */
+export interface TargetStats {
+  target_id: string;
+  hosts: number;
+  live_hosts: number;
+  likelihood: Partial<Record<Likelihood, number>>;
+  findings: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  resolved: number;
+  risk_score: number;
 }
 
 export interface Host {
@@ -278,10 +296,7 @@ export const PRIORITY_ORDER: Record<Priority, number> = {
 export const STATUS_COLORS: Record<TargetStatus, string> = {
   "Not Started": "bg-zinc-500/10 text-zinc-400 border-zinc-500/20",
   Recon: "bg-indigo-500/10 text-indigo-400 border-indigo-500/20",
-  Scanning: "bg-violet-500/10 text-violet-400 border-violet-500/20",
-  Enumeration: "bg-purple-500/10 text-purple-400 border-purple-500/20",
-  Exploitation: "bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20",
-  "Post-Exploitation": "bg-pink-500/10 text-pink-400 border-pink-500/20",
+  Testing: "bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20",
   Reporting: "bg-amber-500/10 text-amber-400 border-amber-500/20",
   Done: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
 };

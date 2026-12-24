@@ -35,7 +35,7 @@ export function ProfileMenu({ userEmail }: { userEmail: string }) {
         className="flex items-center gap-2 rounded-lg border border-white/5 bg-surface px-2 py-1.5 transition-colors hover:border-white/15"
       >
         <UserAvatar name={userEmail || "user"} size={20} animated />
-        <span className="hidden max-w-[150px] truncate text-xs text-muted sm:block">{userEmail}</span>
+        <span className="hidden max-w-[130px] truncate text-xs text-muted xl:block">{userEmail}</span>
         <svg
           className={`h-3 w-3 text-muted-dim transition-transform ${open ? "rotate-180" : ""}`}
           viewBox="0 0 24 24"

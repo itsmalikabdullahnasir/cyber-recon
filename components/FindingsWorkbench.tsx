@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import type { ReactNode } from "react";
 import type { Finding, Severity } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import { LocalTime } from "@/components/LocalTime";
+import { downloadFile, toCsv } from "@/lib/csv";
 
 type Sort = "severity" | "newest" | "cvss";
 type Occurrence = {
@@ -13,9 +16,6 @@ type Occurrence = {
   source: string | null;
   status: string;
   cvss: number | null;
-  cwe: string | null;
-  evidence: string | null;
-  remediation: string | null;
   created_at: string;
 };
 type HostPort = {
@@ -48,10 +48,32 @@ type FindingGroup = {
   occurrences: Occurrence[];
   assigned_to?: string | null;
   finding_priority?: string | null;
+  finding_notes?: string | null;
+  source?: string | null;
   sla_due_at?: string | null;
 };
 
+const STATUSES = ["New", "Confirmed", "Reported", "Fixed", "False Positive"];
+const PRIORITIES = ["None", "Low", "Medium", "High", "Critical"];
+const UNASSIGN = "__unassign";
+
+const SEVERITY_TEXT: Record<Severity, string> = {
+  Critical: "text-rose-400",
+  High: "text-pink-400",
+  Medium: "text-amber-400",
+  Low: "text-blue-400",
+  Info: "text-muted-dim",
+};
+
+const STATUS_CHIP: Record<string, string> = {
+  Confirmed: "bg-rose-500/15 text-rose-300",
+  Reported: "bg-blue-500/15 text-blue-300",
+  Fixed: "bg-emerald-500/15 text-emerald-300",
+  "False Positive": "bg-white/10 text-muted",
+};
+
 const PAGE_SIZE = 25;
+const EXPORT_PAGE = 5000; // the most the database returns per request
 
 function downloadRows(rows: FindingGroup[], format: "json" | "csv", filename = "recon-findings") {
   const values = rows.map((finding) => ({
@@ -71,24 +93,16 @@ function downloadRows(rows: FindingGroup[], format: "json" | "csv", filename = "
     first_seen: finding.first_seen_at,
     last_seen: finding.last_seen_at,
   }));
-  const body =
-    format === "json"
-      ? JSON.stringify(values, null, 2)
-      : [
-          Object.keys(values[0] ?? {}).join(","),
-          ...values.map((row) =>
-            Object.values(row)
-              .map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`)
-              .join(",")
-          ),
-        ].join("\n");
-  const blob = new Blob([body], { type: format === "json" ? "application/json" : "text/csv" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${filename}.${format}`;
-  anchor.click();
-  URL.revokeObjectURL(url);
+  if (format === "json") {
+    downloadFile(`${filename}.json`, JSON.stringify(values, null, 2), "application/json");
+  } else {
+    downloadFile(`${filename}.csv`, toCsv(Object.keys(values[0] ?? {}), values.map((row) => Object.values(row))), "text/csv");
+  }
+}
+
+function facets(status: string, priority: string, recurrence: string, assignee: string) {
+  const value = (choice: string) => (choice === "All" ? null : choice);
+  return { p_status: value(status), p_priority: value(priority), p_recurrence: value(recurrence), p_assignee: value(assignee) };
 }
 
 export function FindingsWorkbench({ findings: initialFindings }: { findings: Finding[] }) {
@@ -108,7 +122,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
   const [teamMembers, setTeamMembers] = useState<Array<{ email: string; display_name: string }>>([]);
 
   const [actionStatus, setActionStatus] = useState<string | null>(null);
-  const [actionPriority, setActionPriority] = useState("None");
+  const [actionPriority, setActionPriority] = useState("");
   const [actionNotes, setActionNotes] = useState("");
   const [actionAssignee, setActionAssignee] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
@@ -134,16 +148,33 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
 
   const exportFiltered = async (format: "json" | "csv") => {
     setError(null);
-    const { data, error: exportError } = await createClient().rpc("get_findings_export", {
-      p_search: query || null,
-      p_severity: severity === "All" ? null : severity,
-      p_unresolved_only: unresolvedOnly,
-    });
-    if (exportError) {
-      setError(exportError.message);
-      return;
+    setExported(0);
+    const supabase = createClient();
+    // Keyed by group, in case a running scan moves a finding to a later page.
+    const found = new Map<string, FindingGroup>();
+    try {
+      for (let offset = 0; ; offset += EXPORT_PAGE) {
+        const { data, error: exportError } = await supabase.rpc("get_findings_export", {
+          p_search: query || null,
+          p_severity: severity === "All" ? null : severity,
+          p_unresolved_only: unresolvedOnly,
+          ...facets(statusFilter, priorityFilter, recurrenceFilter, assigneeFilter),
+          p_offset: offset,
+          p_limit: EXPORT_PAGE,
+        });
+        if (exportError) {
+          setError(`Export failed: ${exportError.message}`);
+          return;
+        }
+        const batch = (data as FindingGroup[]) ?? [];
+        for (const row of batch) found.set(row.group_id, row);
+        setExported(found.size);
+        if (batch.length < EXPORT_PAGE) break;
+      }
+      downloadRows([...found.values()], format, "recon-findings-filtered");
+    } finally {
+      setExported(null);
     }
-    downloadRows((data as FindingGroup[]) ?? [], format, "recon-findings-filtered");
   };
 
   const exportSelected = (format: "json" | "csv") => {
@@ -153,6 +184,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
     }
   };
 
+  const [exported, setExported] = useState<number | null>(null);
   const loadId = useRef(0);
   const load = useCallback(async () => {
     const id = ++loadId.current;
@@ -166,6 +198,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
       p_sort: sort,
       p_page: page,
       p_page_size: PAGE_SIZE,
+      ...facets(statusFilter, priorityFilter, recurrenceFilter, assigneeFilter),
     });
     // A newer search has started; ignore this older answer.
     if (id !== loadId.current) return;
@@ -175,71 +208,63 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
       const result = data as { rows?: FindingGroup[]; total?: number };
       setRows(result.rows ?? []);
       setTotal(result.total ?? 0);
+      setSelectedGroups(new Set());
     }
     setLoading(false);
-  }, [page, query, severity, sort, unresolvedOnly]);
+  }, [page, query, severity, sort, unresolvedOnly, statusFilter, priorityFilter, recurrenceFilter, assigneeFilter]);
 
   useEffect(() => {
     const timer = setTimeout(() => void load(), 250);
     return () => clearTimeout(timer);
   }, [load]);
 
-  // Client-side faceted filters
-  const filteredRows = useMemo(() => {
-    return rows.filter((item) => {
-      if (statusFilter !== "All" && item.status.toLowerCase() !== statusFilter.toLowerCase()) {
-        return false;
-      }
-      if (priorityFilter !== "All" && (item.finding_priority ?? "None") !== priorityFilter) {
-        return false;
-      }
-      if (recurrenceFilter === "recurring" && !item.is_recurring) return false;
-      if (recurrenceFilter === "new" && item.is_recurring) return false;
-      if (assigneeFilter === "Unassigned" && item.assigned_to) return false;
-      if (assigneeFilter !== "All" && assigneeFilter !== "Unassigned" && item.assigned_to !== assigneeFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [rows, statusFilter, priorityFilter, recurrenceFilter, assigneeFilter]);
-
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const action = async (groupIds: string[]) => {
+  const hasBulkChange = Boolean(actionStatus || actionPriority || actionAssignee || actionNotes.trim());
+
+  // Only the fields that were set are sent; null leaves a field as it is.
+  const applyBulk = async () => {
     setActionLoading(true);
     setError(null);
-    const { error: actionError } = await createClient().rpc(
-      groupIds.length === 1 ? "update_findings_group" : "update_findings_groups",
-      groupIds.length === 1
-        ? {
-            p_group_id: groupIds[0],
-            p_status: actionStatus,
-            p_priority: actionPriority,
-            p_notes: actionNotes,
-            p_assigned_to: actionAssignee,
-          }
-        : {
-            p_group_ids: groupIds,
-            p_status: actionStatus,
-            p_priority: actionPriority,
-            p_notes: actionNotes,
-            p_assigned_to: actionAssignee,
-          }
-    );
+    const { data: changed, error: actionError } = await createClient().rpc("update_findings_groups", {
+      p_group_ids: [...selectedGroups],
+      p_status: actionStatus,
+      p_priority: actionPriority || null,
+      p_notes: actionNotes.trim() || null,
+      p_assigned_to: actionAssignee === UNASSIGN ? "" : actionAssignee || null,
+    });
     if (actionError) setError(actionError.message);
+    else if (!changed) setError("Nothing was changed: you can only update findings from your own scans.");
     else {
-      setSelected(null);
-      setSelectedGroups(new Set());
+      setActionStatus(null);
+      setActionPriority("");
+      setActionNotes("");
+      setActionAssignee("");
       await load();
     }
     setActionLoading(false);
   };
 
+  const filtersActive =
+    Boolean(query) || severity !== "All" || statusFilter !== "All" || priorityFilter !== "All" ||
+    recurrenceFilter !== "All" || assigneeFilter !== "All" || !unresolvedOnly;
+
+  const clearFilters = () => {
+    setQuery("");
+    setSeverity("All");
+    setStatusFilter("All");
+    setPriorityFilter("All");
+    setRecurrenceFilter("All");
+    setAssigneeFilter("All");
+    setUnresolvedOnly(true);
+    setPage(1);
+  };
+
   const selectAllVisible = () => {
-    if (selectedGroups.size === filteredRows.length) {
+    if (selectedGroups.size === rows.length) {
       setSelectedGroups(new Set());
     } else {
-      setSelectedGroups(new Set(filteredRows.map((r) => r.group_id)));
+      setSelectedGroups(new Set(rows.map((r) => r.group_id)));
     }
   };
 
@@ -250,7 +275,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
           <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Workbench</p>
           <h3 className="mt-1 text-lg font-semibold">Findings</h3>
           <p className="mt-1 text-xs text-muted-dim">
-            {total.toLocaleString()} match your filters · {filteredRows.length} on this page
+            {total.toLocaleString()} match your filters · {rows.length} on this page
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -274,16 +299,16 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
           )}
           <button
             type="button"
-            onClick={() => downloadRows(filteredRows, "csv")}
-            disabled={!filteredRows.length}
+            onClick={() => downloadRows(rows, "csv")}
+            disabled={!rows.length}
             className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
           >
             Page CSV
           </button>
           <button
             type="button"
-            onClick={() => downloadRows(filteredRows, "json")}
-            disabled={!filteredRows.length}
+            onClick={() => downloadRows(rows, "json")}
+            disabled={!rows.length}
             className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
           >
             Page JSON
@@ -291,15 +316,15 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
           <button
             type="button"
             onClick={() => void exportFiltered("csv")}
-            disabled={loading}
+            disabled={loading || exported !== null}
             className="rounded-md border border-accent/20 px-2.5 py-1.5 text-[11px] text-accent hover:bg-accent/10 disabled:opacity-40"
           >
-            All Filtered CSV
+            {exported === null ? "All Filtered CSV" : `Exporting ${exported.toLocaleString()} of ${total.toLocaleString()}…`}
           </button>
           <button
             type="button"
             onClick={() => void exportFiltered("json")}
-            disabled={loading}
+            disabled={loading || exported !== null}
             className="rounded-md border border-accent/20 px-2.5 py-1.5 text-[11px] text-accent hover:bg-accent/10 disabled:opacity-40"
           >
             All Filtered JSON
@@ -320,6 +345,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         />
 
         <select
+          aria-label="Severity"
           value={severity}
           onChange={(event) => {
             setSeverity(event.target.value as Severity | "All");
@@ -336,8 +362,9 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         </select>
 
         <select
+          aria-label="Status"
           value={statusFilter}
-          onChange={(event) => setStatusFilter(event.target.value)}
+          onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}
           className="rounded-lg border border-white/10 bg-background px-3 py-2"
         >
           <option value="All">All Statuses</option>
@@ -349,8 +376,9 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         </select>
 
         <select
+          aria-label="Priority"
           value={priorityFilter}
-          onChange={(event) => setPriorityFilter(event.target.value)}
+          onChange={(event) => { setPriorityFilter(event.target.value); setPage(1); }}
           className="rounded-lg border border-white/10 bg-background px-3 py-2"
         >
           <option value="All">All Priorities</option>
@@ -362,8 +390,9 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         </select>
 
         <select
+          aria-label="Recurrence"
           value={recurrenceFilter}
-          onChange={(event) => setRecurrenceFilter(event.target.value as "All" | "recurring" | "new")}
+          onChange={(event) => { setRecurrenceFilter(event.target.value as "All" | "recurring" | "new"); setPage(1); }}
           className="rounded-lg border border-white/10 bg-background px-3 py-2"
         >
           <option value="All">All Recurrences</option>
@@ -372,8 +401,9 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         </select>
 
         <select
+          aria-label="Assignee"
           value={assigneeFilter}
-          onChange={(event) => setAssigneeFilter(event.target.value)}
+          onChange={(event) => { setAssigneeFilter(event.target.value); setPage(1); }}
           className="rounded-lg border border-white/10 bg-background px-3 py-2"
         >
           <option value="All">All Assignees</option>
@@ -386,6 +416,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         </select>
 
         <select
+          aria-label="Sort by"
           value={sort}
           onChange={(event) => {
             setSort(event.target.value as Sort);
@@ -401,7 +432,8 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
         <label className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-muted">
           <input
             type="checkbox"
-            checked={unresolvedOnly}
+            checked={unresolvedOnly && statusFilter === "All"}
+            disabled={statusFilter !== "All"}
             onChange={(event) => {
               setUnresolvedOnly(event.target.checked);
               setPage(1);
@@ -409,6 +441,11 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
           />
           Unresolved Only
         </label>
+        {filtersActive && (
+          <button type="button" onClick={clearFilters} className="rounded-lg px-3 py-2 text-accent hover:bg-accent/10">
+            Clear filters
+          </button>
+        )}
       </div>
 
       {/* Bulk Update Bar */}
@@ -420,11 +457,8 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
             onChange={(event) => setActionStatus(event.target.value || null)}
             className="rounded border border-white/10 bg-background px-2 py-1"
           >
-            <option value="">Set Status</option>
-            <option>Confirmed</option>
-            <option>Fixed</option>
-            <option>False Positive</option>
-            <option>New</option>
+            <option value="">Keep status</option>
+            {STATUSES.map((value) => <option key={value}>{value}</option>)}
           </select>
 
           <select
@@ -432,11 +466,8 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
             onChange={(event) => setActionPriority(event.target.value)}
             className="rounded border border-white/10 bg-background px-2 py-1"
           >
-            <option value="None">Priority: None</option>
-            <option value="Low">Priority: Low</option>
-            <option value="Medium">Priority: Medium</option>
-            <option value="High">Priority: High</option>
-            <option value="Critical">Priority: Critical</option>
+            <option value="">Keep priority</option>
+            {PRIORITIES.map((value) => <option key={value} value={value}>Priority: {value}</option>)}
           </select>
 
           <select
@@ -444,7 +475,8 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
             onChange={(event) => setActionAssignee(event.target.value)}
             className="rounded border border-white/10 bg-background px-2 py-1"
           >
-            <option value="">Assign To...</option>
+            <option value="">Keep assignee</option>
+            <option value={UNASSIGN}>Unassign</option>
             {teamMembers.map((m) => (
               <option key={m.email} value={m.email}>
                 {m.display_name}
@@ -455,14 +487,14 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
           <input
             value={actionNotes}
             onChange={(event) => setActionNotes(event.target.value)}
-            placeholder="Bulk note (optional)"
+            placeholder="Replace note (optional)"
             className="min-w-40 rounded border border-white/10 bg-background px-2 py-1"
           />
 
           <button
             type="button"
-            disabled={actionLoading}
-            onClick={() => void action([...selectedGroups])}
+            disabled={actionLoading || !hasBulkChange}
+            onClick={() => void applyBulk()}
             className="rounded bg-accent px-3 py-1 font-semibold text-white disabled:opacity-40"
           >
             {actionLoading ? "Applying..." : "Apply Bulk Changes"}
@@ -473,15 +505,15 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
       {error && <p className="mt-3 text-xs text-rose-300">{error}</p>}
 
       {/* Select All Toggle Header */}
-      {filteredRows.length > 0 && (
+      {rows.length > 0 && (
         <div className="mt-4 flex items-center justify-between border-b border-white/5 pb-2 text-xs text-muted-dim">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={selectedGroups.size > 0 && selectedGroups.size === filteredRows.length}
+              checked={selectedGroups.size > 0 && selectedGroups.size === rows.length}
               onChange={selectAllVisible}
             />
-            <span>Select all {filteredRows.length} on page</span>
+            <span>Select all {rows.length} on page</span>
           </label>
           <span className="hidden sm:inline">Click a finding for details</span>
         </div>
@@ -491,7 +523,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
       <div className={`mt-2 space-y-2 transition-opacity ${loading ? "opacity-60" : ""}`} aria-busy={loading}>
         {loading && rows.length === 0 && <p className="py-6 text-center text-xs text-muted-dim">Loading findings...</p>}
 
-        {filteredRows.map((finding) => (
+        {rows.map((finding) => (
             <div
               key={finding.group_id}
               className={`rounded-lg border px-3.5 py-2.5 transition-colors ${
@@ -516,17 +548,21 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                   />
                   <span className="sr-only">Select {finding.title}</span>
                   <span>
-                    First seen {new Date(finding.first_seen_at).toLocaleDateString()} · last seen{" "}
-                    {new Date(finding.last_seen_at).toLocaleDateString()}
+                    First seen <LocalTime value={finding.first_seen_at} show="date" /> · last seen{" "}
+                    <LocalTime value={finding.last_seen_at} show="date" />
                   </span>
                 </label>
 
-                <div className="flex items-center gap-2 text-[10px]">
-                  {finding.sla_due_at && (
-                    <span className="rounded bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-300">
-                      SLA: {new Date(finding.sla_due_at).toLocaleDateString()}
+                <div className="flex flex-wrap items-center justify-end gap-2 text-[10px]">
+                  {finding.status !== "New" && (
+                    <span className={`rounded px-1.5 py-0.5 font-medium ${STATUS_CHIP[finding.status] ?? "bg-white/5 text-muted"}`}>
+                      {finding.status}
                     </span>
                   )}
+                  {finding.finding_priority && finding.finding_priority !== "None" && (
+                    <span className="rounded bg-white/5 px-1.5 py-0.5 text-muted">{finding.finding_priority} priority</span>
+                  )}
+                  {finding.sla_due_at && <SlaChip due={finding.sla_due_at} closed={["Fixed", "False Positive"].includes(finding.status)} />}
                   {finding.assigned_to && (
                     <span className="rounded bg-white/5 px-1.5 py-0.5 text-muted">
                       Assigned: {finding.assigned_to.split("@")[0]}
@@ -548,15 +584,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                 className="mt-1 flex w-full flex-wrap items-center gap-3 text-left"
               >
                 <span
-                  className={`w-16 text-[10px] font-bold uppercase ${
-                    finding.severity === "Critical"
-                      ? "text-rose-400"
-                      : finding.severity === "High"
-                        ? "text-pink-400"
-                        : finding.severity === "Medium"
-                          ? "text-amber-400"
-                          : "text-blue-400"
-                  }`}
+                  className={`w-16 text-[10px] font-bold uppercase ${SEVERITY_TEXT[finding.severity]}`}
                 >
                   {finding.severity}
                 </span>
@@ -591,7 +619,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                   <span className="text-[10px] text-muted-dim">CVSS {finding.cvss}</span>
                 )}
                 <span className="text-[10px] text-muted-dim">
-                  {finding.occurrence_count} run{finding.occurrence_count === 1 ? "" : "s"}
+                  Seen {finding.occurrence_count}×
                 </span>
                 <span className="rounded border border-white/10 px-2 py-0.5 text-[10px] text-muted">
                   Details →
@@ -627,7 +655,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
                       <span className="text-foreground">{occurrence.scan_input ?? "Target scan"}</span>
                       <span>Source: {occurrence.source ?? "worker"}</span>
                       <span className="capitalize">{occurrence.status}</span>
-                      <span>{new Date(occurrence.created_at).toLocaleString()}</span>
+                      <LocalTime value={occurrence.created_at} />
                       <span className="text-muted-dim">Scan: {occurrence.scan_id?.slice(0, 8)}</span>
                     </div>
                   ))}
@@ -636,7 +664,7 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
             </div>
           ))}
 
-        {!loading && !error && !filteredRows.length && (
+        {!loading && !error && !rows.length && (
           <p className="py-10 text-center text-xs text-muted-dim">
             No findings match the current filter criteria.
           </p>
@@ -680,8 +708,38 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
   );
 }
 
-function formatDate(value: string | null | undefined) {
-  return value ? new Date(value).toLocaleString() : "Not recorded";
+function SlaChip({ due, closed }: { due: string; closed: boolean }) {
+  const [now] = useState(() => Date.now());
+  const late = !closed && new Date(due).getTime() < now;
+  return (
+    <span className={`rounded px-1.5 py-0.5 font-medium ${late ? "bg-rose-500/15 text-rose-300" : "bg-amber-500/10 text-amber-300"}`}>
+      {late ? "Overdue: " : "Due "}<LocalTime value={due} show="date" />
+    </span>
+  );
+}
+
+/** "2026-12-25T14:30" in the viewer's own time, which is what the date field expects. */
+function toLocalInput(value: string | null | undefined) {
+  if (!value) return "";
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function asMarkdown(finding: FindingGroup) {
+  const asset = [finding.host_hostname, finding.host_ip].filter(Boolean).join(" / ") || "Unknown";
+  return [
+    `## ${finding.title}`,
+    "",
+    `- **Severity:** ${finding.severity}${finding.cvss !== null ? ` (CVSS ${finding.cvss})` : ""}`,
+    finding.cve_id ? `- **CVE:** ${finding.cve_id}` : null,
+    finding.cwe ? `- **Weakness:** ${finding.cwe}` : null,
+    `- **Asset:** ${asset}`,
+    finding.affected_url ? `- **URL:** ${finding.affected_url}` : null,
+    `- **Status:** ${finding.status}`,
+    `- **First seen:** ${finding.first_seen_at.slice(0, 10)}, **last seen:** ${finding.last_seen_at.slice(0, 10)}`,
+    finding.evidence ? `\n### Evidence\n\n${finding.evidence}` : null,
+    finding.remediation ? `\n### How to fix\n\n${finding.remediation}` : null,
+  ].filter((line) => line !== null).join("\n");
 }
 
 function FindingDetail({
@@ -695,9 +753,9 @@ function FindingDetail({
   onClose: () => void;
   onUpdated?: () => void;
 }) {
-  const [status, setStatus] = useState<string | null>(finding.status ?? null);
+  const [status, setStatus] = useState(finding.status);
   const [priority, setPriority] = useState(finding.finding_priority ?? "None");
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(finding.finding_notes ?? "");
   const [assignee, setAssignee] = useState(finding.assigned_to ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -705,9 +763,8 @@ function FindingDetail({
     Array<{ id: string; author_email?: string; body: string; created_at: string }>
   >([]);
   const [comment, setComment] = useState("");
-  const [slaDueAt, setSlaDueAt] = useState(
-    finding.sla_due_at ? new Date(finding.sla_due_at).toISOString().slice(0, 16) : ""
-  );
+  const [slaDueAt, setSlaDueAt] = useState(toLocalInput(finding.sla_due_at));
+  const [copied, setCopied] = useState(false);
   const [commentSaving, setCommentSaving] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(true);
 
@@ -731,29 +788,44 @@ function FindingDetail({
     };
   }, [finding.group_id]);
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const changes = {
+    p_status: status !== finding.status ? status : null,
+    p_priority: priority !== (finding.finding_priority ?? "None") ? priority : null,
+    p_notes: notes !== (finding.finding_notes ?? "") ? notes : null,
+    p_assigned_to: assignee !== (finding.assigned_to ?? "") ? assignee : null,
+  };
+  const fieldsChanged = Object.values(changes).some((value) => value !== null);
+  const slaChanged = slaDueAt !== toLocalInput(finding.sla_due_at);
+
+  // Only what was changed here is sent, so a teammate's edit isn't overwritten.
   const save = async () => {
     setSaving(true);
     setError(null);
-    const { error: saveError } = await createClient().rpc("update_findings_group", {
-      p_group_id: finding.group_id,
-      p_status: status,
-      p_priority: priority,
-      p_notes: notes,
-      p_assigned_to: assignee,
-    });
-
-    let mutationError = saveError;
-    if (!mutationError && slaDueAt) {
-      const { error: slaError } = await createClient().rpc("set_finding_sla", {
+    const supabase = createClient();
+    let message: string | null = null;
+    if (fieldsChanged) {
+      const { data, error: saveError } = await supabase.rpc("update_findings_group", { p_group_id: finding.group_id, ...changes });
+      message = saveError?.message ?? (data ? null : "Nothing was changed: you can only update findings from your own scans.");
+    }
+    if (!message && slaChanged) {
+      const { error: slaError } = await supabase.rpc("set_finding_sla", {
         p_group_id: finding.group_id,
-        p_due_at: new Date(slaDueAt).toISOString(),
+        p_due_at: slaDueAt ? new Date(slaDueAt).toISOString() : null,
       });
-      mutationError = slaError;
+      message = slaError?.message ?? null;
     }
 
-    setError(mutationError?.message ?? null);
+    setError(message);
     setSaving(false);
-    if (!mutationError) {
+    if (!message) {
       if (onUpdated) onUpdated();
       onClose();
     }
@@ -793,20 +865,35 @@ function FindingDetail({
         <div className="flex items-start justify-between gap-4 border-b border-white/5 pb-4">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
-              Finding Investigation Drawer
+              Finding
             </p>
             <h3 className="mt-1 text-lg font-semibold text-foreground">{finding.title}</h3>
             <p className="mt-1 text-xs text-muted-dim">
               {finding.cve_id ?? "No CVE"} · {finding.severity} · Status: {finding.status}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-white/10 px-2.5 py-1 text-xs text-muted hover:text-foreground"
-          >
-            Close
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(asMarkdown(finding)).then(
+                  () => { setCopied(true); setTimeout(() => setCopied(false), 2000); },
+                  () => setError("The browser blocked copying."),
+                );
+              }}
+              title="Copy this finding as Markdown for a report or ticket"
+              className="rounded border border-white/10 px-2.5 py-1 text-xs text-muted hover:text-foreground"
+            >
+              {copied ? "Copied" : "Copy report"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-white/10 px-2.5 py-1 text-xs text-muted hover:text-foreground"
+            >
+              Close
+            </button>
+          </div>
         </div>
 
         {/* Finding Metadata Grid */}
@@ -817,8 +904,8 @@ function FindingDetail({
           <Detail label="Affected URL" value={finding.affected_url} />
           <Detail label="CVSS Score" value={finding.cvss?.toString()} />
           <Detail label="CWE Reference" value={finding.cwe} />
-          <Detail label="First Seen" value={formatDate(finding.first_seen_at)} />
-          <Detail label="Last Seen" value={formatDate(finding.last_seen_at)} />
+          <Detail label="First Seen" value={<LocalTime value={finding.first_seen_at} />} />
+          <Detail label="Last Seen" value={<LocalTime value={finding.last_seen_at} />} />
         </div>
 
         <DetailBlock label="Vulnerability Evidence" value={finding.evidence} />
@@ -827,21 +914,17 @@ function FindingDetail({
         {/* Lifecycle & Assignment Actions */}
         <section className="mt-6 rounded-lg border border-white/5 bg-surface/50 p-4 space-y-3">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-dim">
-            Lifecycle &amp; SLA Management
+            Triage
           </h4>
           <div className="grid gap-2 sm:grid-cols-2">
             <div>
               <label className="text-[10px] uppercase tracking-wider text-muted-dim">Status</label>
               <select
-                value={status ?? ""}
-                onChange={(event) => setStatus(event.target.value || null)}
+                value={status}
+                onChange={(event) => setStatus(event.target.value)}
                 className="mt-1 w-full rounded border border-white/10 bg-background px-2 py-1.5 text-xs"
               >
-                <option value="">Keep status ({finding.status})</option>
-                <option>Confirmed</option>
-                <option>Fixed</option>
-                <option>False Positive</option>
-                <option>New</option>
+                {STATUSES.map((value) => <option key={value}>{value}</option>)}
               </select>
             </div>
 
@@ -852,11 +935,7 @@ function FindingDetail({
                 onChange={(event) => setPriority(event.target.value)}
                 className="mt-1 w-full rounded border border-white/10 bg-background px-2 py-1.5 text-xs"
               >
-                <option>None</option>
-                <option>Low</option>
-                <option>Medium</option>
-                <option>High</option>
-                <option>Critical</option>
+                {PRIORITIES.map((value) => <option key={value}>{value}</option>)}
               </select>
             </div>
 
@@ -877,7 +956,7 @@ function FindingDetail({
             </div>
 
             <div>
-              <label className="text-[10px] uppercase tracking-wider text-muted-dim">SLA Due Date</label>
+              <label className="text-[10px] uppercase tracking-wider text-muted-dim">Fix due by</label>
               <input
                 type="datetime-local"
                 value={slaDueAt}
@@ -902,7 +981,7 @@ function FindingDetail({
 
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || (!fieldsChanged && !slaChanged)}
             onClick={() => void save()}
             className="rounded bg-accent px-4 py-1.5 text-xs font-semibold text-white hover:bg-accent/90 disabled:opacity-40"
           >
@@ -939,7 +1018,7 @@ function FindingDetail({
                 <div key={item.id} className="rounded border border-white/5 bg-background/30 p-2.5">
                   <p className="text-muted leading-relaxed">{item.body}</p>
                   <p className="mt-1.5 text-[10px] text-muted-dim">
-                    {item.author_email ?? "Team member"} · {formatDate(item.created_at)}
+                    {item.author_email ?? "Team member"} · <LocalTime value={item.created_at} />
                   </p>
                 </div>
               ))
@@ -980,7 +1059,7 @@ function FindingDetail({
   );
 }
 
-function Detail({ label, value }: { label: string; value?: string | null }) {
+function Detail({ label, value }: { label: string; value?: ReactNode }) {
   return (
     <div className="rounded border border-white/5 bg-background/20 p-2.5">
       <p className="text-[10px] uppercase tracking-wider text-muted-dim">{label}</p>

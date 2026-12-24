@@ -446,6 +446,20 @@ def test_findings_saved_with_an_older_identity_are_updated_not_copied(monkeypatc
     assert rows["f2"]["title"] == "TLS HSTS: not offered"
 
 
+def test_a_fixed_finding_that_is_seen_again_is_reopened(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p.db.tables["findings"] = [
+        {"id": "f1", "fingerprint": "a", **_finding(title="A", status="Fixed"), "finding_notes": "patched"},
+        {"id": "f2", "fingerprint": "b", **_finding(title="B", status="False Positive")},
+        {"id": "f3", "fingerprint": "c", **_finding(title="C", status="Confirmed")},
+        {"id": "f4", "fingerprint": "d", **_finding(title="D", status="Fixed")},
+    ]
+    p._save_findings([_finding(title="A"), _finding(title="B"), _finding(title="C")])
+    rows = {r["id"]: r for r in p.db.tables["findings"]}
+    assert [rows[i]["status"] for i in ("f1", "f2", "f3", "f4")] == ["New", "False Positive", "Confirmed", "Fixed"]
+    assert rows["f1"]["finding_notes"] == "patched" and p.findings_reopened == 1
+
+
 def test_tls_titles_name_the_check():
     from app.runners.testssl import title
     assert title({"id": "DNS_CAArecord", "finding": "--"}) == "TLS DNS_CAArecord: not set"

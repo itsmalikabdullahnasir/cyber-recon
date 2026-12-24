@@ -29,14 +29,12 @@ export function WorkerStatus() {
   }, []);
 
   const label = state === null
-    ? "Worker checking"
-    : state.ok
-      ? `Worker · ${state.latencyMs ?? "—"}ms · ${state.pending ?? "—"} pending`
-      : "Worker error";
+    ? "Worker…"
+    : state.ok ? "Worker online" : "Worker offline";
   return (
     <span
-      title={state?.error ?? (state?.latencyMs ? `${state.latencyMs}ms response` : label)}
-      className={`hidden items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] sm:flex ${
+      title={state?.error ?? (state?.ok ? `Answered in ${state.latencyMs ?? "—"} ms · ${state.pending ?? 0} scans waiting or running` : label)}
+      className={`hidden items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-medium md:flex ${
         state?.ok ? "border-emerald-500/20 text-emerald-300" : state === null ? "border-white/10 text-muted-dim" : "border-rose-500/20 text-rose-300"
       }`}
     >

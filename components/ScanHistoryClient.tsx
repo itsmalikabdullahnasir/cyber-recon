@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { LocalTime, useHydrated } from "@/components/LocalTime";
 
 type ScanLog = {
   id?: string;
@@ -88,6 +89,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
   const [logs, setLogs] = useState<ScanLog[]>(((initialScan.logs as ScanLog[]) ?? []));
   const [now, setNow] = useState(() => Date.now());
   const [actionBusy, setActionBusy] = useState(false);
+  const hydrated = useHydrated();
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   // Clock tick for heartbeat timing
@@ -269,7 +271,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
       )}
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div className="rounded-xl border border-white/5 bg-surface p-3">
           <p className="text-[10px] uppercase tracking-widest text-muted-dim">Hosts Found</p>
           <p className="mt-1 text-xl font-bold">{scan.hosts_discovered ?? 0}</p>
@@ -283,13 +285,9 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
           <p className="mt-1 text-xl font-bold text-amber-300">{scan.findings_updated ?? 0}</p>
         </div>
         <div className="rounded-xl border border-white/5 bg-surface p-3">
-          <p className="text-[10px] uppercase tracking-widest text-muted-dim">Resolved</p>
-          <p className="mt-1 text-xl font-bold text-emerald-300">{scan.findings_resolved ?? 0}</p>
-        </div>
-        <div className="rounded-xl border border-white/5 bg-surface p-3">
           <p className="text-[10px] uppercase tracking-widest text-muted-dim">Duration</p>
           <p className="mt-1 text-xl font-bold">
-            {scan.duration_seconds ? `${scan.duration_seconds}s` : "—"}
+            {scan.duration_seconds ? (scan.duration_seconds < 60 ? `${scan.duration_seconds}s` : `${Math.floor(scan.duration_seconds / 60)}m ${scan.duration_seconds % 60}s`) : "—"}
           </p>
         </div>
         <div className="rounded-xl border border-white/5 bg-surface p-3">
@@ -310,7 +308,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
           <span className="text-xs text-muted-dim">
             Heartbeat:{" "}
             {scan.worker_heartbeat_at
-              ? `${new Date(scan.worker_heartbeat_at).toLocaleTimeString()} (${heartbeatAge ?? 0}s ago)`
+              ? <><LocalTime value={scan.worker_heartbeat_at} show="time" />{heartbeatAge !== null && hydrated ? ` (${heartbeatAge}s ago)` : ""}</>
               : "not recorded"}
           </span>
         </div>
@@ -354,7 +352,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
                     >
                       {stage.status ?? "unknown"}
                     </span>
-                    <span>{stage.at ? new Date(stage.at).toLocaleTimeString() : "—"}</span>
+                    <span>{stage.at ? <LocalTime value={stage.at} show="time" /> : "—"}</span>
                     {stage.duration !== undefined && <span>{stage.duration}s</span>}
                   </div>
                 </div>
@@ -406,7 +404,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
                 )}
                 <span className="flex-1 break-all text-foreground">{log.message}</span>
                 <span className="text-[10px] text-muted-dim shrink-0">
-                  {new Date(log.created_at).toLocaleTimeString()}
+                  <LocalTime value={log.created_at} show="time" />
                 </span>
               </div>
             ))
