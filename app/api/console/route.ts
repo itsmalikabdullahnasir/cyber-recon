@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { inScope, loadScopeFor } from "@/lib/scope";
 import { parseTarget } from "@/lib/target";
 
 export const runtime = "nodejs";
@@ -11,11 +12,6 @@ interface PipelineModule {
   id: string;
   enabled: boolean;
   config?: Record<string, unknown>;
-}
-
-interface ScopeEntry {
-  kind: "domain" | "wildcard" | "ip" | "cidr";
-  value: string;
 }
 
 export async function POST(request: Request) {
@@ -66,20 +62,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Could not resolve the target group" }, { status: 500 });
   }
 
-  // When authorizing active scans, make sure the group is In Scope so the
-  // worker's gate passes (new/console groups already are).
-  if (authorize) {
-    await supabase.from("targets").update({ scope: "In Scope" }).eq("id", consoleTargetId);
-  }
+  // Active scans need a group that is In Scope. Starting a scan never switches
+  // a group back on: someone may have marked it Out of Scope on purpose.
+  const { data: group, error: groupError } = await supabase.from("targets").select("scope").eq("id", consoleTargetId).single();
+  if (groupError) return NextResponse.json({ error: groupError.message }, { status: 500 });
+  const groupInScope = group.scope === "In Scope";
 
-  // Allowlist (scope_entries of the destination group) — only needed for active scans.
-  let entries: ScopeEntry[] = [];
-  if (rawList.some((r) => (r.mode ?? mode) === "full")) {
-    const { data } = await supabase
-      .from("scope_entries")
-      .select("kind, value")
-      .eq("target_id", consoleTargetId);
-    entries = (data ?? []) as ScopeEntry[];
+  const wanted = rawList.flatMap((r) => ((r.mode ?? mode) === "full" ? parseTarget(r.target) ?? [] : []));
+  let entries: Awaited<ReturnType<typeof loadScopeFor>> = [];
+  try {
+    if (wanted.length && groupInScope) entries = await loadScopeFor(supabase, consoleTargetId, wanted);
+  } catch (e) {
+    return NextResponse.json({ error: `Could not read the allowlist: ${e instanceof Error ? e.message : "unknown error"}` }, { status: 500 });
   }
 
   const results: { target: string; status: string; scan_id?: string; error?: string }[] = [];
@@ -90,11 +84,17 @@ export async function POST(request: Request) {
     const parsed = parseTarget(item.target);
     if (!parsed) {
       results.push({ target: item.target, status: "invalid", error: "not a valid domain or public IP" });
+    } else if (itemMode === "full" && !groupInScope) {
+      results.push({
+        target: parsed.value,
+        status: "out_of_scope",
+        error: "this group is marked Out of Scope, so active scans are off. Change it on the group's page first",
+      });
     } else if (itemMode === "full" && !authorize && !inScope(parsed, entries)) {
       results.push({
         target: parsed.value,
         status: "refused",
-        error: "add this target to the selected group's authorized scope before running an active scan",
+        error: "not on the allowlist yet",
       });
     } else if (!valid.has(parsed.value)) {
       valid.set(parsed.value, { ...parsed, mode: itemMode });
@@ -102,10 +102,10 @@ export async function POST(request: Request) {
   }
 
   // User confirmed they're authorized: auto-allow exactly what they typed.
-  const toAuthorize = authorize ? [...valid.values()].filter((t) => t.mode === "full") : [];
+  const toAuthorize = authorize ? [...valid.values()].filter((t) => t.mode === "full" && !inScope(t, entries)) : [];
   if (toAuthorize.length) {
     const { error } = await supabase.from("scope_entries").upsert(
-      toAuthorize.map((t) => ({ target_id: consoleTargetId, kind: t.kind, value: t.value, note: "auto-authorized from console" })),
+      toAuthorize.map((t) => ({ target_id: consoleTargetId, kind: t.kind, value: t.value, note: `allowed by ${user.email ?? "a user"} when starting a scan` })),
       { onConflict: "target_id,kind,value", ignoreDuplicates: true },
     );
     if (error) return NextResponse.json({ error: `Could not save the authorized scope: ${error.message}` }, { status: 500 });
@@ -211,29 +211,4 @@ async function ensureConsoleTarget(
     return again?.id ?? null;
   }
   return null;
-}
-
-function inScope(parsed: { kind: "domain" | "ip"; value: string }, entries: ScopeEntry[]): boolean {
-  if (parsed.kind === "domain") {
-    return entries.some((e) => {
-      if (e.kind === "domain") return e.value.toLowerCase() === parsed.value;
-      if (e.kind === "wildcard") return parsed.value.endsWith("." + e.value.toLowerCase().replace(/^\*\./, ""));
-      return false;
-    });
-  }
-  return entries.some((e) => {
-    if (e.kind === "ip") return e.value.trim() === parsed.value;
-    if (e.kind === "cidr") return ipInCidr(parsed.value, e.value.trim());
-    return false;
-  });
-}
-
-function ipInCidr(ip: string, cidr: string): boolean {
-  const [range, bitsRaw] = cidr.split("/");
-  const bits = Number(bitsRaw);
-  if (ip.includes(":") || range.includes(":")) return false;
-  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
-  const toInt = (a: string) => a.split(".").reduce((acc, oct) => (acc << 8) + (Number(oct) & 255), 0) >>> 0;
-  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-  return (toInt(ip) & mask) === (toInt(range) & mask);
 }

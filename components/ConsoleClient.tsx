@@ -49,8 +49,7 @@ export function ConsoleClient({
   const [pipelineProfiles, setPipelineProfiles] = useState<PipelineProfile[]>([]);
   const [selectedPipeline, setSelectedPipeline] = useState("builtin:basic_passive");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const [scopeActionBusy, setScopeActionBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string; ask?: string[] } | null>(null);
 
   const [scopeEntries, setScopeEntries] = useState<ScopeEntry[]>(scopeInit);
   const [scans, setScans] = useState<Scan[]>(initialScans);
@@ -386,37 +385,6 @@ export function ConsoleClient({
     return data.id;
   }
 
-  async function addEnteredTargetToScopeAndRetry() {
-    const target = parseTarget(parsed[0] ?? "");
-    if (!target || groupId === "__new__") {
-      setNotice({ kind: "err", text: "Enter a valid target and choose an existing group before adding to the allowlist." });
-      return;
-    }
-    setScopeActionBusy(true);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("scope_entries").upsert(
-        {
-          target_id: groupId,
-          kind: target.kind === "ip" ? "ip" : "domain",
-          value: target.value,
-          note: "added before active workflow run",
-        },
-        { onConflict: "target_id,kind,value", ignoreDuplicates: true },
-      );
-      if (error) throw new Error(error.message);
-      setScopeEntries((entries) => [
-        ...entries,
-        { id: `pending-${target.value}`, target_id: groupId, kind: target.kind, value: target.value, note: "added before active workflow run", created_at: new Date().toISOString() },
-      ]);
-      await launch();
-    } catch (e) {
-      setNotice({ kind: "err", text: `Could not add the target to the allowlist: ${e instanceof Error ? e.message : "unknown error"}` });
-    } finally {
-      setScopeActionBusy(false);
-    }
-  }
-
   async function importMembers() {
       const values = [...new Set(parsed.map((value) => parseTarget(value)).filter((value): value is NonNullable<typeof value> => !!value).map((value) => value.value))];
       if (!values.length) {
@@ -447,13 +415,15 @@ export function ConsoleClient({
 
   async function scanMembers(values: string[]) {
     if (!values.length) return;
-    for (let i = 0; i < values.length; i += 50) {
-      await launch(values.slice(i, i + 50));
-    }
+    await launch(values);
   }
 
-  async function launch(targetsOverride?: string[]) {
-    const targetsToLaunch = targetsOverride ?? parsed;
+  /**
+   * Queue scans. `authorize` is the user's "I may test these" answer: the server
+   * adds exactly those targets to the allowlist and starts them in one step.
+   */
+  async function launch(targetsOverride?: string[], authorize = false) {
+    const targetsToLaunch = [...new Set(targetsOverride ?? parsed)];
     if (targetsToLaunch.length === 0) {
       setNotice({ kind: "err", text: "Enter at least one IP or domain." });
       return;
@@ -463,9 +433,8 @@ export function ConsoleClient({
     try {
       const target = await ensureGroup();
       if (!target) return;
-      const batch = targetsToLaunch.slice(0, 50);
-      // Warn about targets that already have a scan in this group — but allow continuing.
-      const dupes = batch.filter((t) => scans.some((s) => s.input === t));
+      // Warn about targets that already have a scan in this group, but allow continuing.
+      const dupes = authorize ? [] : targetsToLaunch.filter((t) => scans.some((s) => s.input === t));
       if (
         dupes.length &&
         !confirm(
@@ -474,42 +443,61 @@ export function ConsoleClient({
       ) {
         return;
       }
-      const res = await fetch("/api/console", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: selectedMode,
-          targets: batch,
-          group_id: target,
-          authorize: false,
-          profile_id: selectedPipelineData?.profileId ?? null,
-          pipeline: selectedPipelineData?.modules ?? null,
-        }),
-      });
-      const data = await res.json();
-      void writeAudit("scan_request_completed", target, { requested: batch.length, accepted: data.accepted ?? 0 });
-      if (!res.ok) {
-        const resultErrors = (data.results ?? [])
-          .filter((result: { status?: string; target?: string; error?: string }) => result.error)
-          .slice(0, 5)
-          .map((result: { target?: string; error?: string }) => `${result.target ?? "target"}: ${result.error}`);
-        const message = resultErrors.length
-          ? resultErrors.join(" · ")
-          : data.detail
-            ? `${data.error ?? "Scan request failed"}: ${data.detail}`
-            : data.error || "Scan request failed";
-        setNotice({ kind: "err", text: message });
-      } else {
-        const refused = (data.results ?? []).filter((r: { status: string }) => r.status !== "accepted");
-        const parts = [`${data.accepted} of ${data.total} scan${data.total === 1 ? "" : "s"} queued`];
-        if (data.worker_online === false) parts.push("The scan worker is offline; these start when it is back");
-        if (targetsToLaunch.length > 50) parts.push(`Only the first 50 of ${targetsToLaunch.length.toLocaleString()} were sent. Import the list to add the rest`);
-        refused.slice(0, 5).forEach((r: { target: string; error?: string }) => parts.push(`${r.target}: ${r.error}`));
-        setNotice({ kind: data.accepted > 0 ? "ok" : "err", text: parts.join(" · ") });
-        if (data.accepted > 0) setInput("");
+
+      type Result = { status: string; target: string; error?: string };
+      const results: Result[] = [];
+      const failures: string[] = [];
+      const unsent: string[] = [];
+      let workerOnline = true;
+      for (let i = 0; i < targetsToLaunch.length; i += 50) {
+        const batch = targetsToLaunch.slice(i, i + 50);
+        try {
+          const res = await fetch("/api/console", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mode: selectedMode,
+              targets: batch,
+              group_id: target,
+              authorize,
+              profile_id: selectedPipelineData?.profileId ?? null,
+              pipeline: selectedPipelineData?.modules ?? null,
+            }),
+          });
+          const data = await res.json();
+          if (Array.isArray(data.results)) results.push(...data.results);
+          else {
+            unsent.push(...batch);
+            failures.push(data.error || "Scan request failed");
+          }
+          if (data.worker_online === false) workerOnline = false;
+        } catch {
+          unsent.push(...batch);
+          failures.push("Could not reach the app server. Check your connection and try again.");
+        }
+        if (targetsToLaunch.length > 50) setNotice({ kind: "ok", text: `Sending… ${Math.min(i + 50, targetsToLaunch.length).toLocaleString()} of ${targetsToLaunch.length.toLocaleString()}` });
       }
-    } catch {
-      setNotice({ kind: "err", text: "Could not reach the app server. Check your connection and try again." });
+
+      const of = (status: string) => results.filter((r) => r.status === status);
+      const accepted = of("accepted").length, ask = of("refused").map((r) => r.target);
+      const parts: string[] = [];
+      if (accepted) parts.push(`${accepted.toLocaleString()} scan${accepted === 1 ? "" : "s"} queued`);
+      if (accepted && !workerOnline) parts.push("The scan worker is offline; these start when it is back");
+      if (ask.length) parts.push(`${ask.length === 1 ? `${ask[0]} is` : `${ask.length.toLocaleString()} targets are`} not on the allowlist yet. A full scan actively tests the target, so confirm you have permission first`);
+      const other = results.filter((r) => r.status !== "accepted" && r.status !== "refused");
+      other.slice(0, 5).forEach((r) => parts.push(`${r.target}: ${r.error}`));
+      if (other.length > 5) parts.push(`…and ${other.length - 5} more were not started`);
+      parts.push(...new Set(failures));
+      setNotice({ kind: accepted > 0 && !ask.length && !failures.length ? "ok" : "err", text: parts.join(" · ") || "Nothing was started.", ask: ask.length ? ask : undefined });
+      // Keep whatever did not start in the box, so nothing typed is lost.
+      if (!targetsOverride || authorize) {
+        const keep = [...unsent, ...results.filter((r) => r.status === "refused" || r.status === "invalid").map((r) => r.target)];
+        if (accepted > 0 && !targetsOverride) setInput(keep.join("\n"));
+        else if (accepted > 0 && !keep.length) setInput("");
+      }
+      if (authorize && accepted > 0) await loadFor(target);
+    } catch (e) {
+      setNotice({ kind: "err", text: e instanceof Error ? e.message : "Could not start the scan." });
     } finally {
       setBusy(false);
     }
@@ -1034,9 +1022,9 @@ export function ConsoleClient({
             <Icon name={notice.kind === "ok" ? "check" : "findings"} size={17} strokeWidth={2} className={`mt-0.5 ${notice.kind === "ok" ? "text-success" : "text-danger"}`} />
             <div className="flex max-h-48 min-w-0 flex-1 flex-col gap-1.5 overflow-y-auto break-words">
               {notice.text.split(" · ").map((line, i) => <span key={i}>{line}</span>)}
-              {notice.kind === "err" && selectedMode === "full" && !isNewGroup && parsed.length > 0 && (
-                <button type="button" onClick={() => void addEnteredTargetToScopeAndRetry()} disabled={scopeActionBusy || busy} className="btn btn-sm mt-1 w-fit max-w-full">
-                  <span className="truncate">{scopeActionBusy ? "Adding to the allowlist…" : `Allow ${parsed[0]} and retry`}</span>
+              {notice.ask && (
+                <button type="button" onClick={() => void launch(notice.ask, true)} disabled={busy} className="btn btn-accent btn-sm mt-1 w-fit max-w-full">
+                  <span className="truncate">{busy ? "Starting…" : notice.ask.length === 1 ? "I have permission: allow and start" : `I have permission: allow all ${notice.ask.length.toLocaleString()} and start`}</span>
                 </button>
               )}
             </div>

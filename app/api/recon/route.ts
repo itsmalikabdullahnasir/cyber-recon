@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { inScope, loadScopeFor } from "@/lib/scope";
 import { parseTarget } from "@/lib/target";
 
 // Node runtime: we talk to the worker over HTTPS and need Node's fetch timeout.
@@ -7,11 +8,6 @@ export const runtime = "nodejs";
 export const maxDuration = 20; // stay under Vercel's 25s wall; the scan itself runs on the VM
 
 type Mode = "passive" | "full";
-
-interface ScopeEntry {
-  kind: "domain" | "wildcard" | "ip" | "cidr";
-  value: string;
-}
 
 export async function POST(request: Request) {
   const workerUrl = process.env.RECON_WORKER_URL;
@@ -45,7 +41,7 @@ export async function POST(request: Request) {
   }
 
   // 2. Parse and validate the request.
-  let body: { target_id?: string; target?: string; mode?: Mode };
+  let body: { target_id?: string; target?: string; mode?: Mode; authorize?: boolean };
   try {
     body = await request.json();
   } catch {
@@ -85,22 +81,24 @@ export async function POST(request: Request) {
         { status: 403 },
       );
     }
-    const { data: scopeRows } = await supabase
-      .from("scope_entries")
-      .select("kind, value")
-      .eq("target_id", target.id);
-    const entries = (scopeRows ?? []) as ScopeEntry[];
-    if (entries.length === 0) {
-      return NextResponse.json(
-        { error: "Active scan refused: add at least one authorized scope entry first" },
-        { status: 403 },
-      );
-    }
-    if (!inScope(parsed, entries)) {
-      return NextResponse.json(
-        { error: `Active scan refused: ${parsed.value} is not in this target's authorized scope` },
-        { status: 403 },
-      );
+    try {
+      const entries = await loadScopeFor(supabase, target.id, [parsed]);
+      if (!inScope(parsed, entries)) {
+        if (body.authorize !== true) {
+          return NextResponse.json(
+            { error: `${parsed.value} is not on this target's allowlist yet`, code: "needs_authorization", target: parsed.value },
+            { status: 403 },
+          );
+        }
+        // The user confirmed they may test this host: allow exactly this one.
+        const { error } = await supabase.from("scope_entries").upsert(
+          { target_id: target.id, kind: parsed.kind, value: parsed.value, note: `allowed by ${user.email ?? "a user"} when starting a scan` },
+          { onConflict: "target_id,kind,value", ignoreDuplicates: true },
+        );
+        if (error) throw new Error(error.message);
+      }
+    } catch (e) {
+      return NextResponse.json({ error: `Could not check the allowlist: ${e instanceof Error ? e.message : "unknown error"}` }, { status: 500 });
     }
   }
 
@@ -137,57 +135,25 @@ export async function POST(request: Request) {
     console.error("audit log insert failed for scan", scan.id, auditErr.message);
   }
 
-  // 7. Hand off to the worker. It replies immediately and scans in the background.
+  // 7. Nudge the worker. It takes queued rows from the database by itself, so an
+  //    unreachable worker only means the scan waits: never mark it failed here.
+  let workerOnline = false;
   try {
     const res = await fetch(`${workerUrl.replace(/\/$/, "")}/scan`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Worker-Secret": workerSecret },
       body: JSON.stringify({ target: parsed.value, scan_id: scan.id, mode }),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      await supabase
-        .from("scans")
-        .update({ status: "failed", error: `Worker rejected: ${res.status} ${detail.slice(0, 200)}` })
-        .eq("id", scan.id);
-      return NextResponse.json({ error: "Worker rejected the scan", detail: detail.slice(0, 200) }, { status: 502 });
+    workerOnline = res.ok;
+    if (res.status === 400) {
+      const detail = (await res.text().catch(() => "")).slice(0, 200);
+      await supabase.from("scans").update({ status: "failed", error: `Worker rejected the target: ${detail}` }).eq("id", scan.id).eq("status", "queued");
+      return NextResponse.json({ error: "The worker rejected this target", detail }, { status: 400 });
     }
-  } catch (e) {
-    const message = e instanceof Error ? e.message : "unreachable";
-    await supabase.from("scans").update({ status: "failed", error: `Worker unreachable: ${message}` }).eq("id", scan.id);
-    return NextResponse.json({ error: "Worker unreachable", detail: message }, { status: 502 });
+  } catch {
+    // Offline or slow: the row stays queued.
   }
 
-  return NextResponse.json({ status: "accepted", scan_id: scan.id, mode, input: parsed.value }, { status: 202 });
-}
-
-// Mirror of the worker's scope check, for the early gate only.
-function inScope(parsed: { kind: "domain" | "ip"; value: string }, entries: ScopeEntry[]): boolean {
-  if (parsed.kind === "domain") {
-    return entries.some((e) => {
-      if (e.kind === "domain") return e.value.toLowerCase() === parsed.value;
-      if (e.kind === "wildcard") {
-        const base = e.value.toLowerCase().replace(/^\*\./, "");
-        return parsed.value.endsWith("." + base);
-      }
-      return false;
-    });
-  }
-  return entries.some((e) => {
-    if (e.kind === "ip") return e.value.trim() === parsed.value;
-    if (e.kind === "cidr") return ipInCidr(parsed.value, e.value.trim());
-    return false;
-  });
-}
-
-function ipInCidr(ip: string, cidr: string): boolean {
-  const [range, bitsRaw] = cidr.split("/");
-  const bits = Number(bitsRaw);
-  if (ip.includes(":") || range.includes(":")) return false; // IPv4 only in the early gate
-  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
-  const toInt = (a: string) =>
-    a.split(".").reduce((acc, oct) => (acc << 8) + (Number(oct) & 255), 0) >>> 0;
-  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-  return (toInt(ip) & mask) === (toInt(range) & mask);
+  return NextResponse.json({ status: "accepted", scan_id: scan.id, mode, input: parsed.value, worker_online: workerOnline }, { status: 202 });
 }

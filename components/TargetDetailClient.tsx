@@ -131,7 +131,6 @@ export function TargetDetailClient({
               targetId={target.id}
               domain={target.domain}
               inScope={target.scope === "In Scope"}
-              scopeEntries={scopeEntries}
               initialScans={scans}
             />
             <ReconResults subdomains={subdomains} hosts={hosts} findings={findings} />
