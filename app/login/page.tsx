@@ -40,7 +40,7 @@ export default function LoginPage() {
         <ThemeToggle />
       </div>
 
-      <div className="grid w-full max-w-4xl overflow-hidden rounded-3xl border border-white/10 bg-surface/60 shadow-2xl shadow-black/40 backdrop-blur-xl md:grid-cols-2">
+      <div className="grid w-full max-w-4xl overflow-hidden rounded-3xl border border-border-strong bg-surface/60 shadow-2xl shadow-black/40 backdrop-blur-xl md:grid-cols-2">
         {/* Left: brand hero */}
         <div className="relative hidden flex-col justify-between overflow-hidden p-8 md:flex">
           <div className="pointer-events-none absolute inset-0 grid-bg opacity-50" />
@@ -74,7 +74,7 @@ export default function LoginPage() {
 
           <form onSubmit={handleLogin} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="login-email" className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Email</label>
+              <label htmlFor="login-email" className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Email</label>
               <input
                 id="login-email"
                 type="email"
@@ -90,7 +90,7 @@ export default function LoginPage() {
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="login-password" className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Password</label>
+              <label htmlFor="login-password" className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Password</label>
               <input
                 id="login-password"
                 type="password"
@@ -117,7 +117,7 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <p className="mt-6 text-center text-[10px] text-muted-dim/60">Authorized personnel only</p>
+          <p className="mt-6 text-center text-[11px] text-muted-dim/60">Authorized personnel only</p>
         </div>
       </div>
     </main>

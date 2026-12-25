@@ -67,7 +67,7 @@ export function NotificationsClient({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
-        <div className="flex rounded-lg border border-white/10 p-0.5 text-xs">
+        <div className="flex rounded-lg border border-border-strong p-0.5 text-xs">
           <button
             onClick={() => setTab("all")}
             className={`rounded-md px-3 py-1.5 font-medium transition-colors ${tab === "all" ? "bg-accent/20 text-accent" : "text-muted-dim hover:text-foreground"}`}
@@ -82,7 +82,7 @@ export function NotificationsClient({
           </button>
         </div>
         {unread > 0 && (
-          <button onClick={markAllRead} className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-muted transition-colors hover:text-foreground">
+          <button onClick={markAllRead} className="rounded-lg border border-border-strong px-3 py-1.5 text-xs text-muted transition-colors hover:text-foreground">
             Mark all read
           </button>
         )}
@@ -97,7 +97,7 @@ export function NotificationsClient({
       ) : (
         groups.map(([day, list]) => (
           <div key={day} className="flex flex-col gap-2">
-            <p className="px-1 text-[10px] font-semibold uppercase tracking-widest text-muted-dim">{day}</p>
+            <p className="px-1 text-[11px] font-semibold uppercase tracking-widest text-muted-dim">{day}</p>
             {list.map((n) => {
               const { icon, tint } = notifIcon(n.title);
               const inner = (
@@ -109,7 +109,7 @@ export function NotificationsClient({
                       <span className="text-sm font-medium">{cleanTitle(n.title)}</span>
                     </div>
                     <p className="mt-0.5 text-xs text-muted">{n.message}</p>
-                    <span className="mt-1 block font-mono text-[10px] text-muted-dim"><LocalTime value={n.created_at} /></span>
+                    <span className="mt-1 block font-mono text-[11px] text-muted-dim"><LocalTime value={n.created_at} /></span>
                   </div>
                   {n.target_id && <span className="self-center text-xs text-muted-dim">→</span>}
                 </>

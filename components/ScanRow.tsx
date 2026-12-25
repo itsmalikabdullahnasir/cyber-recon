@@ -181,7 +181,7 @@ export function ScanRow({
         }
       }}
       className={`cursor-pointer rounded-xl border p-5 transition-colors hover:border-accent/30 ${
-        running ? "border-amber-500/40 bg-amber-500/[0.08]" : queued ? "border-indigo-500/25 bg-indigo-500/[0.04]" : "border-white/5 bg-surface"
+        running ? "border-amber-500/40 bg-amber-500/[0.08]" : queued ? "border-indigo-500/25 bg-indigo-500/[0.04]" : "border-border bg-surface"
       }`}
     >
       {detailOpen && <ScanDetailModal scan={scan} onClose={() => setDetailOpen(false)} />}
@@ -191,15 +191,15 @@ export function ScanRow({
             <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
             <path className="opacity-90" d="M12 2a10 10 0 0110 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
           </svg>
-          <span className="text-[11px] font-medium text-amber-200">Now: {currentLabel}{stalled ? " · no update for 30m" : ""}</span>
+          <span className="text-xs font-medium text-amber-200">Now: {currentLabel}{stalled ? " · no update for 30m" : ""}</span>
           {stageKeys.length > 0 && (
-          <span className="ml-auto text-[10px] text-amber-300/70">stage {doneStages}/{totalStages}</span>
+          <span className="ml-auto text-[11px] text-amber-300/70">stage {doneStages}/{totalStages}</span>
           )}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span
-          className={`rounded border px-2 py-1 text-[10px] font-semibold uppercase ${
+          className={`rounded border px-2 py-1 text-[11px] font-semibold uppercase ${
             scan.mode === "full"
               ? "border-rose-500/20 bg-rose-500/10 text-rose-400"
               : "border-indigo-500/20 bg-indigo-500/10 text-indigo-400"
@@ -209,11 +209,11 @@ export function ScanRow({
         </span>
         <span className="font-mono text-[15px] font-semibold">{scan.input}</span>
         <span
-          className={`rounded px-2 py-1 text-[11px] font-semibold uppercase ${
+          className={`rounded px-2 py-1 text-xs font-semibold uppercase ${
             displayStatus === "done" || displayStatus === "completed"
               ? "text-emerald-400"
               : displayStatus === "stopped"
-                ? "text-zinc-400"
+                ? "text-muted"
                 : displayStatus === "failed"
                   ? "text-rose-400"
                     : displayStatus === "stalled"
@@ -227,7 +227,7 @@ export function ScanRow({
         </span>
         {riskT && (
           <span
-            className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${riskT.tile}`}
+            className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold ${riskT.tile}`}
             title={`Scan risk ${risk} / 100 (hosts + findings)`}
           >
             <span className={`inline-block h-1.5 w-1.5 rounded-full ${riskT.dot}`} />
@@ -236,19 +236,19 @@ export function ScanRow({
         )}
         <span className="ml-auto flex items-center gap-2">
           {scan.requested_by_email && (
-            <span className="flex items-center gap-1 text-[11px] text-muted-dim" title={`Scanned by ${scan.requested_by_email}`}>
+            <span className="flex items-center gap-1 text-xs text-muted-dim" title={`Scanned by ${scan.requested_by_email}`}>
               <UserAvatar name={scan.requested_by_email} size={16} />
               {scan.requested_by_email.split("@")[0]}
             </span>
           )}
-          <span className="text-[11px] text-muted-dim"><LocalTime value={scan.created_at} /></span>
+          <span className="text-xs text-muted-dim"><LocalTime value={scan.created_at} /></span>
           {assignTargets.length > 0 && (
             <select
               defaultValue=""
               disabled={assigning}
               onClick={(e) => e.stopPropagation()}
               onChange={(e) => { void assignToGroup(e.target.value); e.target.value = ""; }}
-              className="rounded-md border border-white/10 bg-background px-1.5 py-1 text-[11px] outline-none focus:border-accent/40"
+              className="rounded-md border border-border-strong bg-inset px-1.5 py-1 text-xs outline-none focus:border-accent/40"
               title="Link this scan and its results to a group"
             >
               <option value="">{assigned ? "Assigned ✓" : "Link to group…"}</option>
@@ -274,8 +274,8 @@ export function ScanRow({
                 setOpenStage(active ? null : key);
               }}
               title="Click for stage details"
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                active ? "border-accent/40 bg-accent/10" : "border-white/5 bg-white/[0.02] hover:border-white/15"
+              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors ${
+                active ? "border-accent/40 bg-accent/10" : "border-border bg-tint hover:border-border-strong"
               }`}
             >
               <span className={`inline-block h-1.5 w-1.5 rounded-full ${STATUS_DOT[st.status] ?? "bg-zinc-600"}`} />
@@ -296,7 +296,7 @@ export function ScanRow({
         />
       )}
       {scan.error && (
-        <p className={`mt-2 text-[11px] ${cancelled ? "text-muted-dim" : "text-danger"}`}>{scan.error}</p>
+        <p className={`mt-2 text-xs ${cancelled ? "text-muted-dim" : "text-danger"}`}>{scan.error}</p>
       )}
 
       <div className="mt-2 flex items-center gap-2">
@@ -304,7 +304,7 @@ export function ScanRow({
           <button
             onClick={(e) => { e.stopPropagation(); void stop(); }}
             disabled={busy}
-            className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/20 disabled:opacity-50"
+            className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-500/20 disabled:opacity-50"
             title="Stop this scan. A running scan stops at its next stage; the record is kept."
           >
             {busy ? "…" : "■ Stop"}
@@ -314,13 +314,13 @@ export function ScanRow({
           <button
             onClick={(e) => { e.stopPropagation(); void rerun(); }}
             disabled={busy}
-            className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
+            className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
             title={scan.status === "done" ? "Run this scan again" : "Re-queue and resume this scan"}
           >
             {busy ? "…" : scan.status === "done" ? "↻ Re-scan" : "↻ Resume"}
           </button>
         )}
-        <span className="ml-auto text-[11px] text-muted-dim">
+        <span className="ml-auto text-xs text-muted-dim">
           {running && Number.isFinite(lastUpdate) ? <>updated <LocalTime value={lastUpdate} show="time" /></> : ""}
           {running && duration ? " · " : ""}
           {duration ? `⏱ ${duration}` : ""}
@@ -394,17 +394,17 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
   return (
     <Modal onClose={onClose} ariaLabel={`Scan detail for ${scan.input}`}>
       {/* header */}
-      <div className="relative overflow-hidden border-b border-white/5 p-5">
+      <div className="relative overflow-hidden border-b border-border p-5">
         <div className="pointer-events-none absolute inset-0 grid-bg opacity-40" />
         <div className="relative flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-accent">Scan detail</p>
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-accent">Scan detail</p>
             <h3 className="mt-1 truncate font-mono text-xl font-bold text-foreground">{scan.input}</h3>
             <p className="mt-0.5 text-xs text-muted-dim">
               <span className="uppercase">{scan.mode}</span> · {displayStatus}
               {duration ? ` · ⏱ ${duration}` : ""}
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-dim">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-dim">
               {scan.requested_by_email && (
                 <span className="flex items-center gap-1">
                   <UserAvatar name={scan.requested_by_email} size={16} />
@@ -421,12 +421,12 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
                 title={`Scan risk ${risk} / 100 (hosts + findings)`}
               >
                 {risk}
-                <span className="text-[8px] font-medium uppercase opacity-70">risk</span>
+                <span className="text-[11px] font-medium uppercase opacity-70">risk</span>
               </span>
             )}
             <button
               onClick={onClose}
-              className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-muted hover:text-foreground"
+              className="rounded-lg border border-border-strong px-2.5 py-1.5 text-xs text-muted hover:text-foreground"
               title="Close (Esc)"
             >
               ✕
@@ -453,17 +453,17 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
 
         {pipeline && (
           <section>
-            <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
               Pipeline ({pipeline.filter((m) => m.enabled).length}/{pipeline.length})
             </p>
             <div className="flex flex-wrap gap-1.5">
               {pipeline.map((m) => (
                 <span
                   key={m.id}
-                  className={`rounded border px-2 py-1 text-[11px] ${
+                  className={`rounded border px-2 py-1 text-xs ${
                     m.enabled
                       ? "border-accent/30 bg-accent/10 text-accent"
-                      : "border-white/10 text-muted-dim line-through"
+                      : "border-border-strong text-muted-dim line-through"
                   }`}
                 >
                   {STAGE_LABELS[m.id] ?? m.id}
@@ -474,7 +474,7 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
         )}
 
         <section>
-          <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
             Stages ({allKeys.length})
           </p>
           {allKeys.length === 0 ? (
@@ -490,22 +490,22 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
                 const expanded = openStage === k;
                 const panelId = `${baseId}-stage-${k}`;
                 return (
-                  <div key={k} className="overflow-hidden rounded-lg border border-white/5 bg-background/40">
+                  <div key={k} className="overflow-hidden rounded-lg border border-border bg-inset">
                     <button
                       type="button"
                       aria-expanded={expanded}
                       aria-controls={panelId}
                       onClick={() => setOpenStage(expanded ? null : k)}
-                      className="flex w-full items-center gap-2 p-2.5 text-left text-xs transition-colors hover:bg-white/[0.04]"
+                      className="flex w-full items-center gap-2 p-2.5 text-left text-xs transition-colors hover:bg-tint"
                     >
                       <span className={`inline-block h-1.5 w-1.5 rounded-full ${STATUS_DOT[status] ?? "bg-zinc-600"}`} />
                       <span className="font-medium">{STAGE_LABELS[k] ?? k}</span>
-                      <span className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-muted-dim">
+                      <span className="rounded border border-border-strong px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-muted-dim">
                         {status}
                       </span>
-                      {count !== undefined && <span className="text-[10px] text-muted-dim">{count}</span>}
+                      {count !== undefined && <span className="text-[11px] text-muted-dim">{count}</span>}
                       <span className="ml-auto flex items-center gap-2">
-                        {at && <span className="text-[10px] text-muted-dim">{at}</span>}
+                        {at && <span className="text-[11px] text-muted-dim">{at}</span>}
                         <svg
                           className={`h-3.5 w-3.5 shrink-0 text-muted-dim transition-transform ${expanded ? "rotate-180" : ""}`}
                           viewBox="0 0 24 24"
@@ -519,11 +519,11 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
                       </span>
                     </button>
                     {expanded && (
-                      <div id={panelId} role="region" className="border-t border-white/5 p-2.5 text-xs">
+                      <div id={panelId} role="region" className="border-t border-border p-2.5 text-xs">
                         {meta.length > 0 && (
-                          <div className="mb-2 flex flex-wrap gap-x-4 gap-y-0.5 border-b border-white/5 pb-2">
+                          <div className="mb-2 flex flex-wrap gap-x-4 gap-y-0.5 border-b border-border pb-2">
                             {meta.map(([mk, v]) => (
-                              <span key={mk} className="text-[10px] text-muted-dim">
+                              <span key={mk} className="text-[11px] text-muted-dim">
                                 {mk.replace(/_/g, " ")}: <span className="text-foreground">{formatStageValue(v)}</span>
                               </span>
                             ))}
@@ -544,7 +544,7 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
         </section>
 
         {scan.error && (
-          <p className={`text-[11px] ${cancelled ? "text-muted-dim" : "text-danger"}`}>{scan.error}</p>
+          <p className={`text-xs ${cancelled ? "text-muted-dim" : "text-danger"}`}>{scan.error}</p>
         )}
       </div>
     </Modal>
@@ -553,9 +553,9 @@ function ScanDetailModal({ scan: initial, onClose }: { scan: Scan; onClose: () =
 
 function StatMini({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <div className="rounded-lg border border-white/5 bg-background/40 px-3 py-2">
+    <div className="rounded-lg border border-border bg-inset px-3 py-2">
       <p className="text-lg font-bold text-foreground">{value}</p>
-      <p className="text-[10px] uppercase tracking-wide text-muted-dim">{label}</p>
+      <p className="text-[11px] uppercase tracking-wide text-muted-dim">{label}</p>
     </div>
   );
 }
@@ -609,13 +609,13 @@ function StageDetail({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="mt-2 rounded-lg border border-accent/20 bg-accent/[0.04] p-3 text-[11px]"
+      className="mt-2 rounded-lg border border-accent/20 bg-accent/[0.04] p-3 text-xs"
     >
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 font-semibold">
           <span className={`inline-block h-1.5 w-1.5 rounded-full ${STATUS_DOT[status] ?? "bg-zinc-600"}`} />
           {label}
-          <span className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-muted-dim">
+          <span className="rounded border border-border-strong px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-muted-dim">
             {status}
           </span>
         </span>
@@ -623,12 +623,12 @@ function StageDetail({
           ✕
         </button>
       </div>
-      {at && <p className="mb-1.5 text-[10px] text-muted-dim">updated {at}</p>}
+      {at && <p className="mb-1.5 text-[11px] text-muted-dim">updated {at}</p>}
 
       {meta.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-x-4 gap-y-0.5 border-b border-white/5 pb-2">
+        <div className="mb-2 flex flex-wrap gap-x-4 gap-y-0.5 border-b border-border pb-2">
           {meta.map(([k, v]) => (
-            <span key={k} className="text-[10px] text-muted-dim">
+            <span key={k} className="text-[11px] text-muted-dim">
               {k.replace(/_/g, " ")}: <span className="text-foreground">{formatStageValue(v)}</span>
             </span>
           ))}
@@ -659,7 +659,7 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
       const cdnHosts = data.hosts.filter((h) => h.is_cdn);
       if (cdnHosts.length) {
         return (
-          <div className="rounded-lg border border-amber-500/20 bg-amber-500/[0.06] p-2.5 text-[10px] leading-relaxed text-amber-200/85">
+          <div className="rounded-lg border border-amber-500/20 bg-amber-500/[0.06] p-2.5 text-[11px] leading-relaxed text-amber-200/85">
             Port scan skipped — {cdnHosts[0].cdn_name ?? "CDN"} detected on {cdnHosts.length} host
             {cdnHosts.length > 1 ? "s" : ""} and no origin IP found. Scanning the CDN edge would only probe the CDN,
             not the target’s real server.
@@ -672,7 +672,7 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
       <div className="flex flex-col gap-2">
         {hosts.map((h) => (
           <div key={h.id}>
-            <p className="font-mono text-[11px] font-semibold">
+            <p className="font-mono text-xs font-semibold">
               {h.ip}
               {h.hostname ? ` (${h.hostname})` : ""}
               {h.os_guess ? ` · ${h.os_guess}` : ""}
@@ -680,7 +680,7 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
             <div className="mt-0.5 flex flex-col gap-0.5">
               {(h.ports?.length ?? 0) > 0 ? (
                 (h.ports ?? []).map((p, i) => (
-                  <div key={i} className="flex gap-2 text-[10px]">
+                  <div key={i} className="flex gap-2 text-[11px]">
                     <span className="w-16 shrink-0 font-mono text-accent">
                       {p.port}/{p.protocol}
                     </span>
@@ -691,7 +691,7 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
                   </div>
                 ))
               ) : (
-                <span className="text-[10px] text-muted-dim">{h.open_ports}</span>
+                <span className="text-[11px] text-muted-dim">{h.open_ports}</span>
               )}
             </div>
           </div>
@@ -705,7 +705,7 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
     return (
       <div className="flex flex-col gap-0.5">
         {data.subs.slice(0, 80).map((s) => (
-          <div key={s.id} className="flex gap-2 text-[10px]">
+          <div key={s.id} className="flex gap-2 text-[11px]">
             <span className="min-w-0 flex-1 truncate font-mono">{s.name}</span>
             <span className="shrink-0 text-muted-dim">{s.ip ?? s.resolved_ips?.join(", ") ?? "—"}</span>
             {s.is_cdn && <span className="shrink-0 text-amber-400">CDN</span>}
@@ -731,7 +731,7 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
             .filter(Boolean)
             .join(" · ");
           return (
-            <div key={s.id} className="text-[10px]">
+            <div key={s.id} className="text-[11px]">
               <div className="flex gap-2">
                 <span className="min-w-0 flex-1 truncate font-mono">{s.url ?? s.name}</span>
                 {s.http_status ? <span className="shrink-0 text-accent">{s.http_status}</span> : null}
@@ -752,15 +752,15 @@ function StageResults({ name, data }: { name: string; data: ScanDetails }) {
       <div className="flex flex-col gap-1.5">
         {items.slice(0, 60).map((f) => (
           <div key={f.id} className="border-l-2 pl-2" style={{ borderColor: SEV_COLOR[f.severity] ?? "#5c5775" }}>
-            <div className="flex gap-2 text-[10px]">
+            <div className="flex gap-2 text-[11px]">
               <span className="shrink-0 font-semibold" style={{ color: SEV_COLOR[f.severity] }}>
                 {f.severity}
               </span>
               <span className="min-w-0 flex-1">{f.title}</span>
             </div>
-            {f.affected_url && <p className="break-all font-mono text-[9px] text-muted-dim">{f.affected_url}</p>}
+            {f.affected_url && <p className="break-all font-mono text-[11px] text-muted-dim">{f.affected_url}</p>}
             {f.cve_id && (
-              <span className="text-[9px] text-accent">
+              <span className="text-[11px] text-accent">
                 {f.cve_id}
                 {typeof f.cvss === "number" ? ` · CVSS ${f.cvss}` : ""}
               </span>

@@ -96,7 +96,7 @@ export function DeploymentHealth({
                   ready ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
                 }`}
               />
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
                 Database Health &amp; Schema
               </p>
             </div>
@@ -105,7 +105,7 @@ export function DeploymentHealth({
             </h3>
           </div>
           <span
-            className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold ${
+            className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold ${
               ready
                 ? "bg-emerald-500/15 text-emerald-300"
                 : "bg-amber-500/15 text-amber-300"
@@ -122,7 +122,7 @@ export function DeploymentHealth({
               key={check.name}
               className={`rounded border p-2 transition-colors ${
                 check.ready
-                  ? "border-emerald-500/15 bg-background/30 text-foreground"
+                  ? "border-emerald-500/15 bg-inset text-foreground"
                   : "border-rose-500/30 bg-rose-500/5 text-rose-300"
               }`}
             >
@@ -131,10 +131,10 @@ export function DeploymentHealth({
                   {check.ready ? "✓" : "✗"}
                 </span>
                 {!check.ready && (
-                  <span className="text-[9px] uppercase tracking-wider text-rose-300">Missing</span>
+                  <span className="text-[11px] uppercase tracking-wider text-rose-300">Missing</span>
                 )}
               </div>
-              <p className="mt-1 truncate font-mono text-[10px]" title={check.name}>
+              <p className="mt-1 truncate font-mono text-[11px]" title={check.name}>
                 {check.name}
               </p>
             </div>
@@ -145,7 +145,7 @@ export function DeploymentHealth({
         {failedChecks.length > 0 && (
           <div className="mt-3 rounded-lg border border-rose-500/25 bg-rose-500/5 p-2.5 text-xs text-rose-300">
             <p className="font-semibold text-rose-200">Outdated or Missing Schema Components:</p>
-            <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11px]">
+            <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs">
               {failedChecks.map((f) => (
                 <li key={f.name}>
                   <code className="font-semibold text-rose-100">{f.name}</code>: Apply{" "}
@@ -166,29 +166,29 @@ export function DeploymentHealth({
         )}
 
         {/* Migration Checklist Expandable Section */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-3">
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
           <button
             type="button"
             onClick={() => setShowChecklist(!showChecklist)}
-            className="text-[11px] font-medium text-accent hover:underline"
+            className="text-xs font-medium text-accent hover:underline"
           >
             {showChecklist ? "Hide Migration Checklist ▲" : "View Supabase Migration Checklist ▼"}
           </button>
           <button
             type="button"
             onClick={copyMigrationCommand}
-            className="rounded border border-white/10 px-2 py-0.5 text-[10px] text-muted hover:text-white"
+            className="rounded border border-border-strong px-2 py-0.5 text-[11px] text-muted hover:text-white"
           >
             {copied ? "Copied 'supabase db push'!" : "Copy Push Command"}
           </button>
         </div>
 
         {showChecklist && (
-          <div className="mt-2.5 max-h-48 overflow-y-auto rounded-lg border border-white/5 bg-background/50 p-2.5 text-xs">
-            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-dim">
+          <div className="mt-2.5 max-h-48 overflow-y-auto rounded-lg border border-border bg-inset p-2.5 text-xs">
+            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-dim">
               Sequential Migrations Checklist ({checklist.length})
             </p>
-            <ol className="list-decimal space-y-1 pl-4 font-mono text-[11px] text-muted">
+            <ol className="list-decimal space-y-1 pl-4 font-mono text-xs text-muted">
               {checklist.map((mig) => (
                 <li key={mig} className="break-all hover:text-foreground">
                   {mig}
@@ -211,7 +211,7 @@ export function DeploymentHealth({
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
               Finding Data Quality
             </p>
             <h3 className="mt-1 text-sm font-semibold">
@@ -234,7 +234,7 @@ export function DeploymentHealth({
             >
               {score}%
             </span>
-            <p className="text-[9px] uppercase tracking-wider text-muted-dim">Context Score</p>
+            <p className="text-[11px] uppercase tracking-wider text-muted-dim">Context Score</p>
           </div>
         </div>
 
@@ -254,7 +254,7 @@ export function DeploymentHealth({
             <span>
               <strong>{quality?.unassigned?.toLocaleString()} findings</strong> are currently unassigned to team analysts.
             </span>
-            <a href="#workbench" className="text-[11px] underline hover:text-amber-200">
+            <a href="/findings" className="text-xs underline hover:text-amber-200">
               Assign Now
             </a>
           </div>
@@ -288,8 +288,8 @@ function Metric({
   alert?: boolean;
 }) {
   return (
-    <div className={`rounded border p-2 ${alert ? "border-amber-500/30 bg-amber-500/5 text-amber-200" : "border-white/5 bg-background/20"}`}>
-      <p className="truncate text-[10px] uppercase tracking-widest text-muted-dim">{label}</p>
+    <div className={`rounded border p-2 ${alert ? "border-amber-500/30 bg-amber-500/5 text-amber-200" : "border-border bg-inset"}`}>
+      <p className="truncate text-[11px] uppercase tracking-widest text-muted-dim">{label}</p>
       <p className={`mt-1 font-semibold ${alert ? "text-amber-300" : "text-foreground"}`}>
         {(value ?? 0).toLocaleString()}
       </p>

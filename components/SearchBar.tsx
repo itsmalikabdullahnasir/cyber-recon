@@ -1,37 +1,22 @@
 "use client";
 
-export function SearchBar({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-}) {
+import { Icon } from "@/components/ui/Icon";
+
+export function SearchBar({ value, onChange, placeholder = "Search" }: { value: string; onChange: (value: string) => void; placeholder?: string }) {
   return (
-    <div className="relative">
-      <svg
-        className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-dim"
-        fill="none"
-        stroke="currentColor"
-        viewBox="0 0 24 24"
-      >
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-      </svg>
+    <div className="relative w-full sm:w-72">
+      <Icon name="search" size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
       <input
         type="text"
-        placeholder="Search targets, scans, IPs, findings..."
+        aria-label={placeholder}
+        placeholder={placeholder}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-white/5 bg-surface py-2.5 pl-10 pr-9 text-sm text-foreground placeholder:text-muted-dim outline-none transition-all duration-200 focus:border-accent/30 focus:bg-surface-hover sm:w-80"
+        onChange={(event) => onChange(event.target.value)}
+        className="field rounded-full py-2 pl-10 pr-9 text-[13px]"
       />
       {value && (
-        <button
-          onClick={() => onChange("")}
-          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-dim transition-colors hover:text-foreground"
-        >
-          <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
+        <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:text-foreground">
+          <Icon name="x" size={14} />
         </button>
       )}
     </div>

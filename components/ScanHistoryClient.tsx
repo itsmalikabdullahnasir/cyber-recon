@@ -199,7 +199,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
                       : "bg-blue-400"
               }`}
             />
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
               Scan Execution Details
             </p>
           </div>
@@ -237,7 +237,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
           <button
             type="button"
             onClick={() => downloadReport(scan, "json")}
-            className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-muted hover:text-foreground"
+            className="rounded-md border border-border-strong px-3 py-1.5 text-xs text-muted hover:text-foreground"
           >
             Download JSON
           </button>
@@ -252,7 +252,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
       </div>
 
       {actionMessage && (
-        <div className="rounded-lg border border-white/10 bg-surface px-3 py-2 text-xs text-muted-dim">
+        <div className="rounded-lg border border-border-strong bg-surface px-3 py-2 text-xs text-muted-dim">
           {actionMessage}
         </div>
       )}
@@ -272,26 +272,26 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        <div className="rounded-xl border border-white/5 bg-surface p-3">
-          <p className="text-[10px] uppercase tracking-widest text-muted-dim">Hosts Found</p>
+        <div className="rounded-xl border border-border bg-surface p-3">
+          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Hosts Found</p>
           <p className="mt-1 text-xl font-bold">{scan.hosts_discovered ?? 0}</p>
         </div>
-        <div className="rounded-xl border border-white/5 bg-surface p-3">
-          <p className="text-[10px] uppercase tracking-widest text-muted-dim">Findings Created</p>
+        <div className="rounded-xl border border-border bg-surface p-3">
+          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Findings Created</p>
           <p className="mt-1 text-xl font-bold text-rose-300">{scan.findings_created ?? 0}</p>
         </div>
-        <div className="rounded-xl border border-white/5 bg-surface p-3">
-          <p className="text-[10px] uppercase tracking-widest text-muted-dim">Findings Updated</p>
+        <div className="rounded-xl border border-border bg-surface p-3">
+          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Findings Updated</p>
           <p className="mt-1 text-xl font-bold text-amber-300">{scan.findings_updated ?? 0}</p>
         </div>
-        <div className="rounded-xl border border-white/5 bg-surface p-3">
-          <p className="text-[10px] uppercase tracking-widest text-muted-dim">Duration</p>
+        <div className="rounded-xl border border-border bg-surface p-3">
+          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Duration</p>
           <p className="mt-1 text-xl font-bold">
             {scan.duration_seconds ? (scan.duration_seconds < 60 ? `${scan.duration_seconds}s` : `${Math.floor(scan.duration_seconds / 60)}m ${scan.duration_seconds % 60}s`) : "—"}
           </p>
         </div>
-        <div className="rounded-xl border border-white/5 bg-surface p-3">
-          <p className="text-[10px] uppercase tracking-widest text-muted-dim">Retries</p>
+        <div className="rounded-xl border border-border bg-surface p-3">
+          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Retries</p>
           <p className="mt-1 text-xl font-bold">
             {scan.retry_count ?? 0} / {scan.max_retries ?? 3}
           </p>
@@ -299,11 +299,11 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
       </div>
 
       {/* Per-Stage Progress and Timeline */}
-      <div className="rounded-xl border border-white/5 bg-surface p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-3">
+      <div className="rounded-xl border border-border bg-surface p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
           <div>
             <h2 className="text-sm font-semibold">Stage Execution &amp; Duration Timeline</h2>
-            <p className="text-[11px] text-muted-dim">Telemetry captured per tool module execution</p>
+            <p className="text-xs text-muted-dim">Telemetry captured per tool module execution</p>
           </div>
           <span className="text-xs text-muted-dim">
             Heartbeat:{" "}
@@ -322,7 +322,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
               return (
                 <div
                   key={name}
-                  className="flex flex-wrap items-center justify-between rounded-lg border border-white/5 bg-background/30 p-2.5 text-xs"
+                  className="flex flex-wrap items-center justify-between rounded-lg border border-border bg-inset p-2.5 text-xs"
                 >
                   <div className="flex items-center gap-2">
                     <span
@@ -333,7 +333,7 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
                             ? "bg-rose-400"
                             : isRunning
                               ? "bg-amber-400 animate-pulse"
-                              : "bg-white/20"
+                              : "bg-tint-strong"
                       }`}
                     />
                     <span className="font-mono font-medium capitalize">{name}</span>
@@ -365,18 +365,18 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
       </div>
 
       {/* Live Log Streaming Section */}
-      <div className="rounded-xl border border-white/5 bg-surface p-5">
-        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+      <div className="rounded-xl border border-border bg-surface p-5">
+        <div className="flex items-center justify-between border-b border-border pb-3">
           <div>
             <div className="flex items-center gap-2">
               <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
               <h2 className="text-sm font-semibold">Live Worker Log Stream</h2>
             </div>
-            <p className="text-[11px] text-muted-dim">
+            <p className="text-xs text-muted-dim">
               Real-time audit log stream from the scanning engine
             </p>
           </div>
-          <span className="font-mono text-[11px] text-muted-dim">{logs.length} entries</span>
+          <span className="font-mono text-xs text-muted-dim">{logs.length} entries</span>
         </div>
 
         <div className="mt-4 max-h-96 space-y-2 overflow-y-auto font-mono text-xs">
@@ -384,26 +384,26 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
             logs.map((log, index) => (
               <div
                 key={log.id ?? `${log.created_at}-${index}`}
-                className="flex items-start gap-3 rounded border border-white/[0.03] bg-background/40 p-2 leading-relaxed"
+                className="flex items-start gap-3 rounded border border-border bg-inset p-2 leading-relaxed"
               >
                 <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] uppercase font-bold tracking-wider ${
+                  className={`rounded px-1.5 py-0.5 text-[11px] uppercase font-bold tracking-wider ${
                     log.level === "error"
                       ? "bg-rose-500/20 text-rose-300"
                       : log.level === "warning"
                         ? "bg-amber-500/20 text-amber-300"
-                        : "bg-white/10 text-muted"
+                        : "bg-tint-strong text-muted"
                   }`}
                 >
                   {log.level ?? "info"}
                 </span>
                 {log.stage && (
-                  <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] font-semibold text-accent">
+                  <span className="rounded bg-accent/10 px-1 py-0.5 text-[11px] font-semibold text-accent">
                     [{log.stage}]
                   </span>
                 )}
                 <span className="flex-1 break-all text-foreground">{log.message}</span>
-                <span className="text-[10px] text-muted-dim shrink-0">
+                <span className="text-[11px] text-muted-dim shrink-0">
                   <LocalTime value={log.created_at} show="time" />
                 </span>
               </div>

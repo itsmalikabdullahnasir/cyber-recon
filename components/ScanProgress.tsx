@@ -58,7 +58,7 @@ export function ScanProgress() {
   }, []);
 
   if (loading) {
-    return <span className="h-7 w-24 animate-pulse rounded-lg bg-white/10" title="Loading queue status" />;
+    return <span className="h-[38px] w-24 animate-pulse rounded-full bg-tint-strong" title="Loading queue status" />;
   }
   if (error) {
     return (
@@ -86,7 +86,7 @@ export function ScanProgress() {
             setLoading(false);
           });
         }}
-        className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-300"
+        className="btn btn-danger"
       >
         Queue unavailable · retry
       </button>
@@ -98,16 +98,12 @@ export function ScanProgress() {
 
   return (
     <Link
-      href="/console"
+      href="/scans"
       title={`${counts.running} running, ${counts.queued.toLocaleString()} waiting, ${counts.done.toLocaleString()} finished`}
-      className={`flex items-center gap-2 whitespace-nowrap rounded-lg border px-2.5 py-1.5 ${
-        active > 0 ? "border-amber-500/30 bg-amber-500/10" : "border-emerald-500/30 bg-emerald-500/10"
-      }`}
+      className="btn"
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${active > 0 ? "animate-pulse bg-amber-400" : "bg-emerald-400"}`} />
-      <span className={`text-[11px] font-medium ${active > 0 ? "text-amber-300" : "text-emerald-300"}`}>
-        {active > 0 ? `${active.toLocaleString()} active` : "Idle"}
-      </span>
+      <span className={`h-2 w-2 rounded-full ${active > 0 ? "pulse-dot bg-warning text-warning" : "bg-success"}`} />
+      {active > 0 ? `${active.toLocaleString()} active` : "Idle"}
     </Link>
   );
 }

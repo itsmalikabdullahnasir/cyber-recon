@@ -86,11 +86,11 @@ export function ScopeManager({
   }
 
   return (
-    <div className="rounded-xl border border-white/5 bg-surface p-4">
+    <div className="rounded-xl border border-border bg-surface p-4">
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h3 className="text-sm font-semibold">Authorized scope</h3>
-          <p className="text-[11px] text-muted-dim">
+          <p className="text-xs text-muted-dim">
             Active scans (nmap, nuclei) run only against entries listed here. Passive recon is always allowed.
           </p>
         </div>
@@ -103,9 +103,9 @@ export function ScopeManager({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search scope…"
             aria-label="Search scope entries"
-            className="min-w-[200px] flex-1 rounded-lg border border-white/10 bg-background px-3 py-1.5 font-mono text-xs"
+            className="min-w-[200px] flex-1 rounded-lg border border-border-strong bg-inset px-3 py-1.5 font-mono text-xs"
           />
-          <span className="text-[11px] text-muted-dim">
+          <span className="text-xs text-muted-dim">
             Showing {shown.length.toLocaleString()} of {(total ?? shown.length).toLocaleString()}
           </span>
         </div>
@@ -114,7 +114,7 @@ export function ScopeManager({
       {query && shown.length === 0 ? (
         <p className="mb-3 text-xs text-muted-dim">No scope entry matches &quot;{query}&quot;.</p>
       ) : entries.length === 0 ? (
-        <p className="mb-3 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-400">
+        <p className="mb-3 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-xs text-amber-400">
           No scope entries yet — active workflows will be refused until you add the authorized domains, IPs, or CIDRs here.
         </p>
       ) : (
@@ -122,9 +122,9 @@ export function ScopeManager({
           {shown.map((e) => (
             <li
               key={e.id}
-              className="flex items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-3 py-1.5 text-xs"
+              className="flex items-center gap-2 rounded-lg border border-border bg-tint px-3 py-1.5 text-xs"
             >
-              <span className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase ${KIND_BADGE[e.kind]}`}>
+              <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold uppercase ${KIND_BADGE[e.kind]}`}>
                 {e.kind}
               </span>
               <span className="font-mono">{e.value}</span>
@@ -143,11 +143,11 @@ export function ScopeManager({
 
       <form onSubmit={add} className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[10px] uppercase tracking-wide text-muted-dim">Kind</span>
+          <span className="text-[11px] uppercase tracking-wide text-muted-dim">Kind</span>
           <select
             value={kind}
             onChange={(e) => setKind(e.target.value as ScopeKind)}
-            className="rounded-lg border border-white/10 bg-background px-2 py-1.5 text-xs"
+            className="rounded-lg border border-border-strong bg-inset px-2 py-1.5 text-xs"
           >
             <option value="domain">domain</option>
             <option value="wildcard">wildcard</option>
@@ -156,21 +156,21 @@ export function ScopeManager({
           </select>
         </label>
         <label className="flex flex-1 flex-col gap-1">
-          <span className="text-[10px] uppercase tracking-wide text-muted-dim">Value</span>
+          <span className="text-[11px] uppercase tracking-wide text-muted-dim">Value</span>
           <input
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder={KIND_HELP[kind]}
-            className="w-full rounded-lg border border-white/10 bg-background px-2 py-1.5 font-mono text-xs"
+            className="w-full rounded-lg border border-border-strong bg-inset px-2 py-1.5 font-mono text-xs"
           />
         </label>
         <label className="flex flex-1 flex-col gap-1">
-          <span className="text-[10px] uppercase tracking-wide text-muted-dim">Note (optional)</span>
+          <span className="text-[11px] uppercase tracking-wide text-muted-dim">Note (optional)</span>
           <input
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="authorization ref"
-            className="w-full rounded-lg border border-white/10 bg-background px-2 py-1.5 text-xs"
+            className="w-full rounded-lg border border-border-strong bg-inset px-2 py-1.5 text-xs"
           />
         </label>
         <button
@@ -181,7 +181,7 @@ export function ScopeManager({
           {busy ? "Adding…" : "Add"}
         </button>
       </form>
-      {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
+      {error && <p className="mt-2 text-xs text-danger">{error}</p>}
     </div>
   );
 }

@@ -1,19 +1,12 @@
 import type { Likelihood } from "@/lib/types";
 import { LIKELIHOOD_ORDER } from "@/lib/types";
-
-const barColors: Record<Likelihood, string> = {
-  Info: "bg-zinc-500",
-  Low: "bg-indigo-500",
-  Medium: "bg-amber-500",
-  High: "bg-orange-500",
-  Critical: "bg-rose-500",
-};
+import { SEVERITY_DOT } from "@/lib/severity";
 
 export function RiskBar({ counts, compact }: { counts: Partial<Record<Likelihood, number>>; compact?: boolean }) {
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   if (total === 0) {
     return (
-      <div className={`w-full rounded-full bg-white/4 ${compact ? "h-1" : "h-1.5"}`} />
+      <div className={`w-full rounded-full bg-tint ${compact ? "h-1" : "h-1.5"}`} />
     );
   }
 
@@ -21,7 +14,7 @@ export function RiskBar({ counts, compact }: { counts: Partial<Record<Likelihood
 
   return (
     <div
-      className={`flex w-full overflow-hidden rounded-full ${compact ? "h-1" : "h-1.5"}`}
+      className={`flex w-full gap-0.5 overflow-hidden rounded-full ${compact ? "h-1" : "h-1.5"}`}
       title={ordered.filter((l) => counts[l]).map((l) => `${l}: ${counts[l]}`).join(" · ")}
     >
       {ordered.map((level) => {
@@ -30,7 +23,7 @@ export function RiskBar({ counts, compact }: { counts: Partial<Record<Likelihood
         return (
           <div
             key={level}
-            className={`h-full transition-all duration-500 ${barColors[level]}`}
+            className={`h-full transition-all duration-500 ${SEVERITY_DOT[level]}`}
             style={{ width: `${(count / total) * 100}%` }}
           />
         );

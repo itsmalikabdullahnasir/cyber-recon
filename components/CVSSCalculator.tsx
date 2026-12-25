@@ -104,7 +104,7 @@ function getScoreColor(score: number): string {
   if (score >= 7.0) return "text-orange-400";
   if (score >= 4.0) return "text-amber-400";
   if (score > 0) return "text-indigo-400";
-  return "text-zinc-400";
+  return "text-muted";
 }
 
 function getScoreLabel(score: number): string {
@@ -138,17 +138,17 @@ export function CVSSCalculator({
   }
 
   return (
-    <div className="rounded-xl border border-white/5 bg-surface p-4">
+    <div className="rounded-xl border border-border bg-surface p-4">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">CVSS 3.1 Calculator</h3>
         <div className="flex items-center gap-2">
           <span className={`text-2xl font-bold ${getScoreColor(score)}`}>{score.toFixed(1)}</span>
-          <span className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+          <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
             score >= 9.0 ? "border-rose-500/20 bg-rose-500/8 text-rose-400" :
             score >= 7.0 ? "border-orange-500/20 bg-orange-500/8 text-orange-400" :
             score >= 4.0 ? "border-amber-500/20 bg-amber-500/8 text-amber-400" :
             score > 0 ? "border-indigo-500/20 bg-indigo-500/8 text-indigo-400" :
-            "border-zinc-500/20 bg-zinc-500/8 text-zinc-400"
+            "border-zinc-500/20 bg-zinc-500/8 text-muted"
           }`}>{label}</span>
         </div>
       </div>
@@ -158,7 +158,7 @@ export function CVSSCalculator({
           const options = metric === "pr" ? CVSS_OPTIONS.pr[values.s as keyof typeof CVSS_OPTIONS.pr] : CVSS_OPTIONS[metric as keyof typeof CVSS_OPTIONS] as { value: string; label: string; score?: number }[];
           return (
             <div key={metric} className="flex flex-col gap-1">
-              <label className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
                 {metric.toUpperCase()}
               </label>
               <div className="flex flex-wrap gap-1">
@@ -166,10 +166,10 @@ export function CVSSCalculator({
                   <button
                     key={opt.value}
                     onClick={() => update(metric as keyof CVSSValues, opt.value)}
-                    className={`rounded px-2 py-1 text-[10px] font-medium transition-all ${
+                    className={`rounded px-2 py-1 text-[11px] font-medium transition-all ${
                       values[metric as keyof CVSSValues] === opt.value
                         ? "bg-accent/15 text-accent border border-accent/30"
-                        : "border border-white/5 text-muted-dim hover:border-white/10 hover:text-foreground"
+                        : "border border-border text-muted-dim hover:border-border-strong hover:text-foreground"
                     }`}
                   >
                     {opt.label}
@@ -182,19 +182,19 @@ export function CVSSCalculator({
       </div>
 
       <div className="mt-3 flex items-center gap-2">
-        <code className="flex-1 rounded bg-background px-3 py-1.5 font-mono text-[10px] text-muted-dim">
+        <code className="flex-1 rounded bg-inset px-3 py-1.5 font-mono text-[11px] text-muted-dim">
           {vector}
         </code>
         <button
           onClick={() => navigator.clipboard.writeText(vector)}
-          className="rounded px-2 py-1.5 text-[10px] text-muted-dim hover:text-foreground"
+          className="rounded px-2 py-1.5 text-[11px] text-muted-dim hover:text-foreground"
         >
           Copy
         </button>
         {onSelect && (
           <button
             onClick={() => onSelect(score, vector)}
-            className="rounded-md bg-accent hover:bg-accent-dim px-3 py-1.5 text-[10px] font-semibold text-white"
+            className="rounded-md bg-accent hover:bg-accent-dim px-3 py-1.5 text-[11px] font-semibold text-on-accent"
           >
             Use score
           </button>

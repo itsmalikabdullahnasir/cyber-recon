@@ -218,7 +218,7 @@ export function DashboardQueue({
               worker?.ok
                 ? "border-emerald-500/20 bg-emerald-500/5 text-emerald-300"
                 : worker === null
-                  ? "border-white/10 bg-white/[0.02] text-muted-dim"
+                  ? "border-border-strong bg-tint text-muted-dim"
                   : "border-rose-500/25 bg-rose-500/5 text-rose-300"
             }`}
           >
@@ -242,7 +242,7 @@ export function DashboardQueue({
           <button
             type="button"
             onClick={() => setShowWorkerHelp(!showWorkerHelp)}
-            className="text-[10px] text-muted hover:text-accent underline"
+            className="text-[11px] text-muted hover:text-accent underline"
           >
             {showWorkerHelp ? "Hide restart steps" : "Worker restart steps"}
           </button>
@@ -253,7 +253,7 @@ export function DashboardQueue({
             type="button"
             disabled={busy || queue.queued === 0}
             onClick={() => void askAction("cancel")}
-            className="rounded-md border border-rose-500/30 px-2.5 py-1.5 text-[11px] text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
+            className="rounded-md border border-rose-500/30 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
           >
             Cancel queued
           </button>
@@ -261,7 +261,7 @@ export function DashboardQueue({
             type="button"
             disabled={busy || queue.failed === 0}
             onClick={() => void askAction("retry")}
-            className="rounded-md border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-300 hover:bg-amber-500/10 disabled:opacity-40"
+            className="rounded-md border border-amber-500/30 px-2.5 py-1.5 text-xs text-amber-300 hover:bg-amber-500/10 disabled:opacity-40"
           >
             Retry recent failures
           </button>
@@ -269,7 +269,7 @@ export function DashboardQueue({
             type="button"
             disabled={busy}
             onClick={() => void askAction("clear")}
-            className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
+            className="rounded-md border border-border-strong px-2.5 py-1.5 text-xs text-muted hover:text-foreground disabled:opacity-40"
           >
             Clear old scans
           </button>
@@ -278,12 +278,12 @@ export function DashboardQueue({
 
       {/* Worker Restart Instructions Banner */}
       {showWorkerHelp && (
-        <div className="mt-4 rounded-xl border border-white/10 bg-background/60 p-4 text-xs font-mono text-muted">
+        <div className="mt-4 rounded-xl border border-border-strong bg-inset p-4 text-xs font-mono text-muted">
           <p className="font-sans font-semibold text-foreground">Worker Host Troubleshooting &amp; Reconnection:</p>
           <p className="mt-1 font-sans text-muted-dim">
             If the worker VM went offline or scans are not progressing, SSH into your scanning host and run:
           </p>
-          <pre className="mt-2 rounded bg-black/40 p-2.5 text-[11px] text-emerald-300">
+          <pre className="mt-2 rounded bg-inset p-2.5 text-xs text-emerald-300">
 {`# 1. Check systemd service status
 sudo systemctl status recon-worker
 
@@ -318,10 +318,10 @@ sudo journalctl -u recon-worker -f`}
             className={`rounded-lg border px-3 py-2 text-left transition-colors ${
               filter === key
                 ? "border-accent/40 bg-accent/10"
-                : "border-white/5 bg-background/20 hover:border-white/10"
+                : "border-border bg-inset hover:border-border-strong"
             }`}
           >
-            <p className="text-[10px] uppercase tracking-widest text-muted-dim">{label}</p>
+            <p className="text-[11px] uppercase tracking-widest text-muted-dim">{label}</p>
             <p className="mt-1 text-lg font-bold">{value.toLocaleString()}</p>
           </button>
         ))}
@@ -336,7 +336,7 @@ sudo journalctl -u recon-worker -f`}
             {confirming.action === "retry" && <>Run <strong>{confirming.count.toLocaleString()}</strong> recently failed scan(s) again? Full scans actively probe their targets.</>}
             {confirming.action === "clear" && <>Permanently delete <strong>{confirming.count.toLocaleString()}</strong> finished scan(s) older than 7 days, with their logs? Hosts and findings are kept. This cannot be undone.</>}
           </p>
-          <button type="button" autoFocus onClick={() => setConfirming(null)} className="rounded-md border border-white/10 px-3 py-1.5 text-muted hover:text-foreground">Keep</button>
+          <button type="button" autoFocus onClick={() => setConfirming(null)} className="rounded-md border border-border-strong px-3 py-1.5 text-muted hover:text-foreground">Keep</button>
           <button type="button" disabled={busy} onClick={() => void runAction(confirming.action)} className="rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-40">
             {confirming.action === "cancel" ? "Cancel scans" : confirming.action === "retry" ? "Run again" : "Delete scans"}
           </button>
@@ -346,12 +346,12 @@ sudo journalctl -u recon-worker -f`}
       {/* Scans Table */}
       {visible.length > 0 && (
         <>
-        <p className="mt-4 text-[10px] text-muted-dim">
+        <p className="mt-4 text-[11px] text-muted-dim">
           Showing {Math.min(visibleLimit, visible.length)} of {visible.length} loaded scans. Counts above include all scans.
         </p>
         <div className="mt-2 overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="text-[10px] uppercase tracking-widest text-muted-dim">
+            <thead className="text-[11px] uppercase tracking-widest text-muted-dim">
               <tr>
                 <th className="pb-2.5">Target</th>
                 <th className="pb-2.5">Status</th>
@@ -373,7 +373,7 @@ sudo journalctl -u recon-worker -f`}
                 const scanStalled = age !== null && age > 90;
 
                 return (
-                  <tr key={scan.id} className="border-t border-white/[0.04] hover:bg-white/[0.01]">
+                  <tr key={scan.id} className="border-t border-border hover:bg-tint">
                     <td className="py-2.5 font-mono">
                       <a
                         href={`/scans/${scan.id}`}
@@ -382,13 +382,13 @@ sudo journalctl -u recon-worker -f`}
                       >
                         {scan.input}
                       </a>
-                      <span className="ml-2 text-[10px] text-muted-dim uppercase tracking-wider">
+                      <span className="ml-2 text-[11px] text-muted-dim uppercase tracking-wider">
                         ({scan.mode})
                       </span>
                     </td>
                     <td className="py-2.5">
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] uppercase font-bold tracking-wider ${
+                        className={`rounded px-1.5 py-0.5 text-[11px] uppercase font-bold tracking-wider ${
                           isRunning
                             ? "bg-amber-500/20 text-amber-300"
                             : scan.status === "done"
@@ -421,7 +421,7 @@ sudo journalctl -u recon-worker -f`}
                           value={scan.priority ?? 0}
                           disabled={busy}
                           onChange={(event) => void setPriority(scan.id, event.target.value)}
-                          className="rounded border border-white/10 bg-background px-1.5 py-0.5 text-[11px]"
+                          className="rounded border border-border-strong bg-inset px-1.5 py-0.5 text-xs"
                           title="Higher priority runs earlier in queue"
                         >
                           <option value="0">0 (Normal)</option>
@@ -461,7 +461,7 @@ sudo journalctl -u recon-worker -f`}
                           type="button"
                           disabled={busy}
                           onClick={() => void cancelIndividualScan(scan.id)}
-                          className="rounded border border-rose-500/20 px-2 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/10"
+                          className="rounded border border-rose-500/20 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/10"
                         >
                           Cancel
                         </button>
@@ -470,7 +470,7 @@ sudo journalctl -u recon-worker -f`}
                           type="button"
                           disabled={busy}
                           onClick={() => void retryIndividualScan(scan.id)}
-                          className="rounded border border-amber-500/20 px-2 py-0.5 text-[10px] text-amber-300 hover:bg-amber-500/10"
+                          className="rounded border border-amber-500/20 px-2 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/10"
                         >
                           Retry
                         </button>
@@ -494,7 +494,7 @@ sudo journalctl -u recon-worker -f`}
         </>
       )}
       {visible.length === 0 && (
-        <p className="mt-4 rounded-lg border border-dashed border-white/10 px-4 py-6 text-center text-xs text-muted-dim">
+        <p className="mt-4 rounded-lg border border-dashed border-border-strong px-4 py-6 text-center text-xs text-muted-dim">
           No {filter === "active" ? "active " : filter === "all" ? "" : `${filter} `}scans in the loaded list.
           {(filter === "active" || filter === "queued") && queue.queued > 0 && " Older queued scans may be outside the recent list."}
         </p>

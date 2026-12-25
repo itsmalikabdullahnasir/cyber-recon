@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, useRef } from "react";
 import type { ReactNode } from "react";
-import type { Finding, Severity } from "@/lib/types";
+import type { Severity } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 import { LocalTime } from "@/components/LocalTime";
 import { downloadFile, toCsv } from "@/lib/csv";
@@ -69,7 +69,7 @@ const STATUS_CHIP: Record<string, string> = {
   Confirmed: "bg-rose-500/15 text-rose-300",
   Reported: "bg-blue-500/15 text-blue-300",
   Fixed: "bg-emerald-500/15 text-emerald-300",
-  "False Positive": "bg-white/10 text-muted",
+  "False Positive": "bg-tint-strong text-muted",
 };
 
 const PAGE_SIZE = 25;
@@ -105,14 +105,8 @@ function facets(status: string, priority: string, recurrence: string, assignee: 
   return { p_status: value(status), p_priority: value(priority), p_recurrence: value(recurrence), p_assignee: value(assignee) };
 }
 
-export function FindingsWorkbench({
-  findings: initialFindings,
-  refreshSignal,
-}: {
-  findings: Finding[];
-  refreshSignal: number;
-}) {
-  const [query, setQuery] = useState("");
+export function FindingsWorkbench({ initialSearch = "" }: { initialSearch?: string }) {
+  const [query, setQuery] = useState(initialSearch);
   const [severity, setSeverity] = useState<Severity | "All">("All");
   const [statusFilter, setStatusFilter] = useState("All");
   const [priorityFilter, setPriorityFilter] = useState("All");
@@ -132,7 +126,7 @@ export function FindingsWorkbench({
   const [actionNotes, setActionNotes] = useState("");
   const [actionAssignee, setActionAssignee] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
-  const [total, setTotal] = useState(initialFindings.length);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -220,9 +214,9 @@ export function FindingsWorkbench({
   }, [page, query, severity, sort, unresolvedOnly, statusFilter, priorityFilter, recurrenceFilter, assigneeFilter]);
 
   useEffect(() => {
-    const timer = setTimeout(() => void load(), refreshSignal > 0 ? 0 : 250);
+    const timer = setTimeout(() => void load(), 250);
     return () => clearTimeout(timer);
-  }, [load, refreshSignal]);
+  }, [load]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -278,7 +272,7 @@ export function FindingsWorkbench({
     <section id="workbench" className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Workbench</p>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Workbench</p>
           <h3 className="mt-1 text-lg font-semibold">Findings</h3>
           <p className="mt-1 text-xs text-muted-dim">
             {total.toLocaleString()} match your filters · {rows.length} on this page
@@ -290,14 +284,14 @@ export function FindingsWorkbench({
               <button
                 type="button"
                 onClick={() => exportSelected("csv")}
-                className="rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1.5 text-[11px] text-accent"
+                className="rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1.5 text-xs text-accent"
               >
                 Export Selected ({selectedGroups.size}) CSV
               </button>
               <button
                 type="button"
                 onClick={() => exportSelected("json")}
-                className="rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1.5 text-[11px] text-accent"
+                className="rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1.5 text-xs text-accent"
               >
                 Export Selected JSON
               </button>
@@ -307,7 +301,7 @@ export function FindingsWorkbench({
             type="button"
             onClick={() => downloadRows(rows, "csv")}
             disabled={!rows.length}
-            className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
+            className="rounded-md border border-border-strong px-2.5 py-1.5 text-xs text-muted hover:text-foreground disabled:opacity-40"
           >
             Page CSV
           </button>
@@ -315,7 +309,7 @@ export function FindingsWorkbench({
             type="button"
             onClick={() => downloadRows(rows, "json")}
             disabled={!rows.length}
-            className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
+            className="rounded-md border border-border-strong px-2.5 py-1.5 text-xs text-muted hover:text-foreground disabled:opacity-40"
           >
             Page JSON
           </button>
@@ -323,7 +317,7 @@ export function FindingsWorkbench({
             type="button"
             onClick={() => void exportFiltered("csv")}
             disabled={loading || exported !== null}
-            className="rounded-md border border-accent/20 px-2.5 py-1.5 text-[11px] text-accent hover:bg-accent/10 disabled:opacity-40"
+            className="rounded-md border border-accent/20 px-2.5 py-1.5 text-xs text-accent hover:bg-accent/10 disabled:opacity-40"
           >
             {exported === null ? "All Filtered CSV" : `Exporting ${exported.toLocaleString()} of ${total.toLocaleString()}…`}
           </button>
@@ -331,7 +325,7 @@ export function FindingsWorkbench({
             type="button"
             onClick={() => void exportFiltered("json")}
             disabled={loading || exported !== null}
-            className="rounded-md border border-accent/20 px-2.5 py-1.5 text-[11px] text-accent hover:bg-accent/10 disabled:opacity-40"
+            className="rounded-md border border-accent/20 px-2.5 py-1.5 text-xs text-accent hover:bg-accent/10 disabled:opacity-40"
           >
             All Filtered JSON
           </button>
@@ -347,7 +341,7 @@ export function FindingsWorkbench({
             setPage(1);
           }}
           placeholder="Search CVE, title, host, domain, URL..."
-          className="min-w-[200px] flex-1 rounded-lg border border-white/10 bg-background px-3 py-2 outline-none focus:border-accent/40"
+          className="min-w-[200px] flex-1 rounded-lg border border-border-strong bg-inset px-3 py-2 outline-none focus:border-accent/40"
         />
 
         <select
@@ -357,7 +351,7 @@ export function FindingsWorkbench({
             setSeverity(event.target.value as Severity | "All");
             setPage(1);
           }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-2"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-2"
         >
           <option value="All">All Severities</option>
           <option value="Critical">Critical</option>
@@ -371,7 +365,7 @@ export function FindingsWorkbench({
           aria-label="Status"
           value={statusFilter}
           onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-2"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-2"
         >
           <option value="All">All Statuses</option>
           <option value="New">New</option>
@@ -385,7 +379,7 @@ export function FindingsWorkbench({
           aria-label="Priority"
           value={priorityFilter}
           onChange={(event) => { setPriorityFilter(event.target.value); setPage(1); }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-2"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-2"
         >
           <option value="All">All Priorities</option>
           <option value="Critical">Critical Priority</option>
@@ -399,7 +393,7 @@ export function FindingsWorkbench({
           aria-label="Recurrence"
           value={recurrenceFilter}
           onChange={(event) => { setRecurrenceFilter(event.target.value as "All" | "recurring" | "new"); setPage(1); }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-2"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-2"
         >
           <option value="All">All Recurrences</option>
           <option value="recurring">Recurring Only</option>
@@ -410,7 +404,7 @@ export function FindingsWorkbench({
           aria-label="Assignee"
           value={assigneeFilter}
           onChange={(event) => { setAssigneeFilter(event.target.value); setPage(1); }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-2"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-2"
         >
           <option value="All">All Assignees</option>
           <option value="Unassigned">Unassigned Only</option>
@@ -428,14 +422,14 @@ export function FindingsWorkbench({
             setSort(event.target.value as Sort);
             setPage(1);
           }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-2"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-2"
         >
           <option value="severity">Highest Severity</option>
           <option value="newest">Newest First</option>
           <option value="cvss">Highest CVSS</option>
         </select>
 
-        <label className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-muted">
+        <label className="flex items-center gap-2 rounded-lg border border-border-strong px-3 py-2 text-muted">
           <input
             type="checkbox"
             checked={unresolvedOnly && statusFilter === "All"}
@@ -461,7 +455,7 @@ export function FindingsWorkbench({
           <select
             value={actionStatus ?? ""}
             onChange={(event) => setActionStatus(event.target.value || null)}
-            className="rounded border border-white/10 bg-background px-2 py-1"
+            className="rounded border border-border-strong bg-inset px-2 py-1"
           >
             <option value="">Keep status</option>
             {STATUSES.map((value) => <option key={value}>{value}</option>)}
@@ -470,7 +464,7 @@ export function FindingsWorkbench({
           <select
             value={actionPriority}
             onChange={(event) => setActionPriority(event.target.value)}
-            className="rounded border border-white/10 bg-background px-2 py-1"
+            className="rounded border border-border-strong bg-inset px-2 py-1"
           >
             <option value="">Keep priority</option>
             {PRIORITIES.map((value) => <option key={value} value={value}>Priority: {value}</option>)}
@@ -479,7 +473,7 @@ export function FindingsWorkbench({
           <select
             value={actionAssignee}
             onChange={(event) => setActionAssignee(event.target.value)}
-            className="rounded border border-white/10 bg-background px-2 py-1"
+            className="rounded border border-border-strong bg-inset px-2 py-1"
           >
             <option value="">Keep assignee</option>
             <option value={UNASSIGN}>Unassign</option>
@@ -494,14 +488,14 @@ export function FindingsWorkbench({
             value={actionNotes}
             onChange={(event) => setActionNotes(event.target.value)}
             placeholder="Replace note (optional)"
-            className="min-w-40 rounded border border-white/10 bg-background px-2 py-1"
+            className="min-w-40 rounded border border-border-strong bg-inset px-2 py-1"
           />
 
           <button
             type="button"
             disabled={actionLoading || !hasBulkChange}
             onClick={() => void applyBulk()}
-            className="rounded bg-accent px-3 py-1 font-semibold text-white disabled:opacity-40"
+            className="rounded bg-accent px-3 py-1 font-semibold text-on-accent disabled:opacity-40"
           >
             {actionLoading ? "Applying..." : "Apply Bulk Changes"}
           </button>
@@ -512,7 +506,7 @@ export function FindingsWorkbench({
 
       {/* Select All Toggle Header */}
       {rows.length > 0 && (
-        <div className="mt-4 flex items-center justify-between border-b border-white/5 pb-2 text-xs text-muted-dim">
+        <div className="mt-4 flex items-center justify-between border-b border-border pb-2 text-xs text-muted-dim">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -535,11 +529,11 @@ export function FindingsWorkbench({
               className={`rounded-lg border px-3.5 py-2.5 transition-colors ${
                 selectedGroups.has(finding.group_id)
                   ? "border-accent/30 bg-accent/[0.04]"
-                  : "border-white/5 bg-background/20 hover:border-white/10"
+                  : "border-border bg-inset hover:border-border-strong"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-[10px] text-muted-dim cursor-pointer">
+                <label className="flex items-center gap-2 text-[11px] text-muted-dim cursor-pointer">
                   <input
                     type="checkbox"
                     checked={selectedGroups.has(finding.group_id)}
@@ -559,23 +553,23 @@ export function FindingsWorkbench({
                   </span>
                 </label>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 text-[10px]">
+                <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
                   {finding.status !== "New" && (
-                    <span className={`rounded px-1.5 py-0.5 font-medium ${STATUS_CHIP[finding.status] ?? "bg-white/5 text-muted"}`}>
+                    <span className={`rounded px-1.5 py-0.5 font-medium ${STATUS_CHIP[finding.status] ?? "bg-tint text-muted"}`}>
                       {finding.status}
                     </span>
                   )}
                   {finding.finding_priority && finding.finding_priority !== "None" && (
-                    <span className="rounded bg-white/5 px-1.5 py-0.5 text-muted">{finding.finding_priority} priority</span>
+                    <span className="rounded bg-tint px-1.5 py-0.5 text-muted">{finding.finding_priority} priority</span>
                   )}
                   {finding.sla_due_at && <SlaChip due={finding.sla_due_at} closed={["Fixed", "False Positive"].includes(finding.status)} />}
                   {finding.assigned_to && (
-                    <span className="rounded bg-white/5 px-1.5 py-0.5 text-muted">
+                    <span className="rounded bg-tint px-1.5 py-0.5 text-muted">
                       Assigned: {finding.assigned_to.split("@")[0]}
                     </span>
                   )}
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[9px] uppercase font-bold ${
+                    className={`rounded px-1.5 py-0.5 text-[11px] uppercase font-bold ${
                       finding.is_recurring ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"
                     }`}
                   >
@@ -590,14 +584,14 @@ export function FindingsWorkbench({
                 className="mt-1 flex w-full flex-wrap items-center gap-3 text-left"
               >
                 <span
-                  className={`w-16 text-[10px] font-bold uppercase ${SEVERITY_TEXT[finding.severity]}`}
+                  className={`w-16 text-[11px] font-bold uppercase ${SEVERITY_TEXT[finding.severity]}`}
                 >
                   {finding.severity}
                 </span>
 
                 <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
                   <p className="truncate text-xs font-semibold text-foreground">{finding.title}</p>
-                  <p className="mt-0.5 truncate text-[10px] text-muted-dim">
+                  <p className="mt-0.5 truncate text-[11px] text-muted-dim">
                     Asset:{" "}
                     <span className="font-mono text-muted">
                       {finding.host_ip ?? finding.host_hostname ?? "Unknown host"}
@@ -607,7 +601,7 @@ export function FindingsWorkbench({
                       {finding.target_domain ?? finding.target_name ?? "Unknown target"}
                     </span>
                   </p>
-                  <p className="truncate text-[10px] text-muted-dim">
+                  <p className="truncate text-[11px] text-muted-dim">
                     {finding.affected_url ? (
                       <span className="font-mono">{finding.affected_url}</span>
                     ) : (
@@ -617,23 +611,23 @@ export function FindingsWorkbench({
                 </div>
 
                 {finding.cve_id && (
-                  <span className="rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                  <span className="rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] text-accent">
                     {finding.cve_id}
                   </span>
                 )}
                 {finding.cvss !== null && (
-                  <span className="text-[10px] text-muted-dim">CVSS {finding.cvss}</span>
+                  <span className="text-[11px] text-muted-dim">CVSS {finding.cvss}</span>
                 )}
-                <span className="text-[10px] text-muted-dim">
+                <span className="text-[11px] text-muted-dim">
                   Seen {finding.occurrence_count}×
                 </span>
-                <span className="rounded border border-white/10 px-2 py-0.5 text-[10px] text-muted">
+                <span className="rounded border border-border-strong px-2 py-0.5 text-[11px] text-muted">
                   Details →
                 </span>
               </button>
 
               {finding.occurrences.length > 1 && (
-              <div className="mt-1 flex justify-end text-[10px]">
+              <div className="mt-1 flex justify-end text-[11px]">
                 <button
                   type="button"
                   onClick={() =>
@@ -652,11 +646,11 @@ export function FindingsWorkbench({
               )}
 
               {expanded.has(finding.group_id) && (
-                <div className="mt-2.5 space-y-1.5 rounded bg-black/30 p-2 font-mono text-[10px]">
+                <div className="mt-2.5 space-y-1.5 rounded bg-inset p-2 font-mono text-[11px]">
                   {finding.occurrences.map((occurrence) => (
                     <div
                       key={occurrence.id}
-                      className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.03] pb-1 text-muted"
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1 text-muted"
                     >
                       <span className="text-foreground">{occurrence.scan_input ?? "Target scan"}</span>
                       <span>Source: {occurrence.source ?? "worker"}</span>
@@ -696,7 +690,7 @@ export function FindingsWorkbench({
             type="button"
             disabled={page <= 1 || loading}
             onClick={() => setPage((v) => v - 1)}
-            className="rounded border border-white/10 px-3 py-1 text-xs text-muted hover:text-foreground disabled:opacity-40"
+            className="rounded border border-border-strong px-3 py-1 text-xs text-muted hover:text-foreground disabled:opacity-40"
           >
             Previous
           </button>
@@ -704,7 +698,7 @@ export function FindingsWorkbench({
             type="button"
             disabled={page >= totalPages || loading}
             onClick={() => setPage((v) => v + 1)}
-            className="rounded border border-white/10 px-3 py-1 text-xs text-muted hover:text-foreground disabled:opacity-40"
+            className="rounded border border-border-strong px-3 py-1 text-xs text-muted hover:text-foreground disabled:opacity-40"
           >
             Next
           </button>
@@ -865,12 +859,12 @@ function FindingDetail({
       onClick={onClose}
     >
       <aside
-        className="h-full w-full max-w-xl overflow-y-auto border-l border-white/10 bg-background p-6 shadow-2xl"
+        className="h-full w-full max-w-xl overflow-y-auto border-l border-border-strong bg-inset p-6 shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-white/5 pb-4">
+        <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
               Finding
             </p>
             <h3 className="mt-1 text-lg font-semibold text-foreground">{finding.title}</h3>
@@ -888,14 +882,14 @@ function FindingDetail({
                 );
               }}
               title="Copy this finding as Markdown for a report or ticket"
-              className="rounded border border-white/10 px-2.5 py-1 text-xs text-muted hover:text-foreground"
+              className="rounded border border-border-strong px-2.5 py-1 text-xs text-muted hover:text-foreground"
             >
               {copied ? "Copied" : "Copy report"}
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="rounded border border-white/10 px-2.5 py-1 text-xs text-muted hover:text-foreground"
+              className="rounded border border-border-strong px-2.5 py-1 text-xs text-muted hover:text-foreground"
             >
               Close
             </button>
@@ -918,39 +912,39 @@ function FindingDetail({
         <DetailBlock label="Remediation Guidance" value={finding.remediation} />
 
         {/* Lifecycle & Assignment Actions */}
-        <section className="mt-6 rounded-lg border border-white/5 bg-surface/50 p-4 space-y-3">
+        <section className="mt-6 rounded-lg border border-border bg-surface/50 p-4 space-y-3">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-dim">
             Triage
           </h4>
           <div className="grid gap-2 sm:grid-cols-2">
             <div>
-              <label className="text-[10px] uppercase tracking-wider text-muted-dim">Status</label>
+              <label className="text-[11px] uppercase tracking-wider text-muted-dim">Status</label>
               <select
                 value={status}
                 onChange={(event) => setStatus(event.target.value)}
-                className="mt-1 w-full rounded border border-white/10 bg-background px-2 py-1.5 text-xs"
+                className="mt-1 w-full rounded border border-border-strong bg-inset px-2 py-1.5 text-xs"
               >
                 {STATUSES.map((value) => <option key={value}>{value}</option>)}
               </select>
             </div>
 
             <div>
-              <label className="text-[10px] uppercase tracking-wider text-muted-dim">Priority</label>
+              <label className="text-[11px] uppercase tracking-wider text-muted-dim">Priority</label>
               <select
                 value={priority}
                 onChange={(event) => setPriority(event.target.value)}
-                className="mt-1 w-full rounded border border-white/10 bg-background px-2 py-1.5 text-xs"
+                className="mt-1 w-full rounded border border-border-strong bg-inset px-2 py-1.5 text-xs"
               >
                 {PRIORITIES.map((value) => <option key={value}>{value}</option>)}
               </select>
             </div>
 
             <div>
-              <label className="text-[10px] uppercase tracking-wider text-muted-dim">Assignee</label>
+              <label className="text-[11px] uppercase tracking-wider text-muted-dim">Assignee</label>
               <select
                 value={assignee}
                 onChange={(event) => setAssignee(event.target.value)}
-                className="mt-1 w-full rounded border border-white/10 bg-background px-2 py-1.5 text-xs"
+                className="mt-1 w-full rounded border border-border-strong bg-inset px-2 py-1.5 text-xs"
               >
                 <option value="">Unassigned</option>
                 {teamMembers.map((m) => (
@@ -962,24 +956,24 @@ function FindingDetail({
             </div>
 
             <div>
-              <label className="text-[10px] uppercase tracking-wider text-muted-dim">Fix due by</label>
+              <label className="text-[11px] uppercase tracking-wider text-muted-dim">Fix due by</label>
               <input
                 type="datetime-local"
                 value={slaDueAt}
                 onChange={(event) => setSlaDueAt(event.target.value)}
-                className="mt-1 w-full rounded border border-white/10 bg-background px-2 py-1.5 text-xs"
+                className="mt-1 w-full rounded border border-border-strong bg-inset px-2 py-1.5 text-xs"
               />
             </div>
           </div>
 
           <div>
-            <label className="text-[10px] uppercase tracking-wider text-muted-dim">Investigation Notes</label>
+            <label className="text-[11px] uppercase tracking-wider text-muted-dim">Investigation Notes</label>
             <textarea
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
               placeholder="Add internal notes on root cause or remediation steps..."
               rows={2}
-              className="mt-1 w-full rounded border border-white/10 bg-background p-2 text-xs"
+              className="mt-1 w-full rounded border border-border-strong bg-inset p-2 text-xs"
             />
           </div>
 
@@ -989,7 +983,7 @@ function FindingDetail({
             type="button"
             disabled={saving || (!fieldsChanged && !slaChanged)}
             onClick={() => void save()}
-            className="rounded bg-accent px-4 py-1.5 text-xs font-semibold text-white hover:bg-accent/90 disabled:opacity-40"
+            className="rounded bg-accent px-4 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent/90 disabled:opacity-40"
           >
             {saving ? "Saving Changes..." : "Save Changes"}
           </button>
@@ -1005,7 +999,7 @@ function FindingDetail({
             onChange={(event) => setComment(event.target.value)}
             rows={2}
             placeholder="Add an investigation comment or finding note..."
-            className="w-full rounded border border-white/10 bg-background p-2 text-xs"
+            className="w-full rounded border border-border-strong bg-inset p-2 text-xs"
           />
           <button
             type="button"
@@ -1021,9 +1015,9 @@ function FindingDetail({
               <p className="text-muted-dim">Loading discussion...</p>
             ) : comments.length ? (
               comments.map((item) => (
-                <div key={item.id} className="rounded border border-white/5 bg-background/30 p-2.5">
+                <div key={item.id} className="rounded border border-border bg-inset p-2.5">
                   <p className="text-muted leading-relaxed">{item.body}</p>
-                  <p className="mt-1.5 text-[10px] text-muted-dim">
+                  <p className="mt-1.5 text-[11px] text-muted-dim">
                     {item.author_email ?? "Team member"} · <LocalTime value={item.created_at} />
                   </p>
                 </div>
@@ -1035,7 +1029,7 @@ function FindingDetail({
         </section>
 
         {/* Associated Ports & Services */}
-        <section className="mt-6 border-t border-white/5 pt-4">
+        <section className="mt-6 border-t border-border pt-4">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-dim">
             Host Ports &amp; Detected Services
           </h4>
@@ -1044,7 +1038,7 @@ function FindingDetail({
               finding.host_ports.map((port) => (
                 <div
                   key={`${port.port}-${port.protocol}`}
-                  className="flex items-center justify-between rounded border border-white/5 bg-background/20 px-2 py-1"
+                  className="flex items-center justify-between rounded border border-border bg-inset px-2 py-1"
                 >
                   <span className="font-mono">
                     {port.port}/{port.protocol}
@@ -1067,8 +1061,8 @@ function FindingDetail({
 
 function Detail({ label, value }: { label: string; value?: ReactNode }) {
   return (
-    <div className="rounded border border-white/5 bg-background/20 p-2.5">
-      <p className="text-[10px] uppercase tracking-wider text-muted-dim">{label}</p>
+    <div className="rounded border border-border bg-inset p-2.5">
+      <p className="text-[11px] uppercase tracking-wider text-muted-dim">{label}</p>
       <p className="mt-0.5 truncate text-xs font-medium text-foreground">{value || "—"}</p>
     </div>
   );
@@ -1077,9 +1071,9 @@ function Detail({ label, value }: { label: string; value?: ReactNode }) {
 function DetailBlock({ label, value }: { label: string; value?: string | null }) {
   if (!value) return null;
   return (
-    <div className="mt-4 rounded border border-white/5 bg-background/20 p-3">
-      <p className="text-[10px] uppercase tracking-wider text-muted-dim">{label}</p>
-      <pre className="mt-1.5 whitespace-pre-wrap break-words font-mono text-[11px] text-muted">
+    <div className="mt-4 rounded border border-border bg-inset p-3">
+      <p className="text-[11px] uppercase tracking-wider text-muted-dim">{label}</p>
+      <pre className="mt-1.5 whitespace-pre-wrap break-words font-mono text-xs text-muted">
         {value}
       </pre>
     </div>

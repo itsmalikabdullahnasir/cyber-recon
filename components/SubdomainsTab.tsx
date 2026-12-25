@@ -89,12 +89,12 @@ export function SubdomainsTab({
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <p className="text-[11px] font-medium text-muted-dim">
+          <p className="text-xs font-medium text-muted-dim">
             {totalCount.toLocaleString()} subdomain{totalCount !== 1 ? "s" : ""}
           </p>
           <div className="flex gap-1">
             {(["All", "Active", "Inactive", "Unknown"] as const).map((f) => (
-              <button key={f} onClick={() => setFilter(f)} className={`rounded px-2 py-0.5 text-[10px] font-medium transition-all ${
+              <button key={f} onClick={() => setFilter(f)} className={`rounded px-2 py-0.5 text-[11px] font-medium transition-all ${
                 filter === f ? "bg-accent/10 text-accent" : "text-muted-dim hover:text-foreground"
               }`}>{f}</button>
             ))}
@@ -105,7 +105,7 @@ export function SubdomainsTab({
             <button onClick={() => { setAdding(true); setBulkMode(false); }} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15">
               + Add
             </button>
-            <button onClick={() => { setAdding(true); setBulkMode(true); }} className="rounded-md border border-white/5 bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-all hover:border-white/10 hover:text-foreground">
+            <button onClick={() => { setAdding(true); setBulkMode(true); }} className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-all hover:border-border-strong hover:text-foreground">
               + Bulk add
             </button>
           </div>
@@ -115,16 +115,16 @@ export function SubdomainsTab({
       {adding && !bulkMode && (
         <form onSubmit={handleAdd} className="flex flex-col gap-3 rounded-xl border border-accent/15 bg-surface p-4 animate-fade-in">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="subdomain.example.com" autoFocus className="rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-            <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="IP (optional)" className="rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-            <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="Discovered by" className="rounded-lg border border-white/5 bg-background px-3 py-2 text-sm outline-none focus:border-accent/30" />
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="subdomain.example.com" autoFocus className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
+            <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="IP (optional)" className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
+            <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="Discovered by" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30" />
           </div>
           {error && <p className="text-xs text-rose-400">{error}</p>}
           <div className="flex gap-2">
-            <button type="submit" disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50">
               {loading ? "Adding..." : "Add"}
             </button>
-            <button type="button" onClick={() => { setAdding(false); setError(null); }} className="rounded-lg border border-white/5 px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
+            <button type="button" onClick={() => { setAdding(false); setError(null); }} className="rounded-lg border border-border px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
           </div>
         </form>
       )}
@@ -132,41 +132,41 @@ export function SubdomainsTab({
       {adding && bulkMode && (
         <div className="flex flex-col gap-3 rounded-xl border border-accent/15 bg-surface p-4 animate-fade-in">
           <p className="text-xs text-muted">One per line. Format: <code className="font-mono text-accent">subdomain IP</code> (IP optional)</p>
-          <textarea value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} rows={8} placeholder={"www.example.com 192.168.1.1\nmail.example.com\ndev.example.com 10.0.0.5"} className="rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-xs outline-none focus:border-accent/30" />
+          <textarea value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} rows={8} placeholder={"www.example.com 192.168.1.1\nmail.example.com\ndev.example.com 10.0.0.5"} className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-xs outline-none focus:border-accent/30" />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="Discovered by" className="rounded-lg border border-white/5 bg-background px-3 py-2 text-sm outline-none focus:border-accent/30 sm:w-48" />
+            <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="Discovered by" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30 sm:w-48" />
             {error && <p className="text-xs text-rose-400">{error}</p>}
           </div>
           <div className="flex gap-2">
-            <button onClick={handleBulkAdd} disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
+            <button onClick={handleBulkAdd} disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50">
               {loading ? "Adding..." : `Add all`}
             </button>
-            <button onClick={() => { setAdding(false); setBulkMode(false); setError(null); }} className="rounded-lg border border-white/5 px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
+            <button onClick={() => { setAdding(false); setBulkMode(false); setError(null); }} className="rounded-lg border border-border px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
           </div>
         </div>
       )}
 
       {filtered.length === 0 && !adding && (
-        <button onClick={() => setAdding(true)} className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/8 px-8 py-12 text-center transition-all hover:border-accent/15 hover:bg-surface-hover">
+        <button onClick={() => setAdding(true)} className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border px-8 py-12 text-center transition-all hover:border-accent/15 hover:bg-surface-hover">
           <div className="mb-2 text-2xl opacity-20">🌐</div>
           <p className="text-sm font-medium text-muted">No subdomains discovered</p>
-          <p className="mt-1 text-[11px] text-muted-dim">Add manually or paste from subfinder/amass</p>
+          <p className="mt-1 text-xs text-muted-dim">Add manually or paste from subfinder/amass</p>
         </button>
       )}
 
       {filtered.length > 0 && (
         <div className="flex flex-col gap-1">
           {filtered.map((s) => (
-            <div key={s.id} className="group flex items-center gap-4 rounded-lg border border-white/[0.03] px-4 py-2.5 transition-all hover:border-white/8 hover:bg-surface-hover">
+            <div key={s.id} className="group flex items-center gap-4 rounded-lg border border-border px-4 py-2.5 transition-all hover:border-border hover:bg-surface-hover">
               <span className={`h-2 w-2 rounded-full ${
                 s.status === "Active" ? "bg-emerald-400" : s.status === "Inactive" ? "bg-rose-400" : "bg-zinc-400"
               }`} />
               <div className="min-w-0 flex-1">
                 <span className="font-mono text-sm">{s.name}</span>
-                {s.ip && <span className="ml-2 font-mono text-[11px] text-muted-dim">{s.ip}</span>}
+                {s.ip && <span className="ml-2 font-mono text-xs text-muted-dim">{s.ip}</span>}
               </div>
-              {s.services && <span className="text-[11px] text-muted">{s.services}</span>}
-              {s.discovered_by && <span className="text-[10px] text-muted-dim">by {s.discovered_by}</span>}
+              {s.services && <span className="text-xs text-muted">{s.services}</span>}
+              {s.discovered_by && <span className="text-[11px] text-muted-dim">by {s.discovered_by}</span>}
               <button onClick={() => handleDelete(s.id)} className="rounded p-1 text-muted-dim opacity-0 transition-all hover:bg-rose-500/10 hover:text-rose-400 group-hover:opacity-100">
                 <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" /></svg>
               </button>
@@ -179,7 +179,7 @@ export function SubdomainsTab({
           type="button"
           onClick={() => void loadMore()}
           disabled={loadingMore}
-          className="rounded-lg border border-white/10 px-3 py-2 text-xs text-muted hover:bg-surface-hover disabled:opacity-50"
+          className="rounded-lg border border-border-strong px-3 py-2 text-xs text-muted hover:bg-surface-hover disabled:opacity-50"
         >
           {loadingMore ? "Loading…" : `Load more (${rows.length.toLocaleString()} of ${totalCount.toLocaleString()})`}
         </button>

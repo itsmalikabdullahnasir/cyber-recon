@@ -759,12 +759,12 @@ export function ConsoleClient({
     <div className="flex flex-col gap-5">
       {/* Destination group */}
       <div className="card p-4">
-        <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Engagement group</p>
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Engagement group</p>
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={groupId}
             onChange={(e) => setGroupId(e.target.value)}
-            className="rounded-lg border border-white/10 bg-background px-3 py-2 text-sm outline-none focus:border-accent/40"
+            className="rounded-lg border border-border-strong bg-inset px-3 py-2 text-sm outline-none focus:border-accent/40"
           >
             <option value={consoleTargetId}>🛰️ Scan Console (default)</option>
             {selectableGroups.map((g) => (
@@ -779,7 +779,7 @@ export function ConsoleClient({
               value={newGroup}
               onChange={(e) => setNewGroup(e.target.value)}
               placeholder="e.g. Bahria University"
-              className="rounded-lg border border-white/10 bg-background px-3 py-2 text-sm outline-none focus:border-accent/40"
+              className="rounded-lg border border-border-strong bg-inset px-3 py-2 text-sm outline-none focus:border-accent/40"
             />
           )}
           {groupId !== consoleTargetId && groupId !== "__new__" && (
@@ -791,7 +791,7 @@ export function ConsoleClient({
               🗑 Delete group
             </button>
           )}
-          <span className="text-[11px] text-muted-dim">
+          <span className="text-xs text-muted-dim">
             Results land in this group and appear on the dashboard with risk analysis.
           </span>
         </div>
@@ -829,11 +829,11 @@ export function ConsoleClient({
         <div className="mb-3 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold">New scan</h2>
-            <p className="text-[11px] text-muted-dim">
+            <p className="text-xs text-muted-dim">
               One IP/domain or many. Paste your JSON to <span className="text-accent">import</span> without scanning.
             </p>
           </div>
-          <button onClick={() => setBulk((b) => !b)} className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-muted transition-colors hover:text-foreground">
+          <button onClick={() => setBulk((b) => !b)} className="rounded-lg border border-border-strong px-2.5 py-1 text-xs text-muted transition-colors hover:text-foreground">
             {bulk ? "Single" : "Bulk / JSON"}
           </button>
         </div>
@@ -844,24 +844,24 @@ export function ConsoleClient({
             onChange={(e) => setInput(e.target.value)}
             rows={6}
             placeholder={'Lines, or JSON:\n["example.com","203.0.113.10"]\nImport shape:\n[{"subdomain":"a.edu.pk","ip":"104.26.11.160","cloudflare":"true"}]'}
-            className="w-full rounded-xl border border-white/10 bg-background px-3 py-2 font-mono text-xs outline-none focus:border-accent/40"
+            className="w-full rounded-xl border border-border-strong bg-inset px-3 py-2 font-mono text-xs outline-none focus:border-accent/40"
           />
         ) : (
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="example.com  or  203.0.113.10"
-            className="w-full rounded-xl border border-white/10 bg-background px-3 py-2.5 font-mono text-sm outline-none focus:border-accent/40"
+            className="w-full rounded-xl border border-border-strong bg-inset px-3 py-2.5 font-mono text-sm outline-none focus:border-accent/40"
           />
         )}
 
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex min-w-0 items-center gap-2 text-[11px] text-muted">
+          <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
             <span className="shrink-0">Workflow</span>
             <select
               value={selectedPipeline}
               onChange={(e) => chooseWorkflow(e.target.value)}
-              className="max-w-[230px] rounded-md border border-white/10 bg-background px-2 py-1.5 text-[11px] outline-none focus:border-accent/40"
+              className="max-w-[230px] rounded-md border border-border-strong bg-inset px-2 py-1.5 text-xs outline-none focus:border-accent/40"
             >
               {pipelineRegistry && Object.entries(pipelineRegistry.profiles).map(([key, profile]) => (
                 <option key={`builtin:${key}`} value={`builtin:${key}`}>
@@ -906,7 +906,7 @@ export function ConsoleClient({
             + Import to group (no scan)
           </button>
           {activeScan && (
-            <span className="flex items-center gap-1.5 text-[11px] text-amber-400">
+            <span className="flex items-center gap-1.5 text-xs text-amber-400">
               <span className="pulse-dot inline-block h-1.5 w-1.5 rounded-full bg-amber-400 text-amber-400" />
               {activeScan.status === "queued" ? "Queued…" : `Running ${activeScan.input}: ${activeScan.stage ?? "starting"}`}
             </span>
@@ -914,7 +914,7 @@ export function ConsoleClient({
         </div>
 
         {groupId !== "__new__" && (memberCount > 0 || memberError) && (
-          <div className="mt-4 rounded-xl border border-white/5 bg-background/30 p-3">
+          <div className="mt-4 rounded-xl border border-border bg-inset p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <input
@@ -932,7 +932,7 @@ export function ConsoleClient({
                     }
                   }}
                 />
-                <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
                   Group members ({memberCount.toLocaleString()})
                 </p>
               </div>
@@ -941,21 +941,21 @@ export function ConsoleClient({
                   value={memberSearch}
                   onChange={(event) => setMemberSearch(event.target.value)}
                   placeholder="Filter members"
-                  className="w-28 rounded-md border border-white/10 bg-background px-2 py-1 text-[10px] outline-none focus:border-accent/40"
+                  className="w-28 rounded-md border border-border-strong bg-inset px-2 py-1 text-[11px] outline-none focus:border-accent/40"
                 />
                 <select
                   value={memberFilter}
                   onChange={(event) => setMemberFilter(event.target.value as typeof memberFilter)}
-                  className="rounded-md border border-white/10 bg-background px-2 py-1 text-[10px] outline-none"
+                  className="rounded-md border border-border-strong bg-inset px-2 py-1 text-[11px] outline-none"
                 >
                   <option value="all">All</option>
                   <option value="unscanned">Not scanned</option>
                   <option value="scanned">Scanned</option>
                 </select>
-                <button type="button" onClick={exportMembers} className="rounded-md border border-white/10 px-2 py-1 text-[10px] text-muted-dim hover:bg-white/5">
+                <button type="button" onClick={exportMembers} className="rounded-md border border-border-strong px-2 py-1 text-[11px] text-muted-dim hover:bg-tint">
                   Export
                 </button>
-                <label className="flex items-center gap-1.5 text-[10px] text-muted-dim">
+                <label className="flex items-center gap-1.5 text-[11px] text-muted-dim">
                   <input type="checkbox" checked={skipRecent} onChange={(e) => setSkipRecent(e.target.checked)} />
                   Skip scanned in last 24h
                 </label>
@@ -963,7 +963,7 @@ export function ConsoleClient({
                   type="button"
                   disabled={busy || memberCount === 0}
                   onClick={() => void scanGroupMembers(true)}
-                  className="rounded-md border border-accent/30 bg-accent/15 px-2.5 py-1 text-[10px] font-semibold text-accent disabled:opacity-50"
+                  className="rounded-md border border-accent/30 bg-accent/15 px-2.5 py-1 text-[11px] font-semibold text-accent disabled:opacity-50"
                 >
                   Scan all ({memberCount.toLocaleString()})
                 </button>
@@ -972,20 +972,20 @@ export function ConsoleClient({
                     type="button"
                     disabled={busy}
                     onClick={() => void scanGroupMembers(false)}
-                    className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-semibold text-amber-300 disabled:opacity-50"
+                    className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 disabled:opacity-50"
                   >
                     Scan selected ({selectedMemberCount.toLocaleString()})
                   </button>
                 )}
               </div>
             </div>
-            {memberError && <p className="mb-2 text-[10px] text-rose-300">Could not load members: {memberError}</p>}
+            {memberError && <p className="mb-2 text-[11px] text-rose-300">Could not load members: {memberError}</p>}
             <div className="grid max-h-56 gap-1 overflow-y-auto md:grid-cols-2">
               {filteredMembers.map((member) => {
                 const last = memberLastScan.get(member.value);
                 const checked = selectAllMembers ? !excludedMembers.has(member.value) : selectedMembers.has(member.value);
                 return (
-                  <label key={member.id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-white/5">
+                  <label key={member.id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-tint">
                     <input
                       type="checkbox"
                       checked={checked}
@@ -1008,20 +1008,20 @@ export function ConsoleClient({
                       }}
                     />
                     <span className="min-w-0 flex-1 truncate font-mono">{member.value}</span>
-                    <span className={last ? "text-[10px] text-muted-dim" : "text-[10px] text-amber-300"}>
+                    <span className={last ? "text-[11px] text-muted-dim" : "text-[11px] text-amber-300"}>
                       {last ? `scanned ${new Date(last).toLocaleDateString(undefined, { dateStyle: "medium" })}` : "not scanned yet"}
                     </span>
                   </label>
                 );
               })}
             </div>
-            {!filteredMembers.length && <p className="py-3 text-center text-[10px] text-muted-dim">No members match this filter.</p>}
+            {!filteredMembers.length && <p className="py-3 text-center text-[11px] text-muted-dim">No members match this filter.</p>}
             {memberHasMore && (
               <button
                 type="button"
                 onClick={() => void loadMoreMembers()}
                 disabled={memberLoading}
-                className="mt-2 w-full rounded-md border border-white/10 px-2 py-1.5 text-[10px] text-muted-dim hover:bg-white/5 disabled:opacity-50"
+                className="mt-2 w-full rounded-md border border-border-strong px-2 py-1.5 text-[11px] text-muted-dim hover:bg-tint disabled:opacity-50"
               >
                 {memberLoading ? "Loading members…" : `Load more (${members.length.toLocaleString()} of ${memberCount.toLocaleString()})`}
               </button>
@@ -1029,17 +1029,17 @@ export function ConsoleClient({
           </div>
         )}
 
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted-dim">
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-dim">
           <span>{selectedPipelineData?.name ?? "Workflow"}:</span>
           <span className={workflowRisk === "High" ? "text-rose-300" : "text-emerald-300"}>Risk: {workflowRisk}</span>
           <span>{pipelineModuleNames.length ? pipelineModuleNames.join(" → ") : "Loading pipeline modules…"}</span>
         </div>
 
         <details className="group mt-2">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[10px] text-muted-dim hover:text-foreground">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] text-muted-dim hover:text-foreground">
             <span className="transition-transform group-open:rotate-90">▸</span> What do the scan modes mean?
           </summary>
-          <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-white/5 bg-white/[0.02] p-3 text-[11px] text-muted">
+          <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-border bg-tint p-3 text-xs text-muted">
             <p><span className="font-semibold text-indigo-300">Passive</span> — read-only recon: finds subdomains, resolves DNS, probes HTTP, fingerprints the tech stack, and matches known CVEs by version. Safe on anything.</p>
             <p><span className="font-semibold text-accent">Enrich</span> — a faster Passive for hosts you already have (used by bulk Import &amp; Scan). Skips subdomain discovery and just enriches each host: DNS + HTTP + tech + CVE. ~3s each instead of ~30s.</p>
             <p><span className="font-semibold text-rose-300">Full</span> — uses the selected pipeline and may include active modules such as nmap, TLS audit, directory brute-force, and nuclei. Active stages run only for targets in this group&apos;s authorized scope.</p>
@@ -1047,7 +1047,7 @@ export function ConsoleClient({
         </details>
 
         {parsed.length > 50 && (
-          <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-300">
+          <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-xs text-amber-300">
             That&apos;s <b>{parsed.length.toLocaleString()}</b> targets. Scans are
             capped at <b>50 per batch</b>. For a big list like this, click{" "}
             {importable ? <b>⬇ Import {importable.length.toLocaleString()} hosts</b> : <b>Import</b>} to load them instantly,
@@ -1055,14 +1055,14 @@ export function ConsoleClient({
           </div>
         )}
         {notice && (
-          <div className={`mt-2 flex flex-col gap-2 rounded-lg border px-3 py-2 text-[11px] ${notice.kind === "ok" ? "border-emerald-500/20 bg-emerald-500/8 text-emerald-300" : "border-rose-500/20 bg-rose-500/8 text-rose-300"}`}>
+          <div className={`mt-2 flex flex-col gap-2 rounded-lg border px-3 py-2 text-xs ${notice.kind === "ok" ? "border-emerald-500/20 bg-emerald-500/8 text-emerald-300" : "border-rose-500/20 bg-rose-500/8 text-rose-300"}`}>
             {notice.text.split(" · ").map((line, i) => <span key={i}>{line}</span>)}
             {notice.kind === "err" && selectedMode === "full" && groupId !== "__new__" && (
               <button
                 type="button"
                 onClick={() => void addEnteredTargetToScopeAndRetry()}
                 disabled={scopeActionBusy || busy}
-                className="w-fit rounded-md border border-rose-300/30 bg-rose-500/15 px-2.5 py-1.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
+                className="w-fit rounded-md border border-rose-300/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
               >
                 {scopeActionBusy ? "Adding scope…" : "Add entered target to scope and retry"}
               </button>
@@ -1071,19 +1071,19 @@ export function ConsoleClient({
         )}
       </div>
 
-      <div className={`rounded-xl border p-4 ${runningScan ? "border-amber-500/30 bg-amber-500/[0.08]" : "border-white/5 bg-surface"}`}>
+      <div className={`rounded-xl border p-4 ${runningScan ? "border-amber-500/30 bg-amber-500/[0.08]" : "border-border bg-surface"}`}>
         <div className="flex flex-wrap items-center gap-3">
           <span className={`h-2 w-2 rounded-full ${runningScan ? "animate-pulse bg-amber-400" : "bg-muted-dim"}`} />
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Now scanning</p>
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Now scanning</p>
             <p className={`mt-1 text-sm font-semibold ${runningScan ? "text-amber-200" : "text-muted"}`}>
               {scanListError ? "Couldn’t load scan status" : runningScan ? runningScan.input : "Idle — queue paused"}
             </p>
           </div>
           {scanListError ? (
-            <button type="button" disabled={statusLoading} onClick={() => void loadFor(groupId)} className="ml-auto text-[11px] text-rose-300 underline underline-offset-2 disabled:opacity-50">Retry</button>
+            <button type="button" disabled={statusLoading} onClick={() => void loadFor(groupId)} className="ml-auto text-xs text-rose-300 underline underline-offset-2 disabled:opacity-50">Retry</button>
           ) : runningScan && (
-            <span className="ml-auto rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300">
+            <span className="ml-auto rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-300">
               {runningScan.stage ?? "starting"}
             </span>
           )}
@@ -1091,7 +1091,7 @@ export function ConsoleClient({
       </div>
 
       <details className="group">
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-[11px] text-muted-dim hover:text-foreground">
+        <summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-dim hover:text-foreground">
           <span className="transition-transform group-open:rotate-90">▸</span>
           Authorized scope for active modules
         </summary>
@@ -1109,14 +1109,14 @@ export function ConsoleClient({
               <button
                 onClick={reRunFailed}
                 disabled={busy}
-                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
+                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
                 title="Re-queue failed/unfinished scans and resume them"
               >
                 ↻ Re-run {failed.toLocaleString()} failed
               </button>
             )}
           </div>
-          <div className="flex gap-1.5 text-[10px]">
+          <div className="flex gap-1.5 text-[11px]">
             {([
               ["running", "Running", "border-amber-500/30 bg-amber-500/10 text-amber-300"],
               ["queued", "Queued", "border-indigo-500/30 bg-indigo-500/10 text-indigo-300"],
@@ -1149,7 +1149,7 @@ export function ConsoleClient({
               else void loadMoreScans();
             }}
             disabled={loadingMoreScans}
-            className="mx-auto mt-3 block rounded-lg border border-white/10 px-4 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
+            className="mx-auto mt-3 block rounded-lg border border-border-strong px-4 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
           >
             {loadingMoreScans ? "Loading…" : `Load more scans (${Math.max(statusCounts.total - visibleScans, 0).toLocaleString()} remaining)`}
           </button>
