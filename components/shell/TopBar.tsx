@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Clock, greeting, useMinute } from "@/components/shell/Clock";
 import { NAV_ITEMS } from "@/components/shell/nav";
+import { SearchPalette } from "@/components/shell/SearchPalette";
 import { ProfileMenu } from "@/components/ProfileMenu";
 import { ScanProgress } from "@/components/ScanProgress";
 import { Icon } from "@/components/ui/Icon";
@@ -49,7 +50,7 @@ export function TopBar({ userEmail }: { userEmail: string }) {
             {greeting(now)}, <br className="hidden sm:block" />
             <span className="text-accent">{firstName(userEmail)}</span>
           </h1>
-          <p className="mt-2 text-sm text-muted">Here is what your scans found and what is still running.</p>
+          <p className="mt-2 text-sm text-muted">Start a scan, or pick up where you left off.</p>
         </div>
       ) : crumb ? (
         <nav aria-label="Breadcrumb" className="order-2 w-full md:order-none md:w-auto">
@@ -69,9 +70,10 @@ export function TopBar({ userEmail }: { userEmail: string }) {
 
       <div className="ml-auto flex w-full items-start justify-end gap-8 md:w-auto">
         <div className="flex w-full flex-wrap items-center justify-end gap-2 md:w-auto">
-          <Link href="/" aria-label="Cyber Recon, dashboard" className="btn-accent mr-auto flex h-[38px] w-[38px] items-center justify-center rounded-xl md:hidden">
+          <Link href="/" aria-label="Cyber Recon, home" className="btn-accent mr-auto flex h-[38px] w-[38px] items-center justify-center rounded-xl md:hidden">
             <Icon name="shield" size={18} />
           </Link>
+          <SearchPalette />
           <ScanProgress />
           <WorkerStatus />
           <NotificationBell userEmail={userEmail} />

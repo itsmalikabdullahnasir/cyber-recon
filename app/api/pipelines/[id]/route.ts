@@ -1,17 +1,10 @@
 import { NextResponse } from "next/server";
+import { databaseError, isUuid, readProfile } from "@/app/api/_lib/modules";
 import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 
-function databaseError(error: { code?: string; message?: string }) {
-  if (error.code === "42P01" || error.code === "PGRST205" || error.message?.includes("pipeline_profiles")) {
-    return NextResponse.json(
-      { error: "Pipeline storage is not initialized. Apply supabase/migrations/20261031000200_pipelines.sql in Supabase SQL Editor." },
-      { status: 503 },
-    );
-  }
-  return NextResponse.json({ error: error.message ?? "Database request failed" }, { status: 500 });
-}
+const gone = () => NextResponse.json({ error: "This workflow does not exist any more. Someone may have deleted it." }, { status: 404 });
 
 // PATCH /api/pipelines/:id -> update name / description / modules.
 // (Next 16 passes route params as a Promise, hence `await params`.)
@@ -22,30 +15,25 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!isUuid(id)) return gone();
 
-  let body: { name?: string; description?: string; modules?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
-
-  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (typeof body.name === "string") patch.name = body.name.trim();
-  if (typeof body.description === "string") patch.description = body.description;
-  if (Array.isArray(body.modules)) patch.modules = body.modules;
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const { fields, error: problem } = readProfile(body, false);
+  if (!fields) return NextResponse.json({ error: problem }, { status: 400 });
 
   const { data, error } = await supabase
     .from("pipeline_profiles")
-    .update(patch)
+    .update({ ...fields, updated_at: new Date().toISOString() })
     .eq("id", id)
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) return databaseError(error);
+  if (!data) return gone();
   return NextResponse.json({ profile: data });
 }
 
-// DELETE /api/pipelines/:id -> remove a custom pipeline.
+// DELETE /api/pipelines/:id -> remove a saved workflow.
 export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const supabase = await createClient();
@@ -53,8 +41,10 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!isUuid(id)) return gone();
 
-  const { error } = await supabase.from("pipeline_profiles").delete().eq("id", id);
+  const { data, error } = await supabase.from("pipeline_profiles").delete().eq("id", id).select("id");
   if (error) return databaseError(error);
+  if (!data?.length) return gone();
   return NextResponse.json({ ok: true });
 }

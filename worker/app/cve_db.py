@@ -11,6 +11,7 @@ only CVEs modified since the last sync (the first run pulls everything).
 """
 
 import argparse
+import json
 import logging
 import re
 import sqlite3
@@ -128,11 +129,11 @@ def compare_versions(a: str, b: str) -> int:
         if isinstance(x, str):
             return -1 if word_is_less else 1
         return 1 if word_is_less else -1
-    if len(ta) == len(tb):
-        return 0
     longer, sign = (ta, 1) if len(ta) > len(tb) else (tb, -1)
-    nxt = longer[min(len(ta), len(tb))]
-    if isinstance(nxt, str) and nxt in _PRE_RELEASE:
+    rest = [t for t in longer[min(len(ta), len(tb)):] if t != 0]
+    if not rest:
+        return 0  # 2.0 == 2.0.0
+    if isinstance(rest[0], str) and rest[0] in _PRE_RELEASE:
         return -sign  # 2.0rc1 < 2.0
     return sign  # 2.0.1 > 2.0, 8.2p1 > 8.2
 
@@ -143,8 +144,12 @@ def _wild(v: str | None) -> bool:
 
 def version_matches(version: str, row: sqlite3.Row) -> bool:
     if not _wild(row["version"]):
-        exact = row["version"] + ("" if _wild(row["upd"]) else row["upd"])
-        return compare_versions(version, row["version"]) == 0 or compare_versions(version, exact) == 0
+        upd = "" if _wild(row["upd"]) else row["upd"].lower()
+        if compare_versions(version, row["version"] + upd) == 0:
+            return True
+        # A CVE in "1.0.2 beta1" says nothing about the 1.0.2 release.
+        pre_release = bool(upd) and (_tokens(upd) or [""])[0] in _PRE_RELEASE
+        return not pre_release and compare_versions(version, row["version"]) == 0
     bounds = [row["vsi"], row["vse"], row["vei"], row["vee"]]
     if all(_wild(b) for b in bounds):
         return False  # "all versions" entries are too noisy to report
@@ -152,7 +157,9 @@ def version_matches(version: str, row: sqlite3.Row) -> bool:
         return False
     if not _wild(row["vse"]) and compare_versions(version, row["vse"]) <= 0:
         return False
-    if not _wild(row["vei"]) and compare_versions(version, row["vei"]) > 0:
+    # OpenSSH releases carry a port suffix: "up to 8.3" includes 8.3p1.
+    if not _wild(row["vei"]) and compare_versions(version, row["vei"]) > 0 \
+            and compare_versions(re.sub(r"p\d+$", "", version.lower()), row["vei"]) != 0:
         return False
     if not _wild(row["vee"]) and compare_versions(version, row["vee"]) >= 0:
         return False
@@ -191,32 +198,64 @@ def resolve_product(name: str, cpe: str | None = None) -> tuple[str | None, str,
     return None, re.sub(r"\s+", "_", key), None
 
 
-def lookup(conn: sqlite3.Connection, product: str, version: str, vendor: str | None = None, limit: int = 10) -> list[dict]:
+# The same product under several vendor names: nmap still uses the old ones.
+_SAME_VENDOR = [{"igor_sysoev", "nginx", "f5"}, {"mysql", "oracle"}, {"proftpd", "proftpd_project"}]
+
+
+def lookup(conn: sqlite3.Connection, product: str, version: str, vendor: str | None = None, limit: int = 10,
+           kev: set[str] | None = None) -> list[dict]:
+    """CVEs whose affected range holds this version: known-exploited ones first, then by score."""
     if not product or not version:
         return []
     rows = []
     if vendor:
-        rows = conn.execute("select * from cpe_match where product = ? and vendor = ?", (product, vendor)).fetchall()
+        vendors = sorted({vendor}.union(*(group for group in _SAME_VENDOR if vendor in group)))
+        rows = conn.execute(f"select * from cpe_match where product = ? and vendor in ({','.join('?' * len(vendors))})",
+                            (product, *vendors)).fetchall()
     if not rows:
-        # nmap often uses old vendor names (e.g. igor_sysoev for nginx): fall back to product only.
         rows = conn.execute("select * from cpe_match where product = ?", (product,)).fetchall()
     ids = {r["cve_id"] for r in rows if version_matches(version, r)}
     if not ids:
         return []
-    placeholders = ",".join("?" * len(ids))
-    cves = conn.execute(
-        f"select * from cves where id in ({placeholders}) order by coalesce(cvss, 0) desc, id desc limit ?",
-        (*ids, limit),
-    ).fetchall()
-    return [dict(c) for c in cves]
+    kev = load_kev(conn) if kev is None else kev
+    wanted, cves = sorted(ids), []
+    for i in range(0, len(wanted), 500):
+        chunk = wanted[i:i + 500]
+        cves += conn.execute(f"select * from cves where id in ({','.join('?' * len(chunk))})", chunk).fetchall()
+    # The limit comes after the sort: a known-exploited CVE must never be cut
+    # because ten others have a higher score.
+    cves.sort(key=lambda c: (c["id"] in kev, c["cvss"] or 0, c["id"]), reverse=True)
+    return [dict(c) for c in cves[:max(limit, sum(c["id"] in kev for c in cves))]]
 
 
 def is_ready(path: Path | None = None) -> bool:
+    """True once a whole sync has finished. Half a mirror would look like "no known CVEs"."""
     path = path or get_settings().cve_db_path
     if not path.exists():
         return False
-    with connect(path, readonly=True) as conn:
-        return conn.execute("select count(*) from cves").fetchone()[0] > 0
+    conn = connect(path, readonly=True)
+    try:
+        return bool(conn.execute("select 1 from cves limit 1").fetchone()
+                    and conn.execute("select 1 from meta where k = 'last_sync'").fetchone())
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        conn.close()
+
+
+def age_hours(path: Path | None = None) -> float | None:
+    """Hours since the last complete sync, or None."""
+    path = path or get_settings().cve_db_path
+    if not path.exists():
+        return None
+    conn = connect(path, readonly=True)
+    try:
+        row = conn.execute("select v from meta where k = 'last_sync'").fetchone()
+        return round((datetime.now(timezone.utc) - datetime.fromisoformat(row["v"])).total_seconds() / 3600, 1) if row else None
+    except (sqlite3.OperationalError, ValueError):
+        return None
+    finally:
+        conn.close()
 
 
 def load_kev(conn: sqlite3.Connection) -> set[str]:
@@ -235,6 +274,8 @@ def sync_kev() -> int:
             res = client.get(KEV_URL)
             res.raise_for_status()
             ids = [str(v.get("cveID", "")).upper() for v in (res.json().get("vulnerabilities") or []) if v.get("cveID")]
+        if not ids:
+            raise RuntimeError("the KEV list came back empty")  # keep the old one
         with conn:
             conn.execute("delete from kev")
             conn.executemany("insert or ignore into kev values (?)", [(i,) for i in ids])
@@ -319,36 +360,45 @@ def sync(full: bool = False) -> int:
     headers = {"apiKey": s.nvd_api_key} if s.nvd_api_key else {}
     now = datetime.now(timezone.utc)
     conn = connect()
-    last = conn.execute("select v from meta where k = 'last_sync'").fetchone()
+    meta = {r["k"]: r["v"] for r in conn.execute("select k, v from meta")}
+    last, resume = meta.get("last_sync"), json.loads(meta.get("resume") or "null")
     base: dict = {"resultsPerPage": PAGE_SIZE}
-    if not full and last:
-        since = datetime.fromisoformat(last["v"])
-        if now - since > timedelta(days=MAX_INCREMENTAL_DAYS):
-            full = True
-        else:
-            base["lastModStartDate"] = since.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
-            base["lastModEndDate"] = now.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
-    elif not last:
-        full = True
-    log.info("NVD sync starting (%s)", "full" if full else f"since {last['v']}")
+    start = 0
+    if not full and resume and now - datetime.fromisoformat(resume["began"]) < timedelta(days=7):
+        # The last run stopped half way: go on from its page, with its window.
+        # last_sync becomes that run's start time, so nothing changed since is lost.
+        base, start, now = resume["base"], resume["start"], datetime.fromisoformat(resume["began"])
+        log.info("NVD sync resuming at %d", start)
+    elif not full and last and now - datetime.fromisoformat(last) <= timedelta(days=MAX_INCREMENTAL_DAYS):
+        base["lastModStartDate"] = datetime.fromisoformat(last).strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
+        base["lastModEndDate"] = now.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
+        log.info("NVD sync starting (since %s)", last)
+    else:
+        log.info("NVD sync starting (full)")
 
-    total, start = None, 0
-    with httpx.Client(headers=headers, timeout=60) as client:
-        while total is None or start < total:
-            data = _fetch(client, {**base, "startIndex": start}, delay)
-            total = int(data.get("totalResults", 0))
-            items = data.get("vulnerabilities") or []
-            with conn:
-                for item in items:
-                    _store(conn, item)
-            start += len(items) or PAGE_SIZE
-            log.info("NVD sync %d/%d", min(start, total), total)
-            if start < total:
-                time.sleep(delay)
-
-    with conn:
-        conn.execute("insert or replace into meta values ('last_sync', ?)", (now.isoformat(),))
-    conn.close()
+    total = None
+    try:
+        with httpx.Client(headers=headers, timeout=60) as client:
+            while total is None or start < total:
+                data = _fetch(client, {**base, "startIndex": start}, delay)
+                total = int(data.get("totalResults", 0))
+                items = data.get("vulnerabilities") or []
+                if not items and start < total:
+                    raise RuntimeError(f"NVD sent an empty page at {start} of {total}")
+                start += len(items)
+                with conn:
+                    for item in items:
+                        _store(conn, item)
+                    conn.execute("insert or replace into meta values ('resume', ?)",
+                                 (json.dumps({"base": base, "start": start, "began": now.isoformat()}),))
+                log.info("NVD sync %d/%d", min(start, total), total)
+                if start < total:
+                    time.sleep(delay)
+        with conn:
+            conn.execute("insert or replace into meta values ('last_sync', ?)", (now.isoformat(),))
+            conn.execute("delete from meta where k = 'resume'")
+    finally:
+        conn.close()
     return total or 0
 
 
@@ -366,12 +416,13 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.cmd == "sync":
-        n = sync(full=args.full)
+        # KEV first: it is one small download, and a long NVD outage must not block it.
         try:
             k = sync_kev()
-        except Exception as e:  # KEV is a bonus signal; never fail the nightly CVE sync over it
+        except Exception as e:  # nor may a KEV problem block the CVE sync
             log.warning("KEV sync failed: %s", e)
             k = -1
+        n = sync(full=args.full)
         print(f"synced {n} CVEs, {k} known-exploited (KEV)")
     elif args.cmd == "kev":
         print(f"synced {sync_kev()} known-exploited CVEs")

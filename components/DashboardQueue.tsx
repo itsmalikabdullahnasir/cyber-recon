@@ -13,10 +13,10 @@ import { useWorkerHealth, type WorkerHealth } from "@/lib/useWorkerHealth";
 
 type Queue = { queued: number; running: number; done: number; failed: number };
 type BulkAction = "cancel" | "retry" | "clear";
-type QueueFilter = "active" | "all" | "queued" | "running" | "done" | "failed";
+type QueueFilter = "active" | "done" | "failed";
 
 const FILTER_WORD: Record<QueueFilter, string> = {
-  active: "active ", all: "", queued: "waiting ", running: "running ", done: "finished ", failed: "failed ",
+  active: "active ", done: "finished ", failed: "failed ",
 };
 
 function durationMinutes(scan: Scan): number | null {
@@ -52,6 +52,7 @@ export function DashboardQueue({
   const [confirming, setConfirming] = useState<{ action: BulkAction; count: number } | null>(null);
   const hydrated = useHydrated();
   const [showWorkerHelp, setShowWorkerHelp] = useState(false);
+  const [showTools, setShowTools] = useState(false);
 
   // Only tick while a scan is running, to keep the heartbeat age current.
   useEffect(() => {
@@ -66,9 +67,9 @@ export function DashboardQueue({
   }, [scans]);
 
   const estimate = useMemo(() => {
-    // The worker runs two scans at once.
-    return Math.max(1, Math.ceil((queue.queued * averageDuration) / 2));
-  }, [queue.queued, averageDuration]);
+    // As many scans run side by side as are running now.
+    return Math.max(1, Math.ceil((queue.queued * averageDuration) / Math.max(1, queue.running)));
+  }, [queue.queued, queue.running, averageDuration]);
 
   const queuedPosition = useMemo(() => {
     return new Map(
@@ -80,11 +81,9 @@ export function DashboardQueue({
     );
   }, [scans]);
 
-  const visible = filter === "all"
-    ? scans
-    : filter === "active"
-      ? scans.filter((scan) => scan.status === "queued" || scan.status === "running")
-      : scans.filter((scan) => scan.status === filter);
+  const visible = filter === "active"
+    ? scans.filter((scan) => scan.status === "queued" || scan.status === "running")
+    : scans.filter((scan) => scan.status === filter);
   // Seconds since each running scan last reported. The clock differs between
   // server and browser, so ages only appear in the browser.
   const heartbeatOf = (scan: Scan) =>
@@ -125,7 +124,15 @@ export function DashboardQueue({
     setMessage(null);
     setConfirming(null);
     try {
-      const { data: changed, error } = await bulkRpc(action, false);
+      let { data: changed, error } = await bulkRpc(action, false);
+      // Old scans are deleted a few hundred at a time, so no single request runs too long.
+      for (let last = Number(changed); action === "clear" && !error && last > 0;) {
+        setMessage(`${Number(changed).toLocaleString()} scans cleared so far…`);
+        const next = await bulkRpc(action, false);
+        error = next.error;
+        last = Number(next.data ?? 0);
+        changed = Number(changed) + last;
+      }
       if (error) setMessage(error.message);
       else {
         setMessage(
@@ -142,48 +149,16 @@ export function DashboardQueue({
     }
   }
 
-  async function cancelIndividualScan(scanId: string) {
+  /** Runs one action on one scan. The database answers false when it changed nothing. */
+  async function act(name: string, args: Record<string, unknown>, done: string, refused: string) {
     setBusy(true);
+    setMessage(null);
     try {
-      const { error } = await createClient().rpc("cancel_scan", { p_scan_id: scanId });
-      setMessage(error ? error.message : "Scan cancelled.");
+      const { data, error } = await createClient().rpc(name, args);
+      setMessage(error ? error.message : data === false ? refused : done);
       if (!error) onRefresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not cancel this scan.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function retryIndividualScan(scanId: string) {
-    setBusy(true);
-    try {
-      const { error } = await createClient().rpc("retry_scan", { p_scan_id: scanId });
-      setMessage(error ? error.message : "Scan re-queued for execution.");
-      if (!error) onRefresh();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not retry this scan.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function setPriority(scanId: string, value: string) {
-    const priority = Number(value);
-    if (!Number.isInteger(priority) || priority < 0 || priority > 100) {
-      setMessage("Priority must be an integer from 0 to 100.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const { error } = await createClient().rpc("set_scan_priority", {
-        p_scan_id: scanId,
-        p_priority: priority,
-      });
-      setMessage(error ? error.message : "Scan priority updated.");
-      if (!error) onRefresh();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not update scan priority.");
+      setMessage(error instanceof Error ? error.message : "That did not work. Try again.");
     } finally {
       setBusy(false);
     }
@@ -196,19 +171,21 @@ export function DashboardQueue({
         title="Queue"
         sub={queue.queued > 0 ? `About ${formatMinutes(estimate)} until it is empty, going by recent scans` : "Nothing is waiting"}
         action={
-          <>
-            <button type="button" disabled={busy || queue.failed === 0} onClick={() => void askAction("retry")} className="btn btn-sm">
-              <Icon name="refresh" size={13} /> Retry recent failures
-            </button>
-            <button type="button" disabled={busy || queue.queued === 0} onClick={() => void askAction("cancel")} className="btn btn-sm btn-danger">
-              Cancel waiting scans
-            </button>
-            <button type="button" disabled={busy} onClick={() => void askAction("clear")} className="btn btn-sm btn-danger">
-              Clear old scans
-            </button>
-          </>
+          <button type="button" aria-expanded={showTools} onClick={() => setShowTools(!showTools)} className="btn btn-sm">
+            Clean up <Icon name="chevron-down" size={13} className={`transition-transform ${showTools ? "rotate-180" : ""}`} />
+          </button>
         }
       />
+
+      {showTools && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" disabled={busy || queue.failed === 0} onClick={() => void askAction("retry")} className="btn btn-sm">
+            <Icon name="refresh" size={13} /> Retry recent failures
+          </button>
+          <button type="button" disabled={busy || queue.queued === 0} onClick={() => void askAction("cancel")} className="btn btn-sm btn-danger">Cancel waiting scans</button>
+          <button type="button" disabled={busy} onClick={() => void askAction("clear")} className="btn btn-sm btn-danger">Clear old scans</button>
+        </div>
+      )}
 
       {message && <p role="status" className="mt-4 text-[13px] text-accent">{message}</p>}
 
@@ -237,9 +214,6 @@ export function DashboardQueue({
           {(
             [
               ["active", "Active", queue.queued + queue.running],
-              ["all", "All", queue.queued + queue.running + queue.done + queue.failed],
-              ["queued", "Waiting", queue.queued],
-              ["running", "Running", queue.running],
               ["done", "Finished", queue.done],
               ["failed", "Failed", queue.failed],
             ] as const
@@ -285,13 +259,13 @@ export function DashboardQueue({
                     key={scan.id}
                     scan={scan}
                     position={queuedPosition.get(scan.id)}
-                    averageDuration={averageDuration}
+                    averageDuration={averageDuration / Math.max(1, queue.running)}
                     heartbeatAge={heartbeatOf(scan)}
                     workerOffline={worker?.ok === false}
                     busy={busy}
-                    onPriority={(value) => void setPriority(scan.id, value)}
-                    onCancel={() => void cancelIndividualScan(scan.id)}
-                    onRetry={() => void retryIndividualScan(scan.id)}
+                    onPriority={(value) => void act("set_scan_priority", { p_scan_id: scan.id, p_priority: Number(value) }, "Priority changed.", "The priority was not changed. The scan may have started already.")}
+                    onCancel={() => void act("cancel_scan", { p_scan_id: scan.id }, "Scan stopped.", "The scan was not stopped. It may have finished already, or it belongs to someone else.")}
+                    onRetry={() => void act("retry_scan", { p_scan_id: scan.id }, "The scan is back in line.", "The scan was not restarted. It may have no retries left, or it belongs to someone else.")}
                   />
                 ))}
               </tbody>
@@ -308,7 +282,7 @@ export function DashboardQueue({
         </>
       ) : (
         <Empty icon="queue" className="mt-4" title={`No ${FILTER_WORD[filter]}scans in the loaded list`}>
-          {(filter === "active" || filter === "queued") && queue.queued > 0 && "Older waiting scans may be outside the recent list."}
+          {filter === "active" && queue.queued > 0 && "Older waiting scans may be outside the recent list."}
         </Empty>
       )}
     </Card>
@@ -430,8 +404,7 @@ function Progress({ scan, position, averageDuration, heartbeatAge, workerOffline
         {position === undefined ? "Position unknown" : <strong className="font-medium text-foreground">#{position}</strong>}
         {workerOffline
           ? <span className="text-warning"> · worker is offline</span>
-          // The worker runs two scans at once.
-          : position !== undefined && ` · starts in about ${formatMinutes(Math.max(1, Math.round((position * averageDuration) / 2)))}`}
+          : position !== undefined && ` · starts in about ${formatMinutes(Math.max(1, Math.round(position * averageDuration)))}`}
       </span>
     );
   }

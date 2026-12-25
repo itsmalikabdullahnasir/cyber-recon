@@ -40,11 +40,19 @@ CHECKS = [
 ]
 
 
+# These are web pages themselves; every other path is a raw file.
+HTML_PATHS = {"/server-status", "/phpinfo.php", "/info.php"}
+
+
 def classify(path: str, status: int, body: str, signatures: list[str],
              severity: str, title: str, remediation: str, url: str) -> dict | None:
     if status != 200 or not body:
         return None
     if not any(sig in body for sig in signatures):
+        return None
+    # A web page that talks about DB_PASSWORD= is documentation or an app shell.
+    # Only the two checks for real pages may match HTML.
+    if path not in HTML_PATHS and body.lstrip()[:200].lower().startswith(("<!doctype", "<html")):
         return None
     return {
         "severity": severity,
@@ -55,12 +63,12 @@ def classify(path: str, status: int, body: str, signatures: list[str],
     }
 
 
-def check(base_url: str) -> list[dict]:
+def check(base_url: str, ctx=None) -> list[dict]:
     base = base_url.rstrip("/")
     out: list[dict] = []
     with webutil.client(timeout=7) as c:
         for path, sigs, sev, title, rem in CHECKS:
-            r = webutil.get(c, base + path)
+            r = webutil.get(c, base + path, max_bytes=65_536)  # the start is enough to recognise it
             if not r:
                 continue
             found = classify(path, r.status, r.text, sigs, sev, title, rem, base + path)

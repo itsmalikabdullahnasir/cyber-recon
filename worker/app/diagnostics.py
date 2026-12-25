@@ -8,28 +8,52 @@ import subprocess
 import time
 import zipfile
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from . import cve_db
 from .config import get_settings
 from .jobs import pending_count
+from .supa import Supabase
 
 
 TOOLS = ("subfinder_bin", "dnsx_bin", "httpx_bin", "nuclei_bin", "nmap_bin", "feroxbuster_bin", "whatweb_bin", "wafw00f_bin", "nikto_bin", "testssl_bin", "chromium_bin")
 
 
-def _command(args: list[str]) -> str | None:
+def _command(args: list[str]) -> list[str]:
+    """The lines a command prints. Several scanners print their version on stderr."""
     try:
-        output = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4, check=False).stdout
-        return output.strip().splitlines()[0][:200] if output.strip() else None
+        done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4, check=False)
+        return [line.strip() for line in f"{done.stdout}\n{done.stderr}".splitlines() if line.strip()]
     except (OSError, subprocess.SubprocessError):
-        return None
+        return []
+
+
+@lru_cache(maxsize=64)
+def _version(path: str, _changed: float) -> str | None:
+    """Asked once per installed file: eleven programs take seconds to start."""
+    lines = _command([path, "--version"])
+    line = next((x for x in lines if any(c.isdigit() for c in x)), lines[0] if lines else None)
+    return line[:200] if line else None
 
 
 def _service_time() -> str | None:
-    # cve-sync is a local systemd unit. A missing systemd just reports null.
-    value = _command(["systemctl", "show", "cve-sync.service", "--property=ExecMainExitTimestamp", "--value"])
-    return value if value and value != "n/a" else None
+    """When the CVE sync last ended well. A failed run is no success, and a
+    missing systemd just reports null."""
+    lines = _command(["systemctl", "show", "cve-sync.service", "--property=Result,ExecMainExitTimestamp"])
+    values = dict(line.split("=", 1) for line in lines if "=" in line)
+    when = values.get("ExecMainExitTimestamp")
+    return when if values.get("Result") == "success" and when and when != "n/a" else None
+
+
+def _queue_depth() -> int | None:
+    db = Supabase()
+    try:
+        return pending_count(db)
+    except Exception:
+        return None
+    finally:
+        db.close()
 
 
 def snapshot() -> dict:
@@ -47,15 +71,14 @@ def snapshot() -> dict:
         path = str(getattr(s, attribute))
         installed = os.access(path, os.X_OK)
         tools.append({"name": attribute.removesuffix("_bin"), "path": path, "installed": installed,
-                      "version": _command([path, "--version"]) if installed else None})
+                      "version": _version(path, os.stat(path).st_mtime) if installed else None})
     cve = {"ready": False, "last_sync": None, "age_hours": None}
     try:
         with cve_db.connect(readonly=True) as conn:
             row = conn.execute("select v from meta where k = 'last_sync'").fetchone()
             cve["ready"] = cve_db.is_ready(s.cve_db_path)
             cve["last_sync"] = row["v"] if row else None
-            if row:
-                cve["age_hours"] = round((datetime.now(timezone.utc) - datetime.fromisoformat(row["v"])).total_seconds() / 3600, 1)
+            cve["age_hours"] = cve_db.age_hours(s.cve_db_path)
     except Exception:
         pass
     return {
@@ -63,7 +86,7 @@ def snapshot() -> dict:
         "cpu": {"cores": os.cpu_count(), "load_1m": os.getloadavg()[0] if hasattr(os, "getloadavg") else None},
         "memory": {"total_bytes": mem.get("MemTotal"), "available_bytes": mem.get("MemAvailable")},
         "disk": {"total_bytes": disk.total, "used_bytes": disk.used, "free_bytes": disk.free},
-        "queue_depth": pending_count(), "cve_database": cve, "last_successful_scheduled_job": _service_time(), "tools": tools,
+        "queue_depth": _queue_depth(), "cve_database": cve, "last_successful_scheduled_job": _service_time(), "tools": tools,
     }
 
 

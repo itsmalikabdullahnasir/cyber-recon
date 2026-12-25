@@ -1,12 +1,14 @@
 """Passive web hygiene: missing security headers, weak cookie flags, and an
-over-permissive CORS policy. One ordinary request per host (plus one CORS
-pre-check), read-only.
+over-permissive CORS policy. One ordinary request per host plus up to four with
+an Origin header, read-only.
 
-`analyze()` is pure — all the judgement lives there and is unit-tested; `check()`
-only does the two HTTP requests and hands the facts to it.
+`analyze()` and `classify_cors()` are pure and unit-tested; `check()` only makes
+the requests and hands the facts to them.
 """
 
 from __future__ import annotations
+
+from urllib.parse import urlsplit
 
 from . import webutil
 
@@ -23,16 +25,46 @@ SECURITY_HEADERS = [
 PROBE_ORIGIN = "https://recon-cors-probe.example"
 
 
+def bypass_origins(host: str) -> list[tuple[str, str]]:
+    """(kind, Origin) for the usual mistakes in an origin allow-list."""
+    return [
+        ("null", "null"),
+        ("prefix", f"https://{host}.recon-cors-probe.example"),  # allow-list uses startsWith()
+        ("suffix", f"https://recon-cors-probe{host}"),           # allow-list uses endsWith()
+    ]
+
+
+def classify_cors(kind: str, origin: str, acao: str | None, acac: str | None, url: str) -> dict | None:
+    """A finding when an Origin that must not be trusted is echoed back."""
+    if (acao or "").strip().rstrip("/").lower() != origin.lower():
+        return None
+    creds = (acac or "").strip().lower() == "true"
+    what, how = {
+        "null": ("CORS trusts the null origin", "any sandboxed frame or local file sends this origin"),
+        "prefix": ("CORS origin check can be bypassed (prefix match)", "anyone can register a domain whose host name starts like yours"),
+        "suffix": ("CORS origin check can be bypassed (suffix match)", "anyone can register a domain whose name ends like yours"),
+    }[kind]
+    return {
+        "severity": "High" if creds else "Low",
+        "title": what,
+        "evidence": (f"{url} answers a request with Origin {origin} with Access-Control-Allow-Origin: {origin}"
+                     + (" and credentials allowed" if creds else "") + f"; {how}."),
+        "remediation": "Compare the whole Origin with an exact allow-list, and never allow the null origin.",
+        "tag": "cors",
+    }
+
+
 def _cookie_issue(set_cookie: str, is_https: bool) -> tuple[str, list[str]] | None:
     """(cookie_name, [missing flags]) for a Set-Cookie line, or None if fine."""
-    low = set_cookie.lower()
+    # Only real attributes count: a cookie NAMED "secure_id" is not Secure.
+    attrs = {part.split("=", 1)[0].strip().lower() for part in set_cookie.split(";")[1:]}
     name = set_cookie.split("=", 1)[0].strip()
     missing = []
-    if is_https and "secure" not in low:
+    if is_https and "secure" not in attrs:
         missing.append("Secure")
-    if "httponly" not in low:
+    if "httponly" not in attrs:
         missing.append("HttpOnly")
-    if "samesite" not in low:
+    if "samesite" not in attrs:
         missing.append("SameSite")
     return (name, missing) if missing else None
 
@@ -46,6 +78,8 @@ def analyze(url: str, status: int, headers, set_cookie: list[str],
     for h, label, _why in SECURITY_HEADERS:
         if h == "strict-transport-security" and not is_https:
             continue  # HSTS is meaningless over plain HTTP
+        if h == "x-frame-options" and "frame-ancestors" in str(headers.get("content-security-policy") or "").lower():
+            continue  # the CSP rule replaces this header
         if h not in headers:
             missing.append(label)
     if missing:
@@ -98,12 +132,24 @@ def analyze(url: str, status: int, headers, set_cookie: list[str],
     return out
 
 
-def check(url: str) -> list[dict]:
+def check(url: str, ctx=None) -> list[dict]:
     with webutil.client() as c:
         base = webutil.get(c, url)
-        if not base:
+        # A redirect to another host was not followed: that site is not this host.
+        if not base or 300 <= base.status < 400:
             return []
-        cors = webutil.get(c, url, headers={"Origin": PROBE_ORIGIN})
-        acao = cors.headers.get("access-control-allow-origin") if cors else None
-        acac = cors.headers.get("access-control-allow-credentials") if cors else None
-        return analyze(url, base.status, base.headers, base.set_cookie, acao, acac)
+
+        def ask(origin: str) -> tuple[str | None, str | None]:
+            r = webutil.get(c, base.url, headers={"Origin": origin})
+            return ((r.headers.get("access-control-allow-origin"), r.headers.get("access-control-allow-credentials"))
+                    if r else (None, None))
+
+        acao, acac = ask(PROBE_ORIGIN)
+        out = analyze(base.url, base.status, base.headers, base.set_cookie, acao, acac)
+        if (acao or "").strip() == "*" or (acao or "").rstrip("/") == PROBE_ORIGIN:
+            return out  # everyone is allowed already, a bypass adds nothing
+        for kind, origin in bypass_origins(urlsplit(base.url).hostname or ""):
+            found = classify_cors(kind, origin, *ask(origin), base.url)
+            if found:
+                out.append(found)
+        return out

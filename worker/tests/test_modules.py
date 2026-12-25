@@ -47,6 +47,28 @@ def test_web_headers_cors_reflection_and_wildcard_credentials():
     assert any("wildcard with credentials" in f["title"] for f in wild)
 
 
+def test_web_headers_reads_cookie_attributes_not_words():
+    assert web_headers._cookie_issue("secure_session=samesite-httponly", True) == (
+        "secure_session", ["Secure", "HttpOnly", "SameSite"])
+    assert web_headers._cookie_issue("a=1; secure; HTTPONLY; samesite = Lax", True) is None
+
+
+def test_web_headers_csp_frame_ancestors_replaces_x_frame_options():
+    headers = {h: "x" for h, _l, _w in web_headers.SECURITY_HEADERS if h != "x-frame-options"}
+    headers["content-security-policy"] = "frame-ancestors 'none'"
+    assert web_headers.analyze("https://a.test", 200, headers, [], None, None) == []
+
+
+def test_web_headers_cors_bypass_origins():
+    origins = dict(web_headers.bypass_origins("a.example.com"))
+    assert set(origins) == {"null", "prefix", "suffix"}
+    for kind, origin in origins.items():
+        assert web_headers.classify_cors(kind, origin, origin, "true", "u")["severity"] == "High"
+        assert web_headers.classify_cors(kind, origin, origin, None, "u")["severity"] == "Low"
+        assert web_headers.classify_cors(kind, origin, "https://a.example.com", "true", "u") is None
+        assert web_headers.classify_cors(kind, origin, None, None, "u") is None
+
+
 # --- exposure -------------------------------------------------------------
 def test_exposure_matches_only_on_signature():
     git = exposure.classify("/.git/HEAD", 200, "ref: refs/heads/main\n",
@@ -104,6 +126,47 @@ def test_email_dns_well_configured_is_quiet():
     assert out == []
 
 
+def test_email_dns_never_reads_a_failed_lookup_as_missing():
+    assert email_dns.analyze("a.test", None, None, None, None) == []
+
+
+def test_email_dns_reads_dmarc_tags():
+    def titles(*records, **kw):
+        return {f["title"] for f in email_dns.analyze("a.test", None, list(records), None, None, **kw)}
+    assert titles("v=DMARC1; p=reject; sp=none") == {"DMARC does not protect subdomains (sp=none)"}
+    assert titles("v=DMARC1;p = none") == {"DMARC policy is p=none"}
+    assert titles("v=DMARC1; rua=mailto:x@a.test") == {"DMARC policy is missing or invalid"}
+    assert titles("v=DMARC1; p=reject", "v=DMARC1; p=none") == {"Multiple DMARC records"}
+    # Inherited from the parent: sp decides, p only when there is no sp.
+    assert titles("v=DMARC1; p=reject; sp=none", dmarc_at="test") == {"DMARC policy is sp=none"}
+    assert titles("v=DMARC1; p=none; sp=reject", dmarc_at="test") == set()
+
+
+def test_email_dns_spf_rules():
+    def titles(*records, **kw):
+        return {f["title"] for f in email_dns.analyze("a.test", list(records), None, None, None, **kw)}
+    assert titles("v=spf1 -all", "v=spf1 ~all") == {"Multiple SPF records"}
+    assert titles("v=spf1 mx") == {"SPF has no final all rule"}
+    assert titles("v=spf1 redirect=_spf.a.test") == set()
+    assert titles("v=spf1 -all", lookups=11) == {"SPF needs more than 10 DNS lookups"}
+    assert titles("v=spf1 -all", lookups=10) == set()
+
+
+def test_email_dns_counts_spf_lookups():
+    zone = {"one.test": ["v=spf1 a mx include:two.test -all"], "two.test": ["x", "v=spf1 ip4:192.0.2.0/24 exists:%{i}.x.test ~all"],
+            "loop.test": ["v=spf1 include:loop.test -all"]}
+    assert email_dns.spf_lookups("v=spf1 include:one.test ip4:192.0.2.1 -all", zone.get) == 5
+    assert email_dns.spf_lookups("v=spf1 include:loop.test -all", zone.get) == 2
+    assert email_dns.spf_lookups("v=spf1 include:unknown.test -all", zone.get) is None
+
+
+def test_email_dns_mta_sts_and_dnssec_link():
+    kw = {"spf": None, "dmarc": None, "caa": None}
+    out = email_dns.analyze("a.test", dnskey=["257 3 13 x"], ds=[], mx=["10 mx.a.test"], mta_sts=[], **kw)
+    assert {f["title"] for f in out} == {"DNSSEC is not linked to the parent zone", "No MTA-STS policy"}
+    assert email_dns.analyze("a.test", dnskey=None, mx=["0 ."], mta_sts=[], **kw) == []
+
+
 # --- dnsutil parser -------------------------------------------------------
 def test_dnsutil_parses_txt_and_plain():
     assert dnsutil._parse("TXT", '"v=spf1 include:a " "~all"\n"other=1"') == ["v=spf1 include:a ~all", "other=1"]
@@ -129,5 +192,8 @@ def test_takeover_match_requires_cname_and_signature():
     assert hit and hit[0] == "GitHub Pages"
     # CNAME to the service but the page is a real site -> no takeover
     assert subdomain_takeover.match("myapp.github.io", "<h1>Welcome to my blog</h1>") is None
+    # The service name must be the end of the host name.
+    assert subdomain_takeover.service_for("github.io.attacker.example") is None
+    assert subdomain_takeover.service_for("shop.s3.eu-west-1.amazonaws.com.") == "AWS S3"
     # signature present but CNAME is unrelated -> no takeover
     assert subdomain_takeover.match("a.test.", "NoSuchBucket") is None

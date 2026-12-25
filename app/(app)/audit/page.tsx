@@ -1,22 +1,11 @@
 import { redirect } from "next/navigation";
 import { LocalTime } from "@/components/LocalTime";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
-import { Icon, type IconName } from "@/components/ui/Icon";
+import { TeamCard, type Member } from "@/components/TeamCard";
 import { createClient } from "@/lib/supabase/server";
 import { getUser } from "@/lib/supabase/user";
 
 export const dynamic = "force-dynamic";
-
-const ROLES: { id: string; name: string; icon: IconName; scope: string; can: string }[] = [
-  { id: "admin", name: "Admin", icon: "key", scope: "The whole team", can: "Sees and controls every scan, finding, target, log and queue in the team." },
-  { id: "analyst", name: "Analyst", icon: "findings", scope: "Findings", can: "Triages findings, writes comments, assigns work and sets due dates." },
-  { id: "operator", name: "Operator", icon: "user", scope: "Own work only, the default", can: "Sees only their own scans and findings. The database enforces this." },
-];
-
-const GRANT_SQL = `-- Give a team member a role through Supabase Auth app_metadata:
-update auth.users
-set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role": "admin"}'::jsonb
-where email = 'analyst@yourcompany.com';`;
 
 /** "scan_batch_requested" becomes "Scan batch requested". */
 const words = (value: string) => value.replaceAll("_", " ").replace(/^./, (first) => first.toUpperCase());
@@ -51,47 +40,23 @@ export default async function AuditPage() {
   const user = await getUser();
   if (!user) redirect("/login");
 
-  const currentRole = (user.app_metadata?.role as string) || "operator";
-
-  const { data: logs, error } = await supabase
-    .from("audit_logs")
-    .select("id, actor_email, action, target_id, metadata, created_at")
-    .order("created_at", { ascending: false })
-    .limit(200);
+  const [{ data: logs, error }, members] = await Promise.all([
+    supabase
+      .from("audit_logs")
+      .select("id, actor_email, action, target_id, metadata, created_at")
+      .order("created_at", { ascending: false })
+      .limit(200),
+    supabase.rpc("get_members"),
+  ]);
 
   return (
     <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader icon="users" title="Roles" sub="What each role can see and do" action={<span className="text-xs text-muted">You are signed in as <span className="font-medium text-accent">{words(currentRole)}</span></span>} />
-        <ul className="mt-4 grid gap-2 md:grid-cols-3">
-          {ROLES.map((role) => {
-            const mine = role.id === currentRole;
-            return (
-              <li key={role.id} className={`tile p-4 ${mine ? "border-accent/60 bg-tint-strong" : ""}`}>
-                <div className="flex items-center gap-2.5">
-                  <Icon name={role.icon} size={18} className="text-accent" />
-                  <h3 className="text-sm font-medium">{role.name}</h3>
-                  {mine && <span className="badge ml-auto border-accent/50 text-accent">Your role</span>}
-                </div>
-                <p className="mt-2 text-xs text-muted-dim">{role.scope}</p>
-                <p className="mt-1 text-[13px] text-muted">{role.can}</p>
-              </li>
-            );
-          })}
-        </ul>
-        <details className="group mt-3">
-          <summary className="btn btn-sm btn-ghost -ml-2 list-none [&::-webkit-details-marker]:hidden">
-            <Icon name="chevron-right" size={14} className="transition-transform group-open:rotate-90" /> How to give someone a role
-          </summary>
-          <p className="mt-2 text-xs text-muted">Run this in the Supabase SQL editor, with the right role and email address.</p>
-          <pre className="tile mt-2 overflow-x-auto p-3.5 font-mono text-xs">{GRANT_SQL}</pre>
-        </details>
-      </Card>
+      <TeamCard members={(members.data as Member[] | null) ?? []} error={members.error?.message ?? null} />
 
       <Card>
-        <CardHeader icon="audit" title="Events" sub="Newest first" action={<span className="text-xs text-muted">Latest {logs?.length ?? 0}</span>} />
+        <CardHeader icon="audit" title="What happened" sub="Newest first" action={<span className="text-xs text-muted">Latest {logs?.length ?? 0}</span>} />
         {error ? (
-          <p role="alert" className="mt-4 text-sm text-danger">Could not load the audit log: {error.message}. Reload the page to try again.</p>
+          <p role="alert" className="mt-4 text-sm text-danger">Could not load the activity list: {error.message}. Reload the page to try again.</p>
         ) : !logs?.length ? (
           <Empty icon="audit" className="mt-4" title="No events yet">What your team starts, stops or changes is listed here.</Empty>
         ) : (

@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --test \"tests/**/*.test.mjs\"",
     "test:worker": "cd worker && python -m pytest -q -p no:cacheprovider"
   },
   "dependencies": {

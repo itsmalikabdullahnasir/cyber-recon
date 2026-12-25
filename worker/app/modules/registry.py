@@ -10,8 +10,9 @@ module: its category, the tool it runs, what it depends on, what it emits, and
 whether its binary is actually installed on *this* VM.
 
 That description lives here. Adding a new scanning capability then becomes:
-write a runner in ``runners/`` and add one ``ModuleDef`` below — no pipeline
-surgery, no frontend edit (the UI reads this list over ``GET /modules``).
+write a runner in ``runners/`` and add one ``ModuleDef`` below. For a module
+with ``per`` set, ``pipeline.py`` does the rest: it picks the hosts, checks scope
+and public addresses, runs the module, and saves what it returns.
 
 This module is pure metadata plus a live "is the binary installed?" check. It
 never starts a process, so importing it is free and safe.
@@ -20,7 +21,9 @@ never starts a process, so importing it is free and safe.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from ..config import Settings
 
@@ -66,53 +69,76 @@ class ModuleDef:
     parallel_safe: bool = False   # safe to run alongside other modules (future use)
     timeout_setting: str | None = None   # Settings attr giving its timeout, if any
     enable_setting: str | None = None    # Settings bool that turns it on/off, if any
+    # How the generic adapter runs it. "host": once per live web host. "domain":
+    # once, for the scanned name. "name": once per subdomain. "scan": once, with
+    # everything found so far. "": pipeline.py has its own code for it.
+    per: str = ""
+    runner: str = ""              # file in runners/, when it differs from the id
+    entry: str = "check"          # function in that file
+    source: str = ""              # findings.source, when it differs from the id
+    finding_type: str = "web"     # findings.type
+    behind_cdn: bool = False      # ACTIVE host module that also makes sense behind a CDN
+    apex_only: bool = False       # about a whole domain: skipped for a single host name
 
 
 # ---------------------------------------------------------------------------
-# The modules that exist TODAY. Order here is the natural execution order and
-# matches STAGE_ORDER in components/ScanRow.tsx. New modules get appended in
-# later phases; nothing here changes the pipeline's behaviour on its own.
+# Every module, in the order it runs. Keep STAGE_ORDER in lib/stages.ts in step.
 # ---------------------------------------------------------------------------
 MODULES: list[ModuleDef] = [
     ModuleDef(
         id="subfinder",
-        name="Subdomain Enumeration",
-        description="Passively discovers subdomains of a domain from public sources.",
+        name="Subdomain Search",
+        description="Finds subdomains in public sources.",
         category="Asset Discovery",
         tier=PASSIVE,
         tools=["subfinder_bin"],
         inputs=["domain"],
         outputs=["subdomains"],
         timeout_setting="subfinder_timeout",
+        apex_only=True,
+    ),
+    ModuleDef(
+        id="ctlogs",
+        name="Certificate Logs",
+        description="Finds more names, and expiring certificates, in public certificate logs.",
+        category="Asset Discovery",
+        tier=PASSIVE,
+        optional_dependencies=["subfinder"],
+        inputs=["domain"],
+        outputs=["subdomains", "findings"],
+        enable_setting="enable_ctlogs",
+        entry="fetch",
+        finding_type="tls",
+        apex_only=True,
     ),
     ModuleDef(
         id="dnsx",
-        name="DNS Resolution",
-        description="Resolves discovered names to IPs and flags which are live.",
+        name="DNS Lookup",
+        description="Looks up the address of every name.",
         category="Asset Discovery",
         tier=PASSIVE,
         tools=["dnsx_bin"],
-        dependencies=["subfinder"],
+        optional_dependencies=["subfinder", "ctlogs"],
         inputs=["subdomains"],
         outputs=["resolved_ips"],
         timeout_setting="dnsx_timeout",
     ),
     ModuleDef(
         id="httpx",
-        name="HTTP Probe",
-        description="Probes hosts over HTTP(S) for status, title, tech, ASN and CDN.",
+        name="Live Websites",
+        description="Checks which names answer as a website, and notes title, software and CDN.",
         category="Web Intelligence",
         tier=PASSIVE,
         tools=["httpx_bin"],
-        dependencies=["dnsx"],
+        optional_dependencies=["dnsx"],
         inputs=["resolved_ips", "domain"],
         outputs=["live_hosts", "tech", "cdn", "asn"],
         timeout_setting="httpx_timeout",
     ),
     ModuleDef(
         id="fingerprint",
-        name="Tech Fingerprint & WAF",
-        description="Deeper tech fingerprinting (whatweb) and WAF detection (wafw00f).",
+        name="Technologies & Firewall",
+        description="Identifies the software of each site. In a full scan it also names the web firewall.",
         category="Web Intelligence",
         tier=PASSIVE,
         tools=["whatweb_bin", "wafw00f_bin"],
@@ -123,32 +149,151 @@ MODULES: list[ModuleDef] = [
         timeout_setting="whatweb_timeout",
     ),
     ModuleDef(
+        id="tls_cert",
+        name="Certificates",
+        description="Reads each site's certificate: who issued it, which names it covers and when it ends.",
+        category="SSL & DNS Security",
+        tier=PASSIVE,
+        dependencies=["httpx"],
+        inputs=["live_hosts"],
+        outputs=["findings", "subdomains"],
+        enable_setting="enable_tls_cert",
+        per="host",
+        finding_type="tls",
+    ),
+    ModuleDef(
+        id="js_surface",
+        name="JavaScript Files",
+        description="Reads the site's scripts for API paths, host names and leaked keys.",
+        category="Endpoint Intelligence",
+        tier=PASSIVE,
+        dependencies=["httpx"],
+        inputs=["live_hosts"],
+        outputs=["endpoints", "findings", "subdomains"],
+        enable_setting="enable_js_surface",
+        per="host",
+        finding_type="web",
+    ),
+    ModuleDef(
         id="origin",
-        name="Origin-IP Discovery",
-        description="For CDN-fronted sites, looks for the real origin leaking via non-proxied records.",
+        name="Real Server IP",
+        description="For sites behind a CDN, looks for the real server's address in other DNS records.",
         category="Asset Discovery",
         tier=PASSIVE,
-        tools=[],  # DNS-based, uses the resolver — no external binary required
         dependencies=["httpx"],
         inputs=["live_hosts", "cdn"],
         outputs=["origin_ips", "findings"],
+        apex_only=True,
     ),
     ModuleDef(
         id="cve",
-        name="CVE Matching",
-        description="Matches product+version against the local NVD mirror (offline).",
+        name="Known CVEs",
+        description="Matches software versions with a local copy of the public CVE list.",
         category="Vulnerability Assessment",
         tier=PASSIVE,
-        tools=[],  # uses the local cve.sqlite3 DB, not a binary
         dependencies=["httpx"],
         optional_dependencies=["nmap"],
         inputs=["tech"],
         outputs=["findings"],
     ),
     ModuleDef(
+        id="web_headers",
+        name="Security Headers & CORS",
+        description="Looks for missing security headers, unsafe cookies and open CORS rules.",
+        category="Web Intelligence",
+        tier=PASSIVE,
+        dependencies=["httpx"],
+        inputs=["live_hosts"],
+        outputs=["findings"],
+        enable_setting="enable_web_headers",
+        per="host",
+        source="web-headers",
+    ),
+    ModuleDef(
+        id="well_known",
+        name="Public Info Files",
+        description="Reads robots.txt, security.txt, the sitemap and similar files.",
+        category="Web Intelligence",
+        tier=PASSIVE,
+        dependencies=["httpx"],
+        inputs=["live_hosts"],
+        outputs=["findings"],
+        enable_setting="enable_well_known",
+        per="host",
+        source="well-known",
+    ),
+    ModuleDef(
+        id="email_dns",
+        name="Email Protection",
+        description="Checks whether others can send mail as this domain (SPF, DMARC, DNSSEC, CAA).",
+        category="Email Security",
+        tier=PASSIVE,
+        inputs=["domain"],
+        outputs=["findings"],
+        enable_setting="enable_email_dns",
+        per="domain",
+        source="email-dns",
+        finding_type="dns",
+        apex_only=True,
+    ),
+    ModuleDef(
+        id="wayback",
+        name="Archived URLs",
+        description="Lists old addresses of the site from the Wayback Machine. Never contacts the site.",
+        category="Content Discovery",
+        tier=PASSIVE,
+        inputs=["domain"],
+        outputs=["findings", "endpoints"],
+        enable_setting="enable_wayback",
+        per="domain",
+        finding_type="recon",
+    ),
+    ModuleDef(
+        id="subdomain_takeover",
+        name="Subdomain Takeover",
+        description="Finds names that point to services nobody owns any more.",
+        category="Asset Discovery",
+        tier=PASSIVE,
+        optional_dependencies=["dnsx"],
+        inputs=["subdomains"],
+        outputs=["findings"],
+        enable_setting="enable_takeover",
+        per="name",
+        source="takeover",
+        finding_type="takeover",
+    ),
+    ModuleDef(
+        id="dns_zone",
+        name="DNS Configuration Audit",
+        description="Asks the domain's name servers for mistakes, such as open zone transfers and dead records.",
+        category="SSL & DNS Security",
+        tier=ACTIVE,
+        inputs=["domain"],
+        outputs=["findings"],
+        enable_setting="enable_dns_zone",
+        per="domain",
+        source="dns-zone",
+        finding_type="dns",
+        apex_only=True,
+    ),
+    ModuleDef(
+        id="ipv6",
+        name="IPv6 Addresses",
+        description="Finds IPv6 addresses and ports that an IPv4 scan would miss.",
+        category="Asset Discovery",
+        tier=ACTIVE,
+        dependencies=["httpx"],
+        inputs=["subdomains"],
+        outputs=["hosts", "findings"],
+        enable_setting="enable_ipv6",
+        per="scan",
+        entry="run",
+        finding_type="network",
+    ),
+    ModuleDef(
         id="nmap",
-        name="Port Scan",
-        description="Active TCP port + service/version scan of in-scope live hosts.",
+        name="Open Ports",
+        description="Finds open ports and the service behind each one.",
         category="Network Intelligence",
         tier=ACTIVE,
         tools=["nmap_bin"],
@@ -158,9 +303,24 @@ MODULES: list[ModuleDef] = [
         timeout_setting="nmap_host_timeout",
     ),
     ModuleDef(
+        id="service_exposure",
+        name="Exposed Services",
+        description="Checks for databases and admin services that anyone can reach.",
+        category="Network Intelligence",
+        tier=ACTIVE,
+        dependencies=["nmap"],
+        inputs=["ports"],
+        outputs=["findings"],
+        enable_setting="enable_service_exposure",
+        per="scan",
+        entry="run",
+        source="service-exposure",
+        finding_type="network",
+    ),
+    ModuleDef(
         id="testssl",
-        name="TLS Audit",
-        description="Audits TLS configuration and certificate issues with testssl.sh.",
+        name="TLS Settings",
+        description="Tests the encryption settings in depth. Slow.",
         category="SSL & DNS Security",
         tier=ACTIVE,
         tools=["testssl_bin"],
@@ -169,24 +329,45 @@ MODULES: list[ModuleDef] = [
         outputs=["findings"],
         timeout_setting="testssl_timeout",
         enable_setting="enable_testssl",
+        per="host",
+        entry="run",
+        finding_type="tls",
+    ),
+    ModuleDef(
+        id="crawler",
+        name="Site Crawler",
+        description="Follows links to map pages, forms and parameters. Never submits a form.",
+        category="Endpoint Intelligence",
+        tier=ACTIVE,
+        dependencies=["httpx"],
+        inputs=["live_hosts"],
+        outputs=["endpoints", "findings"],
+        enable_setting="enable_crawler",
+        per="host",
+        behind_cdn=True,
     ),
     ModuleDef(
         id="dirs",
-        name="Directory Brute-force",
-        description="Content/directory discovery with feroxbuster against in-scope hosts.",
+        name="Hidden Folders",
+        description="Tries common folder and file names on each site.",
         category="Content Discovery",
         tier=ACTIVE,
         tools=["feroxbuster_bin"],
         dependencies=["httpx"],
         inputs=["live_hosts"],
-        outputs=["findings"],
+        outputs=["endpoints", "findings"],
         timeout_setting="feroxbuster_timeout",
         enable_setting="enable_feroxbuster",
+        per="host",
+        runner="feroxbuster",
+        entry="run",
+        source="feroxbuster",
+        finding_type="exposed-path",
     ),
     ModuleDef(
         id="nuclei",
-        name="Vulnerability Templates",
-        description="Runs nuclei templates against in-scope, non-CDN hosts.",
+        name="Known Flaws",
+        description="Tests for thousands of known flaws with nuclei templates. Skips sites behind a CDN.",
         category="Vulnerability Assessment",
         tier=ACTIVE,
         tools=["nuclei_bin"],
@@ -197,8 +378,8 @@ MODULES: list[ModuleDef] = [
     ),
     ModuleDef(
         id="nikto",
-        name="Web-server Scan",
-        description="Web-server misconfiguration scan with nikto (noisy; off by default).",
+        name="Web Server Flaws",
+        description="Tests the web server for old, known mistakes. Slow and noisy.",
         category="Vulnerability Assessment",
         tier=ACTIVE,
         tools=["nikto_bin"],
@@ -208,182 +389,171 @@ MODULES: list[ModuleDef] = [
         enabled_by_default=False,
         timeout_setting="nikto_timeout",
         enable_setting="enable_nikto",
-    ),
-    # --- Lightweight Python-only modules (HTTP/DNS, no external binary) ------
-    ModuleDef(
-        id="web_headers",
-        name="Security Headers & CORS",
-        description="Flags missing security headers, insecure cookie flags and permissive CORS.",
-        category="Web Intelligence",
-        tier=PASSIVE,
-        tools=[],  # pure Python over httpx
-        dependencies=["httpx"],
-        inputs=["live_hosts"],
-        outputs=["findings"],
-        enable_setting="enable_web_headers",
-    ),
-    ModuleDef(
-        id="email_dns",
-        name="Email & DNS Security",
-        description="Checks SPF, DMARC, DNSSEC and CAA records for spoofing and mis-issuance risk.",
-        category="Email Security",
-        tier=PASSIVE,
-        tools=[],  # uses dig, always present
-        inputs=["domain"],
-        outputs=["findings"],
-        enable_setting="enable_email_dns",
-    ),
-    ModuleDef(
-        id="wayback",
-        name="Archived URLs",
-        description="Pulls historical URLs/paths from the Wayback Machine (passive, never touches the target).",
-        category="Content Discovery",
-        tier=PASSIVE,
-        tools=[],
-        inputs=["domain"],
-        outputs=["findings"],
-        enable_setting="enable_wayback",
-    ),
-    ModuleDef(
-        id="subdomain_takeover",
-        name="Subdomain Takeover",
-        description="Detects dangling CNAMEs pointing at unclaimed third-party services.",
-        category="Asset Discovery",
-        tier=PASSIVE,
-        tools=[],  # uses dig + httpx
-        dependencies=["dnsx"],
-        inputs=["subdomains"],
-        outputs=["findings"],
-        enable_setting="enable_takeover",
+        per="host",
+        entry="run",
+        finding_type="nikto",
     ),
     ModuleDef(
         id="exposure",
-        name="Sensitive File Exposure",
-        description="Probes for exposed .git/.env/backups, server-status and phpinfo (content-verified).",
+        name="Exposed Files",
+        description="Checks for public .git, .env and backup files, and confirms them by content.",
         category="Content Discovery",
         tier=ACTIVE,
-        tools=[],
         dependencies=["httpx"],
         inputs=["live_hosts"],
         outputs=["findings"],
         enable_setting="enable_exposure",
+        per="host",
+        finding_type="exposure",
+        behind_cdn=True,
+    ),
+    ModuleDef(
+        id="cloud_storage",
+        name="Cloud Storage",
+        description="Checks whether storage buckets the site itself uses are open to anyone.",
+        category="Asset Discovery",
+        tier=ACTIVE,
+        dependencies=["httpx"],
+        optional_dependencies=["js_surface", "crawler"],
+        inputs=["live_hosts", "endpoints"],
+        outputs=["findings"],
+        enable_setting="enable_cloud_storage",
+        per="scan",
+        entry="run",
+        source="cloud-storage",
+        finding_type="cloud",
     ),
     ModuleDef(
         id="api_discovery",
-        name="API Surface Discovery",
-        description="Finds exposed OpenAPI/Swagger specs and GraphQL endpoints with introspection enabled.",
+        name="API Discovery",
+        description="Finds public API descriptions and GraphQL endpoints.",
         category="API Security",
         tier=ACTIVE,
-        tools=[],
         dependencies=["httpx"],
         inputs=["live_hosts"],
         outputs=["findings"],
         enable_setting="enable_api_discovery",
-    ),
-    # --- Newer keyless modules (passive unless noted) -----------------------
-    ModuleDef(
-        id="ctlogs",
-        name="Certificate Transparency",
-        description="Discovers extra subdomains from crt.sh certificate transparency logs (passive, never touches the target).",
-        category="Asset Discovery",
-        tier=PASSIVE,
-        tools=[],  # queries crt.sh over HTTPS
-        dependencies=["subfinder"],
-        inputs=["domain"],
-        outputs=["subdomains"],
-        enable_setting="enable_ctlogs",
-    ),
-    ModuleDef(
-        id="dns_zone",
-        name="DNS Zone Transfer & Wildcard",
-        description="Attempts an AXFR zone transfer against the domain's nameservers and detects wildcard DNS.",
-        category="SSL & DNS Security",
-        tier=PASSIVE,
-        tools=[],  # uses dig
-        inputs=["domain"],
-        outputs=["findings"],
-        enable_setting="enable_dns_zone",
-    ),
-    ModuleDef(
-        id="well_known",
-        name="Well-Known & Metadata Files",
-        description="Checks security.txt, robots.txt, sitemap and .well-known endpoints for exposed paths and config.",
-        category="Web Intelligence",
-        tier=PASSIVE,
-        tools=[],  # pure Python over httpx
-        dependencies=["httpx"],
-        inputs=["live_hosts"],
-        outputs=["findings"],
-        enable_setting="enable_well_known",
+        per="host",
+        source="api-discovery",
+        finding_type="api",
+        behind_cdn=True,
     ),
     ModuleDef(
         id="api_security",
-        name="API Security Surface",
-        description="Flags exposed Actuator/metrics/heapdump and unauthenticated API management endpoints (content-verified).",
+        name="API Security",
+        description="Checks for API management pages that are open without a login.",
         category="API Security",
         tier=ACTIVE,
-        tools=[],
         dependencies=["httpx"],
         inputs=["live_hosts"],
         outputs=["findings"],
         enable_setting="enable_api_security",
+        per="host",
+        source="api-security",
+        finding_type="api",
+        behind_cdn=True,
     ),
     ModuleDef(
         id="open_redirect",
-        name="Open Redirect",
-        description="Tests common redirect parameters for an open redirect that bounces users to an external host.",
+        name="Open Redirects",
+        description="Checks whether links on the site can send visitors to another site.",
         category="Vulnerability Assessment",
         tier=ACTIVE,
-        tools=[],
         dependencies=["httpx"],
-        inputs=["live_hosts"],
+        optional_dependencies=["crawler"],
+        inputs=["live_hosts", "endpoints"],
         outputs=["findings"],
         enable_setting="enable_open_redirect",
+        per="host",
+        source="open-redirect",
+        behind_cdn=True,
+    ),
+    ModuleDef(
+        id="validator",
+        name="Double-check Findings",
+        description="Repeats the most important findings safely to confirm them.",
+        category="Risk Intelligence",
+        tier=ACTIVE,
+        inputs=["findings"],
+        outputs=["findings"],
+        enable_setting="enable_validator",
+    ),
+    ModuleDef(
+        id="change_monitor",
+        name="What Changed",
+        description="Compares the result with what was known before this scan.",
+        category="Risk Intelligence",
+        tier=PASSIVE,
+        inputs=["subdomains", "hosts", "findings"],
+        outputs=["events"],
+        enable_setting="enable_change_monitor",
+        entry="run",
     ),
 ]
 
 MODULES_BY_ID: dict[str, ModuleDef] = {m.id: m for m in MODULES}
 
+
+def resolve_pipeline(ids: Iterable[str]) -> list[str]:
+    """The modules that really run for a requested list: unknown ids dropped,
+    hard dependencies added, in running order."""
+    wanted: set[str] = set()
+    todo = [i for i in ids if isinstance(i, str) and i in MODULES_BY_ID]
+    while todo:
+        module_id = todo.pop()
+        if module_id not in wanted:
+            wanted.add(module_id)
+            todo += MODULES_BY_ID[module_id].dependencies
+    return [m.id for m in MODULES if m.id in wanted]
+
+
+_PASSIVE_IDS = [m.id for m in MODULES if m.tier == PASSIVE]
+
 # Built-in profiles are editable starting points for the Pipeline Builder.
-# The default passive/full scan routes intentionally omit the slow TLS audit;
-# users can add it from the module list or load Full — Everything.
+# The slow TLS audit is left out of the standard full scan; users can add it
+# from the module list or load Full — Everything.
 BUILTIN_PROFILES: dict[str, dict] = {
     "basic_passive": {
         "name": "Basic — Passive",
-        "description": "Read-only recon: subdomains, CT logs, DNS, HTTP probe, fingerprint, CVE-by-version, headers, well-known, email/DNS, DNS zone, archived URLs, takeover.",
-        "modules": ["subfinder", "ctlogs", "dnsx", "httpx", "fingerprint", "origin", "cve",
-                    "web_headers", "well_known", "email_dns", "dns_zone", "wayback", "subdomain_takeover"],
+        "description": "Looks without touching anything it should not: names, addresses, live sites, software, certificates and known CVEs.",
+        "modules": _PASSIVE_IDS,
         "builtin": True,
     },
     "basic_full": {
         "name": "Basic — Full (active)",
-        "description": "Passive recon plus scoped nmap, directory discovery, nuclei, file-exposure, API discovery/security and open-redirect. TLS is optional.",
-        "modules": ["subfinder", "ctlogs", "dnsx", "httpx", "fingerprint", "origin", "cve",
-                    "web_headers", "well_known", "email_dns", "dns_zone", "wayback", "subdomain_takeover",
-                    "nmap", "dirs", "nuclei", "exposure", "api_discovery", "api_security", "open_redirect"],
+        "description": "The passive scan plus active checks on authorized hosts: ports, hidden folders, known flaws, exposed files and APIs.",
+        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto")]),
         "builtin": True,
     },
     "full_all": {
         "name": "Full — Everything",
-        "description": "Every module in order — passive recon plus all active scans. Load it and trim what you don't want.",
-        "modules": ["subfinder", "ctlogs", "dnsx", "httpx", "fingerprint", "origin", "cve",
-                    "web_headers", "well_known", "email_dns", "dns_zone", "wayback", "subdomain_takeover",
-                    "nmap", "testssl", "dirs", "nuclei", "nikto", "exposure", "api_discovery", "api_security", "open_redirect"],
+        "description": "Every check, including the slow TLS audit and the noisy web server test. Load it and remove what you don't want.",
+        "modules": [m.id for m in MODULES],
         "builtin": True,
     },
 }
+
+# "enrich" only refreshes one known host.
+_ENRICH_IDS = ("dnsx", "httpx", "fingerprint", "cve", "change_monitor")
+
+
+def plan(mode: str, selected: Iterable[str] | None) -> list[str]:
+    """What a scan runs. Without a selection it is the standard profile of its mode."""
+    if selected is None:
+        selected = BUILTIN_PROFILES["basic_full" if mode == "full" else "basic_passive"]["modules"]
+    ids = resolve_pipeline(selected)
+    return [i for i in ids if i in _ENRICH_IDS] if mode == "enrich" else ids
 
 
 def _installed(settings: Settings, m: ModuleDef) -> bool:
     """True if the module's binary/binaries are present and executable on this VM.
 
-    Modules with no external binary (origin, cve) are always 'installed' — their
-    readiness (e.g. the CVE DB being synced) is reported separately by the
-    pipeline at run time.
+    Modules with no external binary are installed when their runner file is there.
+    Readiness (e.g. the CVE DB being synced) is reported by the pipeline at run time.
     """
     paths = [getattr(settings, attr, "") for attr in m.tools]
     if not paths:
-        return True
+        return not m.per or (Path(__file__).parent.parent / "runners" / f"{m.runner or m.id}.py").exists()
     checks = [bool(p) and os.access(p, os.X_OK) for p in paths]
     return any(checks) if m.tools_any else all(checks)
 

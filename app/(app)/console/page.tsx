@@ -34,7 +34,7 @@ export default async function ConsolePage() {
       .single();
     target = created ?? null;
     if (!target) {
-      // Someone created it concurrently — re-read.
+      // Someone created it at the same time, so read it again.
       const { data: again } = await supabase.from("targets").select("id").eq("is_console", true).maybeSingle();
       target = again ?? null;
     }
@@ -44,38 +44,18 @@ export default async function ConsolePage() {
     return (
       <div className="card p-5">
         <p className="text-sm text-danger">
-          Could not initialize the Scan Console. Make sure the migration{" "}
-          <code>20261030000100_console_and_tools.sql</code> has been applied.
+          The console could not be set up. Reload the page. If this stays, check that the migration{" "}
+          <code>20261030000100_console_and_tools.sql</code> has been applied, and that your role may start scans.
         </p>
       </div>
     );
   }
 
-  const id = target.id;
-  const [{ data: scopeEntries }, { data: scans }, { data: subdomains }, { data: hosts }, { data: findings }, { data: groups }, { data: members }, { count: memberCount }] =
-    await Promise.all([
-      supabase.from("scope_entries").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 49),
-      supabase.from("scans").select("*").eq("target_id", id).order("created_at", { ascending: false }).limit(25),
-      supabase.from("subdomains").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
-      supabase.from("hosts").select("*").eq("target_id", id).order("risk_score", { ascending: false, nullsFirst: false }).order("id").range(0, 199),
-      supabase.from("findings").select("*").eq("target_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
-      supabase.from("targets").select("id, name, category, is_console").order("created_at", { ascending: false }),
-      supabase.from("engagement_group_members").select("*").eq("group_id", id).order("created_at", { ascending: false }).order("id").range(0, 199),
-      supabase.from("engagement_group_members").select("id", { count: "exact", head: true }).eq("group_id", id),
-    ]);
+  // Results, saved targets and the allowlist load when their tab opens.
+  const [{ data: scans }, { data: groups }] = await Promise.all([
+    supabase.from("scans").select("*").eq("target_id", target.id).order("created_at", { ascending: false }).limit(25),
+    supabase.from("targets").select("id, name, scope, is_console").order("created_at", { ascending: false }),
+  ]);
 
-  return (
-    <ConsoleClient
-      consoleTargetId={id}
-      userEmail={user.email ?? ""}
-      groups={groups ?? []}
-      scopeEntries={scopeEntries ?? []}
-      initialScans={scans ?? []}
-      subdomains={subdomains ?? []}
-      hosts={hosts ?? []}
-      findings={findings ?? []}
-      members={members ?? []}
-      initialMemberCount={memberCount ?? 0}
-    />
-  );
+  return <ConsoleClient consoleTargetId={target.id} userEmail={user.email ?? ""} groups={groups ?? []} initialScans={scans ?? []} />;
 }

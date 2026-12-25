@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { Component, useState, type ReactNode } from "react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
 
@@ -54,7 +54,7 @@ export function LookupCard({ icon, title, about, kind, target, onTarget, onRun, 
           spellCheck={false}
           className="field min-w-0 flex-1 font-mono"
         />
-        <button type="submit" disabled={busy} className="btn btn-accent shrink-0">{busy ? "Checking…" : "Run check"}</button>
+        <button type="submit" disabled={busy} className="btn btn-accent min-h-10 shrink-0">{busy ? "Checking…" : "Run check"}</button>
       </form>
       {busy && (
         <p role="status" className="mt-3 flex items-center gap-2 text-xs text-muted">
@@ -86,7 +86,25 @@ export function ResultFor({ target, aside, children }: { target: string; aside?:
   );
 }
 
-/** A lookup that asks once and shows the answer. The last answer stays until a newer one arrives. */
+/** Outside services change their answers without warning. One that cannot be shown must not take the page down. */
+class ResultBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed
+      ? <p role="alert" className="mt-4 border-t border-border pt-4 text-[13px] text-warning">An answer came back, but in a form this page cannot show. Try again later.</p>
+      : this.props.children;
+  }
+}
+
+/** Calls the panel's own code while rendering, so that the boundary around it catches a mistake there. */
+function LookupResult<T>({ target, data, verdict, body }: { target: string; data: T; verdict?: (data: T) => ReactNode; body: (data: T) => ReactNode }) {
+  return <ResultFor target={target} aside={verdict?.(data)}>{body(data)}</ResultFor>;
+}
+
+/** A lookup that asks once and shows the answer. A new check clears the old answer, so it is never read as the new one. */
 export function LookupPanel<T>({ defaultTarget = "", request, verdict, children, ...card }: CardProps & {
   defaultTarget?: string;
   request: (target: string) => Promise<T | null>;
@@ -103,6 +121,7 @@ export function LookupPanel<T>({ defaultTarget = "", request, verdict, children,
     if (!address) return setError(missingAddress(card.kind));
     setBusy(true);
     setError(null);
+    setResult(null);
     try {
       const data = await request(address);
       if (data) setResult({ target: address, data });
@@ -116,7 +135,8 @@ export function LookupPanel<T>({ defaultTarget = "", request, verdict, children,
 
   return (
     <LookupCard {...card} target={target} onTarget={setTarget} onRun={() => void run()} busy={busy} error={error}>
-      {result && <ResultFor target={result.target} aside={verdict?.(result.data)}>{children(result.data)}</ResultFor>}
+      {/* The result unmounts before each new check, which also resets the boundary. */}
+      {result && <ResultBoundary><LookupResult {...result} verdict={verdict} body={children} /></ResultBoundary>}
     </LookupCard>
   );
 }

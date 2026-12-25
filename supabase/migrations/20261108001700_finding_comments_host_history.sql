@@ -129,6 +129,8 @@ begin
 end;
 $$;
 
+-- A later version has a default for this parameter, which "or replace" cannot take away.
+drop function if exists public.get_finding_comments(text);
 create or replace function public.get_finding_comments(p_group_id text)
 returns jsonb
 language sql

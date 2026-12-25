@@ -1,5 +1,6 @@
 """Stage e: nmap SYN + version scan of one in-scope, non-CDN IP. ACTIVE."""
 
+import ipaddress
 from pathlib import Path
 
 from defusedxml import ElementTree
@@ -10,13 +11,22 @@ from ..validation import normalize_public_ip
 
 
 def parse_xml(path: Path) -> dict:
-    """Parse nmap -oX output into {"ports": [...], "os": str | None}."""
+    """Parse nmap -oX output into {"ports": [...], "os": str | None}.
+
+    Raises when nmap did not finish the host. "No open ports" must mean it was
+    scanned, because the caller overwrites the stored ports with this.
+    """
     if not path.exists() or path.stat().st_size == 0:
-        return {"ports": [], "os": None}
+        raise ToolError("nmap wrote no report")
     try:
         root = ElementTree.parse(path).getroot()
     except Exception as e:
         raise ToolError(f"malformed or incomplete nmap XML ({path.name}): {e}")
+    hosts = root.findall("host")
+    if not hosts:
+        raise ToolError("nmap scanned no host (unreachable, or the address type is not supported here)")
+    if any(h.get("timedout") == "true" for h in hosts):
+        raise ToolError("nmap gave up on this host at its time limit; earlier ports are kept")
     ports = []
     for port in root.iter("port"):
         state = port.find("state")
@@ -44,10 +54,12 @@ def run(ip: str, workdir: Path) -> dict:
     if not ip:
         raise ToolError("refusing to nmap a non-public IP")
     out = workdir / f"nmap-{ip.replace(':', '_')}.xml"
+    out.unlink(missing_ok=True)  # never read the report of an earlier run
     result = run_tool(
         [
             s.nmap_bin,
             "--privileged",
+            *(["-6"] if ipaddress.ip_address(ip).version == 6 else []),
             "-sS", "-sV", "-T3", "-Pn",
             "--top-ports", str(s.nmap_top_ports),
             "--max-retries", "2",

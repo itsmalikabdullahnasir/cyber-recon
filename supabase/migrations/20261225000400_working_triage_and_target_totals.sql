@@ -65,7 +65,7 @@ revoke execute on function public.update_findings_group(text, text, text, text, 
 
 -- 2. Findings list: every filter runs here, and the details the drawer needs are returned.
 drop function if exists public.get_findings_groups(text, text, boolean, text, integer, integer);
-create function public.get_findings_groups(
+create or replace function public.get_findings_groups(
   p_search text default null, p_severity text default null, p_unresolved_only boolean default true,
   p_sort text default 'severity', p_page integer default 1, p_page_size integer default 25,
   p_status text default null, p_priority text default null, p_recurrence text default null, p_assignee text default null)
@@ -158,7 +158,7 @@ grant execute on function public.get_findings_groups(text, text, boolean, text, 
 
 -- 3. The export follows the same filters as the list.
 drop function if exists public.get_findings_export(text, text, boolean);
-create function public.get_findings_export(
+create or replace function public.get_findings_export(
   p_search text default null, p_severity text default null, p_unresolved_only boolean default true,
   p_status text default null, p_priority text default null, p_recurrence text default null, p_assignee text default null)
 returns jsonb

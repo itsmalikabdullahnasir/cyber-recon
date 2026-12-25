@@ -10,7 +10,8 @@ type Diagnostics = {
   cpu: { cores: number | null; load_1m: number | null };
   memory: { total_bytes: number | null; available_bytes: number | null };
   disk: { total_bytes: number; free_bytes: number };
-  queue_depth: number;
+  /** Null when the worker cannot reach the database. */
+  queue_depth: number | null;
   cve_database: { ready: boolean; last_sync: string | null; age_hours: number | null };
   last_successful_scheduled_job: string | null;
   tools: { name: string; installed: boolean; version: string | null }[];
@@ -82,8 +83,8 @@ export function OperationsClient() {
             <Gauge icon="folder" title="Disk" value={size(data.disk.free_bytes)} rest={`free of ${size(data.disk.total_bytes)}`} used={percent(data.disk.total_bytes - data.disk.free_bytes, data.disk.total_bytes)} />
             <Card className="flex flex-col">
               <CardHeader icon="queue" title="Queue" />
-              <p className="numeral mt-auto pt-5 text-[30px] sm:text-[40px]">{data.queue_depth.toLocaleString()}</p>
-              <p className="mt-2 text-xs text-muted">{data.queue_depth === 1 ? "scan" : "scans"} waiting or running</p>
+              <p className="numeral mt-auto pt-5 text-[30px] sm:text-[40px]">{data.queue_depth?.toLocaleString() ?? "?"}</p>
+              <p className="mt-2 text-xs text-muted">{data.queue_depth == null ? "The worker could not count the scans" : `${data.queue_depth === 1 ? "scan" : "scans"} waiting or running`}</p>
             </Card>
             <CveDatabase cve={data.cve_database} lastJob={data.last_successful_scheduled_job} />
           </>

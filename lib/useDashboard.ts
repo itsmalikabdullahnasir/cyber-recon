@@ -29,6 +29,9 @@ type ScanLifecycle = {
 };
 export type Toast = { id: string; text: string; kind: "ok" | "err" };
 
+/** Changes when a scan moves on, not when the worker only reports that it is alive. */
+const progressKey = (scan: Scan) => `${scan.status}:${scan.stage ?? ""}:${scan.priority ?? 0}`;
+
 function withLifecycle(scans: Scan[], lifecycle: ScanLifecycle[]) {
   const byId = new Map(lifecycle.map((item) => [item.scan_id, item]));
   return scans.map((scan) => ({ ...scan, ...(byId.get(scan.id) ?? {}) }));
@@ -55,16 +58,17 @@ export function useDashboard(initial: DashboardInitial) {
   const [scanActivity24h, setScanActivity24h] = useState(initial.scanActivity24h);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [dataError, setDataError] = useState<string | null>(null);
+  const [dataError, setDataError] = useState<string | null>(initial.error);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
-  const scanStatus = useRef<Map<string, string>>(new Map(initial.scans.map((scan) => [scan.id, scan.status])));
+  const scanStatus = useRef(new Map(initial.scans.map((scan) => [scan.id, progressKey(scan)])));
+  const doneToasts = useRef(new Set(initial.scans.filter((scan) => scan.status === "done" || scan.status === "failed").map((scan) => scan.id)));
   const findingSnapshot = useRef(initial.findings.map((finding) => finding.id).join(","));
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshPending = useRef(false);
+  const refreshRunning = useRef(false);
   const retryingMetric = useRef<MetricKey | null>(null);
-  const runningScanRef = useRef(Boolean(initial.runningScan));
-  const activeScansRef = useRef((initial.totals.activeScans ?? 0) > 0);
+  const activeScansRef = useRef(initial.queue.queued + initial.queue.running > 0);
   const scheduleRefreshRef = useRef<() => void>(() => {});
 
   function pushToast(kind: Toast["kind"], text: string) {
@@ -104,15 +108,21 @@ export function useDashboard(initial: DashboardInitial) {
 
   // Live events are grouped (1.5 s); a click on Refresh runs straight away.
   const scheduleRefresh = (delay = 1500) => {
-    if (document.visibilityState !== "visible") return;
     refreshPending.current = true;
+    // A hidden tab catches up when it is looked at again.
+    if (document.visibilityState !== "visible") return;
+    if (delay === 0) {
+      setRefreshing(true);
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
+    }
+    // One refresh at a time, so an older answer can never replace a newer one.
+    if (refreshTimer.current || refreshRunning.current) return;
     setRunningScanLoading(true);
-    if (refreshTimer.current) return;
-    if (delay === 0) setRefreshing(true);
     refreshTimer.current = setTimeout(async () => {
       refreshTimer.current = null;
-      if (!refreshPending.current) return;
       refreshPending.current = false;
+      refreshRunning.current = true;
       const supabase = createClient();
       try {
         const [
@@ -161,14 +171,17 @@ export function useDashboard(initial: DashboardInitial) {
         setLastUpdated(new Date().toISOString());
         setCounts(totalsFrom(dashboard.totals));
         setCountErrors(NO_COUNT_ERRORS);
-        activeScansRef.current = dashboard.totals.active_scans > 0;
+        const line = queueFrom(dashboard);
+        activeScansRef.current = line.queued + line.running > 0;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Could not refresh dashboard data.";
         setDataError(message);
         setRunningScanError(message);
       } finally {
+        refreshRunning.current = false;
         setRefreshing(false);
         setRunningScanLoading(false);
+        if (refreshPending.current) scheduleRefreshRef.current();
       }
     }, delay);
   };
@@ -197,10 +210,6 @@ export function useDashboard(initial: DashboardInitial) {
   }, []);
 
   useEffect(() => {
-    runningScanRef.current = Boolean(runningScan);
-  }, [runningScan]);
-
-  useEffect(() => {
     // A safety net for missed live events, not the main way the page updates.
     const timer = setInterval(() => {
       if (document.visibilityState === "visible" && activeScansRef.current) scheduleRefreshRef.current();
@@ -216,22 +225,27 @@ export function useDashboard(initial: DashboardInitial) {
       .channel("dashboard-live")
       .on("postgres_changes", { event: "*", schema: "public", table: "scans" }, (payload) => {
         const row = payload.new as Scan;
-        if (!row?.id) return;
-        const previous = scanStatus.current.get(row.id);
-        if (previous !== row.status && (row.status === "done" || row.status === "failed")) {
-          pushToast(row.status === "done" ? "ok" : "err", `${row.input}: scan ${row.status === "done" ? "complete" : "failed"}`);
-        }
-        scanStatus.current.set(row.id, row.status);
-        if (runningScanRef.current || row.status === "queued" || row.status === "running") {
+        if (!row?.id) {
           scheduleRefreshRef.current();
+          return;
         }
-      })
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "findings" }, () => {
-        if (runningScanRef.current) scheduleRefreshRef.current();
+        const ended = row.status === "done" || row.status === "failed";
+        if (ended && !doneToasts.current.has(row.id)) {
+          doneToasts.current.add(row.id);
+          const stopped = row.status === "failed" && /cancel|stopped/i.test(row.error ?? "");
+          pushToast(row.status === "done" ? "ok" : "err", `${row.input}: ${row.status === "done" ? "scan finished" : stopped ? "scan stopped" : "scan failed"}`);
+        } else if (!ended) {
+          doneToasts.current.delete(row.id);
+        }
+        // The worker touches the row every few seconds to say it is alive. Only real progress is worth a reload.
+        const key = progressKey(row);
+        if (scanStatus.current.get(row.id) === key) return;
+        scanStatus.current.set(row.id, key);
+        scheduleRefreshRef.current();
       })
       .subscribe();
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible" && runningScanRef.current) scheduleRefreshRef.current();
+      if (document.visibilityState === "visible" && (refreshPending.current || activeScansRef.current)) scheduleRefreshRef.current();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
@@ -260,9 +274,12 @@ export function useDashboard(initial: DashboardInitial) {
     return running.length || !runningScan ? running : [runningScan];
   }, [scans, runningScan]);
 
+  // The stored total only changes when a scan ends; the queue is always current.
+  const liveCounts = useMemo(() => (counts.activeScans === null ? counts : { ...counts, activeScans: queue.queued + queue.running }), [counts, queue]);
+
   return {
     targets, hosts, findings, findingsRevision, activities, scans, runningScans, runningScanError, runningScanLoading,
-    queue, counts, countErrors, scanSeries, scanActivity, scanActivity24h, lastUpdated, refreshing, dataError, toasts,
+    queue, counts: liveCounts, countErrors, scanSeries, scanActivity, scanActivity24h, lastUpdated, refreshing, dataError, toasts,
     targetNameById, statsById, summaryById, hostsByScan, findingsByScan, scanRiskById,
     refresh: () => scheduleRefresh(0), retryMetric, retryRunningScan,
   };

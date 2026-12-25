@@ -10,6 +10,12 @@ from app.runners import (  # noqa: E402
     api_security, ctlogs, dns_zone, exposure, open_redirect, webutil, well_known,
 )
 
+SPA_SHELL = (
+    "<!doctype html><html><body><p>Look after yourself and your health</p>"
+    "<script>self.__next_f=[];window.config={\"PUSHER_APP_KEY\":\"x\",\"version\":\"1\",\"api\":\"/api\","
+    "\"names\":[],\"_links\":{}}</script></body></html>"
+)
+
 
 # --- exposure signature tightness ----------------------------------------
 def _run_exposure_checks(body: str) -> list:
@@ -76,7 +82,11 @@ def test_well_known_security_txt_missing_contact():
     f = well_known.classify_security_txt(200, "Expires: 2030-01-01T00:00:00Z\nEncryption: https://x", "https://a/.well-known/security.txt")
     assert f and "Contact" in f["title"]
     # A proper one with Contact is silent.
-    assert well_known.classify_security_txt(200, "Contact: mailto:sec@a.test\nExpires: 2030-01-01", "u") is None
+    assert well_known.classify_security_txt(200, "Contact: mailto:sec@a.test\nExpires: 2090-01-01T00:00:00Z", "u") is None
+    old = well_known.classify_security_txt(200, "Contact: mailto:sec@a.test\nExpires: 2020-01-01T00:00:00Z", "u")
+    assert old and "expired" in old["title"]
+    # Any other text file is not one either.
+    assert well_known.classify_security_txt(200, "hello", "u") is None
     # An HTML 404 page is not a security.txt.
     assert well_known.classify_security_txt(200, "<!doctype html><html>not found</html>", "u") is None
 
@@ -88,6 +98,8 @@ def test_well_known_robots_flags_sensitive_only():
     assert "/assets/" not in f["evidence"]
     # Nothing sensitive -> no finding.
     assert well_known.classify_robots(200, "User-agent: *\nDisallow: /assets/\n", "u") is None
+    # Whole words only: "db" is not in /feedback/, "test" is not in /latest/.
+    assert well_known.classify_robots(200, "Disallow: /feedback/\nDisallow: /latest/\n", "u") is None
     # Root-only disallow -> no finding.
     assert well_known.classify_robots(200, "Disallow: /\n", "u") is None
 
@@ -99,9 +111,9 @@ def test_well_known_sitemap_detected():
 
 
 def test_well_known_openid_doc():
-    f = well_known.classify_wellknown("/.well-known/openid-configuration", 200,
-                                      '{"issuer":"https://a","authorization_endpoint":"https://a/auth"}', "u")
+    f = well_known.classify_openid(200, '{"issuer":"https://a","authorization_endpoint":"https://a/auth"}', "u")
     assert f and "OpenID" in f["title"]
+    assert well_known.classify_openid(200, "<html>the issuer</html>", "u") is None
 
 
 # --- dns_zone -------------------------------------------------------------
@@ -113,6 +125,8 @@ def test_dns_zone_axfr_success_vs_refusal():
         "mail.example.com.\t3600\tIN\tA\t203.0.113.9\n"
     )
     assert dns_zone._axfr_succeeded(good) is True
+    # A transfer that broke off half way still leaked what it sent.
+    assert dns_zone._axfr_succeeded(good + ";; communications error to 192.0.2.1#53: timed out\n") is True
     refused = "; Transfer failed.\n"
     assert dns_zone._axfr_succeeded(refused) is False
     assert dns_zone._axfr_succeeded("") is False
@@ -152,32 +166,46 @@ def test_open_redirect_classify():
 
 
 # --- api_security ---------------------------------------------------------
-def test_api_security_actuator_env_high():
-    body = '{"propertySources":[{"name":"systemEnvironment","properties":{"DB_PASSWORD":{"value":"x"}}}]}'
-    f = api_security.classify("/actuator/env", 200, body,
-                              ["\"propertySources\"", "systemProperties", "systemEnvironment"],
-                              "High", "Actuator /env exposes configuration", "fix", "u")
-    assert f and f["severity"] == "High"
+def test_api_security_checks_the_structure():
+    hit = {
+        "/actuator": '{"_links":{"self":{"href":"https://a/actuator"},"health":{"href":"https://a/actuator/health"}}}',
+        "/actuator/health": '{"status":"UP"}',
+        "/actuator/env": '{"propertySources":[{"name":"systemEnvironment","properties":{}}]}',
+        "/actuator/mappings": '{"contexts":{"app":{"mappings":{"dispatcherServlets":{}}}}}',
+        "/actuator/metrics": '{"names":["jvm.memory.used"]}',
+        "/metrics": "# HELP up Is it up\n# TYPE up gauge\nup 1\n",
+        "/.env.json": '{"DB_PASSWORD":"x"}',
+        "/api": '{"version":"1.0","routes":["/x"]}',
+    }
+    assert set(hit) == {c[0] for c in api_security.CHECKS}
+    for path, body in hit.items():
+        assert api_security.classify(path, 200, body, "u"), path
+        assert api_security.classify(path, 404, body, "u") is None
+    assert api_security.classify("/actuator/env", 200, hit["/actuator/env"], "u")["severity"] == "High"
+    assert api_security.classify("/api", 200, '{"version":"1.0"}', "u") is None
 
 
-def test_api_security_index_needs_two_signatures():
-    # One weak hit on a generic index check is not enough.
-    one = api_security.classify("/api", 200, '{"version":"1.0"}',
-                                ["\"routes\"", "\"endpoints\"", "\"api\":", "\"version\""],
-                                "Low", "API index endpoint exposed", "fix", "u")
-    assert one is None
-    two = api_security.classify("/api", 200, '{"version":"1.0","routes":["/x"]}',
-                                ["\"routes\"", "\"endpoints\"", "\"api\":", "\"version\""],
-                                "Low", "API index endpoint exposed", "fix", "u")
-    assert two is not None
-    # 404 never matches.
-    assert api_security.classify("/actuator", 404, "{}", ["x"], "Low", "t", "fix", "u") is None
+def test_api_security_is_quiet_on_ordinary_answers():
+    plain = "Take care of yourself and your health. PUSHER_APP_KEY DB_PASSWORD # HELP"
+    for path, *_ in api_security.CHECKS:
+        for body in (SPA_SHELL, plain, "[]", '"names"', '{"message":"not found"}', '{"status":"ok"}', "[" * 100_000):
+            assert api_security.classify(path, 200, body, "u") is None, (path, body[:40])
+
+
+def test_api_security_never_requests_the_heap_dump():
+    assert not any("heapdump" in c[0] for c in api_security.CHECKS)
+    listed = '{"_links":{"self":{"href":"u"},"heapdump":{"href":"u/heapdump"}}}'
+    assert api_security.classify_heapdump(listed, "u")["severity"] == "High"
+    assert api_security.classify_heapdump('{"_links":{"self":{"href":"u"}}}', "u") is None
 
 
 def test_api_security_jwt_none():
-    f = api_security.classify_jwt_none('{"id_token_signing_alg_values_supported":["RS256","none"]}', "u")
-    assert f and f["severity"] == "High"
-    assert api_security.classify_jwt_none('{"id_token_signing_alg_values_supported":["RS256"]}', "u") is None
+    out = api_security.classify_jwt_none('{"id_token_signing_alg_values_supported":["RS256","none"]}', "u")
+    assert [f["severity"] for f in out] == ["Low"]
+    out = api_security.classify_jwt_none('{"id_token_signing_alg_values_supported":["RS256"],'
+                                         '"token_endpoint_auth_signing_alg_values_supported":["none"]}', "u")
+    assert [f["severity"] for f in out] == ["Medium"]
+    assert api_security.classify_jwt_none('{"id_token_signing_alg_values_supported":["RS256"]}', "u") == []
 
 
 # --- webutil SSRF guard ---------------------------------------------------

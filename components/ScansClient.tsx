@@ -48,27 +48,27 @@ export function ScansClient({ initial }: { initial: DashboardInitial }) {
         <CardHeader
           icon="queue"
           title="Recent scans"
-          sub={`${Math.min(visible, rows.length)} of the latest ${rows.length}`}
+          sub={rows.length ? `${Math.min(visible, rows.length)} of ${rows.length}, select one to see what happened` : undefined}
           action={
             <>
               <SearchBar value={search} onChange={(value) => { setSearch(value); setVisible(6); }} placeholder="Search these scans" />
-              <select value={sort} onChange={(event) => setSort(event.target.value)} aria-label="Sort scans" className="field field-sm w-auto">
+              <select value={sort} onChange={(event) => setSort(event.target.value)} aria-label="Sort scans" className="field field-sm min-h-10 w-auto max-sm:flex-1">
                 <option value="date-desc">Newest first</option>
                 <option value="date-asc">Oldest first</option>
-                <option value="risk-desc">Risk (high → low)</option>
-                <option value="risk-asc">Risk (low → high)</option>
-                <option value="findings-desc">Findings (most)</option>
-                <option value="findings-asc">Findings (fewest)</option>
-                <option value="group-asc">Group (A → Z)</option>
-                <option value="group-desc">Group (Z → A)</option>
+                <option value="risk-desc">Riskiest first</option>
+                <option value="risk-asc">Least risky first</option>
+                <option value="findings-desc">Most findings</option>
+                <option value="findings-asc">Fewest findings</option>
+                <option value="group-asc">Target, A to Z</option>
+                <option value="group-desc">Target, Z to A</option>
               </select>
-              <Link href="/console" className="btn btn-accent"><Icon name="plus" size={15} strokeWidth={2.2} /> New scan</Link>
+              <Link href="/console" className="btn btn-accent min-h-10"><Icon name="plus" size={15} strokeWidth={2.2} /> New scan</Link>
             </>
           }
         />
         {rows.length === 0 ? (
-          <Empty icon="scan" className="mt-5" title={search ? `No scans match “${search}”` : "No scans yet"} action={search ? undefined : <Link href="/console" className="btn btn-accent">Start a scan</Link>}>
-            {search ? "This searches the latest 40 scans." : "Start one from the scan console."}
+          <Empty icon="scan" className="mt-5" title={search ? `No scans match “${search}”` : "No scans yet"} action={search ? undefined : <Link href="/console" className="btn btn-accent min-h-10">Start a scan</Link>}>
+            {search ? "This searches the latest 40 scans." : "A scan finds names, servers and known problems. It takes a few minutes."}
           </Empty>
         ) : (
           <div className="mt-5 grid items-start gap-3 xl:grid-cols-2">
@@ -85,7 +85,7 @@ export function ScansClient({ initial }: { initial: DashboardInitial }) {
           </div>
         )}
         {rows.length > visible && (
-          <button type="button" onClick={() => setVisible((count) => count + 10)} className="btn mx-auto mt-5 flex">Show more scans</button>
+          <button type="button" onClick={() => setVisible((count) => count + 10)} className="btn mx-auto mt-5 flex min-h-10">Show more scans</button>
         )}
       </Card>
       <LiveToasts toasts={live.toasts} />

@@ -1,4 +1,12 @@
-"""Conservative Chromium screenshots for already-probed public web hosts."""
+"""Conservative Chromium screenshots for already-probed public web hosts.
+
+OFF BY DEFAULT, keep it off (ENABLE_SCREENSHOTS=false) until Chromium runs behind
+a filtering proxy or in its own network namespace. The browser follows redirects,
+meta refresh and scripts by itself and loads frames from any address, so a
+scanned page can send it to the cloud metadata service or another internal
+address, and the picture would then show that answer. Checking the first URL does
+not prevent this.
+"""
 
 import re
 import shutil

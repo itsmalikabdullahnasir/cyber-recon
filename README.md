@@ -19,9 +19,15 @@ reconnaissance tools on a controlled VM and writes results to Supabase.
   vulnerability-template stages
 - Live scan progress through Supabase Realtime
 - Search across targets, scans, IPs, hosts, and findings
+- Certificate, JavaScript, IPv6, cloud storage, DNS configuration and exposed
+  service checks, a same-origin crawler, and a non-destructive validator that
+  re-checks suspected findings
+- Change history: what is new or gone since the previous scan, and recurring
+  passive scans
 - Expandable host cards with ports, services, technologies, WAF, ASN, SSL, and
   findings
-- Dashboard risk summaries, scan activity, pagination, and interactive charts
+- A home page with one start box, a short list of what needs attention, and
+  charts on demand
 
 ## Architecture
 
@@ -155,6 +161,22 @@ workflows show their risk level and module sequence:
   optional TLS audit and Nikto when enabled.
 - **Saved workflows**: profiles created in Pipeline Builder.
 
+Passive modules read public sources and visit a site like a browser would.
+Active modules run only on hosts that the engagement group's allowlist covers:
+
+| Module | Tier | What it does |
+| --- | --- | --- |
+| `ctlogs` | passive | Names and certificate details from public certificate logs |
+| `js_surface` | passive | API paths and source maps in scripts; likely secrets are shown redacted |
+| `tls_cert` | passive | Reads each site's certificate |
+| `change_monitor` | passive | Compares with the previous scan; sends no traffic |
+| `dns_zone` | active | Zone transfer, delegation, wildcard and record consistency checks |
+| `ipv6` | active | IPv6 addresses, and which allowlisted hosts answer on them |
+| `service_exposure` | active | Databases and admin services open to everyone |
+| `crawler` | active | Pages, forms and endpoints on the same site; never submits a form |
+| `cloud_storage` | active | Buckets the target itself refers to; one listing request, no file reads |
+| `validator` | active | Confirms suspected findings with a few harmless requests |
+
 TLS auditing is intentionally not part of the default workflows because it can
 be slow. Add the TLS module explicitly when it is needed.
 
@@ -225,11 +247,16 @@ report / PDF** opens a printable HTML report; use the browser print dialog to
 save it as PDF. The filtered findings workbench also supports all-results CSV
 and JSON exports after applying the corresponding Supabase migrations.
 
-Permission validation requires a deployed Supabase project and two
-authenticated test users. Verify that each user can only read and update their
-own scans, findings, and scan logs, while admin claims can access the intended
-team scope. This cannot be run against the repository without Supabase
-credentials.
+Results are shared by the team: every signed-in user can read scans and
+findings. Roles (admin, analyst, operator, viewer) decide who can change or
+delete them, and the database enforces that. Everyone starts as analyst. Pick
+the first admin in the Supabase SQL editor, then manage roles on the Team page:
+
+```sql
+insert into public.user_roles (user_id, role)
+select id, 'admin' from auth.users where email = 'you@example.com'
+on conflict (user_id) do update set role = excluded.role;
+```
 
 The database health and finding data-quality cards on the Server page require
 `20261108001600_health_quality_scan_history.sql`. The queue links each scan to

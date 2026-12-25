@@ -1,359 +1,216 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
-import type { Host, Likelihood, HostStatus } from "@/lib/types";
-import { LIKELIHOOD_ORDER } from "@/lib/types";
-import { SEVERITY_TEXT } from "@/lib/severity";
+import { useEffect, useState, type FormEvent } from "react";
+import { contains, messageOf } from "@/components/findings/queries";
+import { pageFrom, useSearchDraft, useUrlState } from "@/components/findings/urlState";
 import { StatusDot } from "@/components/StatusDot";
-import { LikelihoodBadge } from "@/components/LikelihoodBadge";
+import { Pager } from "@/components/SubdomainsTab";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
+import { OPEN_STATUSES } from "@/lib/risk";
+import { riskWord, SEVERITIES, SEVERITY_CHIP } from "@/lib/severity";
 import { createClient } from "@/lib/supabase/client";
+import { ipBytes } from "@/lib/target";
+import type { Host } from "@/lib/types";
 
-interface CVE {
-  id: string;
-  description: string;
-  cvss: number | null;
-  severity: string | null;
+const PAGE_SIZE = 50;
+type HostRow = Pick<Host, "id" | "ip" | "hostname" | "status" | "open_ports" | "services" | "risk_score" | "is_cdn" | "cdn_name"> & { findings?: { count: number }[] | null };
+type Query = { search: string; sort: string; page: number };
+type Loaded = { key: string; rows: HostRow[]; total: number; error?: string };
+
+async function loadHosts(targetId: string, { search, sort, page }: Query): Promise<{ rows: HostRow[]; total: number }> {
+  let query = createClient().from("hosts")
+    .select("id, ip, hostname, status, open_ports, services, risk_score, is_cdn, cdn_name, findings(count)", { count: "exact" })
+    .eq("target_id", targetId).in("findings.status", OPEN_STATUSES);
+  if (search.trim()) {
+    const like = contains(search);
+    query = query.or(`ip.ilike.${like},hostname.ilike.${like},services.ilike.${like},open_ports.ilike.${like}`);
+  }
+  if (sort === "risk") query = query.order("risk_score", { ascending: false, nullsFirst: false });
+  if (sort === "ip") query = query.order("ip");
+  if (sort === "newest") query = query.order("created_at", { ascending: false });
+  const from = (page - 1) * PAGE_SIZE;
+  const { data, count, error } = await query.order("id").range(from, from + PAGE_SIZE - 1);
+  if (error && error.code !== "PGRST103") throw new Error(error.message);
+  return { rows: (data ?? []) as HostRow[], total: count ?? 0 };
 }
 
-interface ShodanResult {
-  ip: string;
-  hostname: string;
-  os: string | null;
-  country: string | null;
-  city: string | null;
-  isp: string | null;
-  organization: string | null;
-  ports: number[];
-  services: { port: number; protocol: string; product: string; version: string; banner: string }[];
-  vulnerabilities: string[];
-  techCVEs: Record<string, CVE[]>;
-}
-
-const LABEL = "flex flex-col gap-1.5 text-xs text-muted";
-
-function cvssWord(score: number) {
-  return score >= 9 ? "Critical" : score >= 7 ? "High" : score >= 4 ? "Medium" : "Low";
-}
-
-export function HostsTab({
-  targetId,
-  hosts,
-  total,
-}: {
-  targetId: string;
-  hosts: Host[];
-  /** All hosts of the target; `hosts` holds only the riskiest of them. */
-  total: number;
-}) {
+/** The servers behind the names. Search, sorting and paging happen in the database. */
+export function HostsTab({ targetId }: { targetId: string }) {
+  const [params, setParams] = useUrlState();
+  const query: Query = { search: params.get("q") ?? "", sort: params.get("sort") ?? "risk", page: pageFrom(params.get("page")) };
+  const [draft, setDraft] = useSearchDraft(query.search, (q) => setParams({ q, page: null }));
+  const [tick, setTick] = useState(0);
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [adding, setAdding] = useState(false);
-  const [ip, setIp] = useState("");
-  const [hostStatus, setHostStatus] = useState<HostStatus>("Live");
-  const [ports, setPorts] = useState("");
-  const [services, setServices] = useState("");
-  const [osGuess, setOsGuess] = useState("");
-  const [exploitability, setExploitability] = useState<Likelihood>("Info");
-  const [notes, setNotes] = useState("");
-  const [checkedBy, setCheckedBy] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [shodanScanning, setShodanScanning] = useState(false);
-  const [shodanResult, setShodanResult] = useState<ShodanResult | null>(null);
 
-  function resetForm() {
-    setIp(""); setHostStatus("Live"); setPorts(""); setServices("");
-    setOsGuess(""); setExploitability("Info"); setNotes(""); setCheckedBy("");
-    setShodanResult(null);
-  }
+  const queryKey = JSON.stringify(query);
+  const key = `${queryKey} ${tick}`;
+  useEffect(() => {
+    let active = true;
+    loadHosts(targetId, JSON.parse(queryKey) as Query).then(
+      (result) => { if (active) setLoaded({ key, ...result }); },
+      (error) => { if (active) setLoaded((current) => ({ key, rows: current?.rows ?? [], total: current?.total ?? 0, error: messageOf(error) })); },
+    );
+    return () => {
+      active = false;
+    };
+  }, [targetId, queryKey, key]);
 
-  async function shodanScan() {
-    if (!ip.trim()) { setError("Enter an IP first"); return; }
-    setError(null); setShodanScanning(true); setShodanResult(null);
-    try {
-      const res = await fetch("/api/shodan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ip: ip.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) { setError(data.error || "Shodan scan failed"); setShodanScanning(false); return; }
-
-      setShodanResult(data);
-      setPorts(data.ports?.join(", ") || "");
-      setServices(data.services?.map((s: { product: string; port: number }) => `${s.product || s.port}`).join(", ") || "");
-      setOsGuess(data.os || "");
-      setCheckedBy("shodan");
-
-      const allCVEs: CVE[] = Object.values(data.techCVEs || {}).flat() as CVE[];
-      const highCVEs = allCVEs.filter((c) => c.cvss && c.cvss >= 7).length;
-      const totalCVEs = allCVEs.length + (data.vulnerabilities?.length || 0);
-      setExploitability(highCVEs > 3 ? "Critical" : highCVEs > 0 ? "High" : totalCVEs > 0 ? "Medium" : "Info");
-
-      setNotes([
-        data.hostname && `hostname: ${data.hostname}`,
-        data.isp && `ISP: ${data.isp}`,
-        data.vulnerabilities?.length > 0 && `Shodan CVEs: ${data.vulnerabilities.join(", ")}`,
-        allCVEs.length > 0 && `Tech CVEs: ${allCVEs.map((c) => `${c.id}(${c.cvss || "?"})`).join(", ")}`,
-      ].filter(Boolean).join("\n"));
-    } catch {
-      setError("Shodan API error");
-    }
-    setShodanScanning(false);
-  }
-
-  async function handleAdd(e: React.FormEvent) {
-    e.preventDefault();
-    if (!ip.trim()) { setError("IP address is required"); return; }
-    setError(null); setLoading(true);
-    const supabase = createClient();
-    const { error } = await supabase.from("hosts").insert({
-      target_id: targetId, ip: ip.trim(), status: hostStatus,
-      open_ports: ports.trim() || null, services: services.trim() || null,
-      os_guess: osGuess.trim() || null, exploitability,
-      notes: notes.trim() || null, checked_by: checkedBy.trim() || null,
-      last_scanned: new Date().toISOString().split("T")[0],
-    });
-    if (error) { setError(error.message); setLoading(false); return; }
-    resetForm(); setAdding(false); setLoading(false); window.location.reload();
-  }
-
-  async function handleDelete(hostId: string) {
-    if (!confirm("Delete this host and all its findings?")) return;
-    setDeletingId(hostId);
-    const supabase = createClient();
-    await supabase.from("hosts").delete().eq("id", hostId);
-    window.location.reload();
-  }
-
-  const sortedHosts = [...hosts].sort(
-    (a, b) => LIKELIHOOD_ORDER[b.exploitability] - LIKELIHOOD_ORDER[a.exploitability]
-  );
-
-  function closeForm() {
-    setAdding(false);
-    resetForm();
-  }
-
+  const rows = loaded?.rows ?? [];
+  const total = loaded?.total ?? 0;
+  const loading = loaded?.key !== key;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   return (
     <div className="flex flex-col gap-4">
-      {adding && (
-        <Card className="animate-fade-in">
-          <CardHeader
-            icon="plus"
-            title="New host"
-            sub="Type it in, or fill it from Shodan"
-            action={<button type="button" onClick={closeForm} aria-label="Close the form" className="btn btn-sm btn-icon"><Icon name="x" size={14} /></button>}
-          />
-
-          <div className="mt-5 flex flex-col gap-4">
-            <div className="flex flex-wrap items-end gap-2">
-              <label className={`${LABEL} min-w-0 flex-1 basis-56`}>
-                <span>IP address <span className="text-danger">*</span></span>
-                <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && shodanScan()} placeholder="203.0.113.10" autoFocus className="field font-mono" />
-              </label>
-              <button type="button" onClick={shodanScan} disabled={shodanScanning} className="btn min-h-[43px]">
-                <Icon name={shodanScanning ? "refresh" : "search"} size={15} className={shodanScanning ? "animate-spin" : ""} />
-                {shodanScanning ? "Looking up…" : "Look up on Shodan"}
-              </button>
-            </div>
-
-            {shodanScanning && (
-              <p role="status" className="tile px-4 py-4 text-[13px] text-muted">
-                Asking Shodan about <span className="font-mono text-accent">{ip.trim() || "this IP"}</span>…
-              </p>
-            )}
-
-            {shodanResult && !shodanScanning && <ShodanSummary result={shodanResult} />}
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <label className={LABEL}>
-                Status
-                <select value={hostStatus} onChange={(e) => setHostStatus(e.target.value as HostStatus)} className="field">
-                  <option>Live</option><option>Down</option><option>Filtered</option>
-                </select>
-              </label>
-              <label className={LABEL}>
-                Likelihood
-                <select value={exploitability} onChange={(e) => setExploitability(e.target.value as Likelihood)} className="field">
-                  <option>Info</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option>
-                </select>
-              </label>
-              <label className={LABEL}>
-                OS guess
-                <input type="text" value={osGuess} onChange={(e) => setOsGuess(e.target.value)} placeholder="Ubuntu 22.04" className="field" />
-              </label>
-              <label className={LABEL}>
-                Checked by
-                <input type="text" value={checkedBy} onChange={(e) => setCheckedBy(e.target.value)} placeholder="You" className="field" />
-              </label>
-              <label className={`${LABEL} sm:col-span-1 lg:col-span-2`}>
-                Open ports
-                <input type="text" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="22, 80, 443, 3306" className="field font-mono" />
-              </label>
-              <label className={`${LABEL} sm:col-span-1 lg:col-span-2`}>
-                Services
-                <input type="text" value={services} onChange={(e) => setServices(e.target.value)} placeholder="SSH, HTTP, HTTPS" className="field" />
-              </label>
-            </div>
-            <label className={LABEL}>
-              Notes
-              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="Filled in from Shodan, or write your own" className="field font-mono" />
-            </label>
-            {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={handleAdd} disabled={loading} className="btn btn-accent">{loading ? "Adding…" : "Add host"}</button>
-              <button type="button" onClick={closeForm} className="btn">Cancel</button>
-            </div>
-          </div>
-        </Card>
-      )}
-
+      {adding && <AddHost targetId={targetId} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); setTick((value) => value + 1); }} />}
       <Card>
         <CardHeader
           icon="server"
           title="Hosts"
-          sub={total > hosts.length
-            ? `The ${hosts.length.toLocaleString()} riskiest of ${total.toLocaleString()}. Reports include all of them.`
-            : `${hosts.length} host${hosts.length !== 1 ? "s" : ""}, riskiest first`}
-          action={!adding && <button type="button" onClick={() => setAdding(true)} className="btn btn-sm btn-accent"><Icon name="plus" size={14} strokeWidth={2.2} /> Add host</button>}
+          sub={loaded ? `${total.toLocaleString()} ${total === 1 ? "host" : "hosts"}${query.search ? " match" : ""}` : "Loading"}
+          action={!adding && <button type="button" onClick={() => setAdding(true)} className="btn btn-sm min-h-10"><Icon name="plus" size={14} strokeWidth={2.2} /> Add a host</button>}
         />
+        <div className="mt-4 flex flex-wrap gap-2">
+          <label className="relative min-w-0 flex-1 basis-56">
+            <span className="sr-only">Search hosts</span>
+            <Icon name="search" size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
+            <input type="search" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Search by IP, name, port or service" className="field min-h-10 w-full !pl-10" />
+          </label>
+          <select aria-label="Sort by" value={query.sort} onChange={(event) => setParams({ sort: event.target.value, page: null })} className="field min-h-10 w-auto max-sm:flex-1">
+            <option value="risk">Riskiest first</option>
+            <option value="newest">Newest first</option>
+            <option value="ip">IP address</option>
+          </select>
+        </div>
 
-        {hosts.length === 0 && !adding && (
-          <Empty icon="server" className="mt-4" title="No hosts yet">
-            Scans add the hosts they find. You can also add one by its IP and look it up on Shodan.
+        {loaded?.error && !loading && (
+          <p role="alert" className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-danger">
+            Could not load the hosts: {loaded.error}
+            <button type="button" onClick={() => setTick((value) => value + 1)} className="btn btn-sm min-h-10">Try again</button>
+          </p>
+        )}
+
+        {rows.length > 0 ? (
+          <ul aria-busy={loading} className={`mt-4 divide-y divide-border border-y border-border transition-opacity ${loading ? "opacity-60" : ""}`}>
+            {rows.map((host) => {
+              const open = host.findings?.[0]?.count ?? 0;
+              return (
+                <li key={host.id}>
+                  <Link href={`/targets/${targetId}/hosts/${host.id}`} className="-mx-2 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl px-2 py-2.5 transition-colors hover:bg-tint">
+                    <span className="min-w-0 flex-1 basis-56">
+                      <span className="flex items-center gap-2.5"><StatusDot status={host.status} /><span className="font-mono text-[13px] [overflow-wrap:anywhere]">{host.ip}</span></span>
+                      <span className="mt-0.5 block truncate pl-5 text-xs text-muted">{host.hostname ?? "No name known"}</span>
+                    </span>
+                    <span className="min-w-0 basis-60 text-xs text-muted [overflow-wrap:anywhere] max-md:hidden">
+                      {host.open_ports ? `Ports ${host.open_ports}` : host.is_cdn ? `Behind ${host.cdn_name ?? "a CDN"}, ports not scanned` : "No open ports known"}
+                    </span>
+                    <span className="flex items-center gap-1.5 max-sm:pl-5">
+                      {open > 0 && <span className="badge tabular-nums">{open.toLocaleString()} open {open === 1 ? "finding" : "findings"}</span>}
+                      {!!host.risk_score && <span className={`badge tabular-nums ${SEVERITY_CHIP[riskWord(host.risk_score)]}`} title="Risk out of 100">Risk {host.risk_score}</span>}
+                    </span>
+                    <Icon name="chevron-right" size={14} className="text-muted max-sm:hidden" />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        ) : loading ? (
+          <p className="py-14 text-center text-sm text-muted">Loading hosts</p>
+        ) : !loaded?.error && (
+          <Empty
+            icon="server"
+            className="mt-4"
+            title={query.search ? "No hosts match" : "No hosts yet"}
+            action={query.search ? <button type="button" onClick={() => setParams({ q: null, page: null })} className="btn min-h-10">Clear the search</button> : undefined}
+          >
+            {query.search ? "Try a shorter search." : "A scan adds the servers it finds. You can also add one by its IP address."}
           </Empty>
         )}
-
-        {sortedHosts.length > 0 && (
-          <table className="mt-4 w-full table-fixed text-left text-[13px]">
-            <thead className="text-xs text-muted">
-              <tr className="[&>th]:pb-2 [&>th]:pr-4 [&>th]:font-normal">
-                <th scope="col">Host</th>
-                <th scope="col" className="hidden w-[18%] md:table-cell">Open ports</th>
-                <th scope="col" className="hidden w-[20%] md:table-cell">Services</th>
-                <th scope="col" className="hidden w-[14%] xl:table-cell">System</th>
-                <th scope="col" className="hidden w-[11%] xl:table-cell">Checked by</th>
-                <th scope="col" className="hidden w-[92px] md:table-cell">Risk</th>
-                <th scope="col" className="w-[34px] !pr-0"><span className="sr-only">Delete</span></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border border-t border-border">
-              {sortedHosts.map((h) => (
-                <tr key={h.id} className="relative transition-colors hover:bg-tint [&>td]:break-words [&>td]:py-2.5 [&>td]:pr-4">
-                  <td>
-                    <span className="flex items-center gap-2.5">
-                      <StatusDot status={h.status} />
-                      <span className="sr-only">{h.status}</span>
-                      <span className="min-w-0">
-                        {/* The link's ::after covers the row, so the whole row opens the host. */}
-                        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                          <Link href={`/targets/${targetId}/hosts/${h.id}`} className="font-mono after:absolute after:inset-0 hover:text-accent">{h.ip}</Link>
-                          <span className="md:hidden"><LikelihoodBadge value={h.exploitability} /></span>
-                        </span>
-                        {h.hostname && <span className="block truncate font-mono text-xs text-muted">{h.hostname}</span>}
-                        <span className="block text-xs text-muted md:hidden">{[h.open_ports, h.services].filter(Boolean).join(" · ")}</span>
-                        <span className="block text-xs text-muted-dim xl:hidden">{[h.os_guess, h.checked_by && `by ${h.checked_by}`].filter(Boolean).join(" · ")}</span>
-                      </span>
-                    </span>
-                  </td>
-                  <td className="hidden font-mono text-xs text-muted md:table-cell">{h.open_ports}</td>
-                  <td className="hidden text-muted md:table-cell">{h.services}</td>
-                  <td className="hidden text-muted xl:table-cell">{h.os_guess}</td>
-                  <td className="hidden text-muted xl:table-cell">
-                    {h.checked_by === "shodan" ? <span className="badge border-accent/35 bg-accent/10 text-accent">Shodan</span> : h.checked_by}
-                  </td>
-                  <td className="hidden md:table-cell"><LikelihoodBadge value={h.exploitability} /></td>
-                  <td className="!pr-0">
-                    <button type="button" onClick={() => handleDelete(h.id)} disabled={deletingId === h.id} aria-label={`Delete host ${h.ip}`} title="Delete host" className="btn btn-sm btn-icon btn-ghost relative z-10 hover:text-danger">
-                      <Icon name="trash" size={15} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        {pages > 1 && <Pager page={query.page} pages={pages} busy={loading} onPage={(page) => setParams({ page: page > 1 ? String(page) : null })} />}
       </Card>
     </div>
   );
 }
 
-/** What Shodan knows about the IP. The form below it is already filled in from this. */
-function ShodanSummary({ result }: { result: ShodanResult }) {
-  const facts = [
-    { label: "System", value: result.os },
-    { label: "Host", value: result.hostname },
-    { label: "Location", value: result.city && result.country ? `${result.city}, ${result.country}` : result.country },
-    { label: "Provider", value: result.isp },
-    { label: "Open ports", value: String(result.ports.length) },
-  ];
-  const nvd = (id: string) => `https://nvd.nist.gov/vuln/detail/${id}`;
+type ShodanAnswer = {
+  error?: string; hostname?: string; os?: string | null; ports?: number[]; vulnerabilities?: string[];
+  services?: { port: number; product: string }[];
+};
+const EMPTY = { ip: "", ports: "", services: "", os: "", notes: "", checkedBy: "" };
+const LABEL = "flex flex-col gap-1.5 text-xs text-muted";
+
+function AddHost({ targetId, onClose, onAdded }: { targetId: string; onClose: () => void; onAdded: () => void }) {
+  const [host, setHost] = useState(EMPTY);
+  const [risk, setRisk] = useState("Info");
+  const [busy, setBusy] = useState<"lookup" | "save" | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const set = (part: Partial<typeof EMPTY>) => setHost((current) => ({ ...current, ...part }));
+  const valid = ipBytes(host.ip.trim()) !== null;
+
+  const lookUp = async () => {
+    setBusy("lookup");
+    setError(null);
+    setNote(null);
+    try {
+      const response = await fetch("/api/shodan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip: host.ip.trim(), skipCVE: true }) });
+      const answer = (await response.json()) as ShodanAnswer;
+      if (!response.ok) throw new Error(answer.error ?? "Shodan did not answer. Try again in a moment.");
+      const ports = answer.ports ?? [];
+      const cves = answer.vulnerabilities ?? [];
+      set({
+        ports: ports.join(", "),
+        services: (answer.services ?? []).map((service) => service.product || service.port).join(", "),
+        os: answer.os ?? "",
+        checkedBy: "shodan",
+        notes: [answer.hostname && `Name: ${answer.hostname}`, cves.length > 0 && `CVEs reported by Shodan, not confirmed: ${cves.join(", ")}`].filter(Boolean).join("\n"),
+      });
+      setNote(`Shodan knows ${ports.length} open ${ports.length === 1 ? "port" : "ports"} and ${cves.length} possible ${cves.length === 1 ? "CVE" : "CVEs"}. Filled in below.`);
+    } catch (caught) {
+      setError(messageOf(caught));
+    }
+    setBusy(null);
+  };
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid) return setError("Write an IP address, like 203.0.113.10.");
+    setBusy("save");
+    setError(null);
+    const text = (value: string) => value.trim() || null;
+    const { error: saveError } = await createClient().from("hosts").insert({
+      target_id: targetId, ip: host.ip.trim(), status: "Live", open_ports: text(host.ports), services: text(host.services),
+      os_guess: text(host.os), exploitability: risk, notes: text(host.notes), checked_by: text(host.checkedBy), last_scanned: new Date().toISOString().slice(0, 10),
+    });
+    if (!saveError) return onAdded();
+    setError(saveError.code === "23505" ? "This target already has that host. Search for it below." : `Could not add the host: ${saveError.message}`);
+    setBusy(null);
+  };
+
   return (
-    <div className="tile flex animate-fade-in flex-col gap-4 p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-[13px] font-medium">Shodan results</h3>
-        <span className="text-xs text-muted">Filled in below</span>
-      </div>
-
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
-        {facts.map((fact) => (
-          <div key={fact.label} className="min-w-0">
-            <dt className="text-xs text-muted">{fact.label}</dt>
-            <dd className="mt-0.5 truncate text-[13px]" title={fact.value ?? undefined}>{fact.value || "Unknown"}</dd>
-          </div>
-        ))}
-      </dl>
-
-      {result.services.length > 0 && (
-        <div>
-          <p className="text-xs text-muted">Services</p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {result.services.map((s, i) => (
-              <span key={i} className="badge">
-                <span className="font-mono text-accent">{s.port}</span>
-                <span className="text-foreground">{s.product || "unknown"}</span>
-                {s.version && <span>{s.version}</span>}
-              </span>
-            ))}
-          </div>
+    <Card className="animate-fade-in">
+      <CardHeader icon="plus" title="Add a host" action={<button type="button" onClick={onClose} aria-label="Close the form" className="btn btn-sm btn-icon max-sm:h-10 max-sm:w-10"><Icon name="x" size={14} /></button>} />
+      <form onSubmit={(event) => void save(event)} className="mt-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className={`${LABEL} min-w-0 flex-1 basis-56`}>IP address<input value={host.ip} onChange={(event) => set({ ip: event.target.value })} autoFocus spellCheck={false} placeholder="203.0.113.10" className="field font-mono" /></label>
+          <button type="button" onClick={() => void lookUp()} disabled={!valid || busy !== null} className="btn min-h-[43px]"><Icon name="search" size={15} /> {busy === "lookup" ? "Asking Shodan" : "Fill in from Shodan"}</button>
         </div>
-      )}
-
-      {result.vulnerabilities.length > 0 && (
-        <div>
-          <p className="text-xs text-muted">CVEs reported by Shodan</p>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {result.vulnerabilities.slice(0, 10).map((v, i) => (
-              <a key={i} href={nvd(v)} target="_blank" rel="noopener noreferrer" className="badge border-danger/40 bg-danger/10 font-mono text-danger hover:border-danger/70">
-                {v} <Icon name="external" size={11} />
-              </a>
-            ))}
-            {result.vulnerabilities.length > 10 && <span className="text-xs text-muted">+{result.vulnerabilities.length - 10} more</span>}
-          </div>
+        {note && <p role="status" className="text-[13px] text-success">{note}</p>}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className={LABEL}>Open ports<input value={host.ports} onChange={(event) => set({ ports: event.target.value })} placeholder="22, 80, 443" className="field font-mono" /></label>
+          <label className={LABEL}>Services<input value={host.services} onChange={(event) => set({ services: event.target.value })} placeholder="SSH, HTTP" className="field" /></label>
+          <label className={LABEL}>Operating system<input value={host.os} onChange={(event) => set({ os: event.target.value })} className="field" /></label>
+          <label className={LABEL}>How risky do you think it is?<select value={risk} onChange={(event) => setRisk(event.target.value)} className="field">{[...SEVERITIES].reverse().map((value) => <option key={value}>{value}</option>)}</select></label>
         </div>
-      )}
-
-      {result.techCVEs && Object.keys(result.techCVEs).length > 0 && (
-        <div>
-          <p className="text-xs text-muted">CVEs in the software it runs</p>
-          <ul className="mt-1 divide-y divide-border">
-            {Object.entries(result.techCVEs).map(([tech, cves]) => (
-              <li key={tech} className="flex flex-wrap items-center gap-1.5 py-2">
-                <span className="mr-1.5 text-[13px]">{tech}</span>
-                {cves.slice(0, 5).map((c) => (
-                  <a key={c.id} href={nvd(c.id)} target="_blank" rel="noopener noreferrer" className="badge font-mono hover:border-accent/50">
-                    <span className="text-foreground">{c.id}</span>
-                    {c.cvss ? <span className={SEVERITY_TEXT[cvssWord(c.cvss)]}>{c.cvss}</span> : null}
-                  </a>
-                ))}
-              </li>
-            ))}
-          </ul>
+        <label className={LABEL}>Notes<textarea value={host.notes} onChange={(event) => set({ notes: event.target.value })} rows={2} className="field" /></label>
+        {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={busy !== null} className="btn btn-accent min-h-10">{busy === "save" ? "Adding" : "Add host"}</button>
+          <button type="button" onClick={onClose} className="btn min-h-10">Cancel</button>
         </div>
-      )}
-    </div>
+      </form>
+    </Card>
   );
 }

@@ -1,53 +1,42 @@
 """The scan pipeline. One instance per scan; several scans can run side by side.
 
-passive: subfinder -> dnsx -> httpx (+CDN) -> whatweb/wafw00f -> CVE match on tech
-full:    passive + [scope gate] nmap -> CVE on nmap versions -> nuclei
-                 + testssl + feroxbuster (dirs) + nikto, side by side
+passive: names -> addresses -> live sites -> what runs on them -> known CVEs
+full:    the same, then [scope gate] -> ports -> web checks -> double-check
+always:  what changed since the last scan
+
+Who is responsible for what:
+- modules/registry.py says which modules exist, in which order, and how each runs;
+- `_run_module` is the only way a module starts, and `_checked` the only way it
+  reaches a host. Scope, public addresses, stop and time limit are checked there,
+  so neither a module nor a pipeline somebody built can leave a check out;
+- a module that fails is recorded as 'failed' and the scan goes on.
 """
 
 import hashlib
+import importlib
+import inspect
 import logging
 import queue
 import re
 import threading
-from collections import defaultdict
-from collections.abc import Callable
+import time
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import cve_db, proc
+from . import cve_db, events, proc
 from .config import get_settings
-from .modules.registry import MODULES
+from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
-from .runners import (
-    api_discovery,
-    api_security,
-    ctlogs,
-    dns_zone,
-    dnsx,
-    email_dns,
-    exposure,
-    feroxbuster,
-    http_probe,
-    nikto,
-    nmap,
-    nuclei,
-    open_redirect,
-    origin,
-    screenshot,
-    subdomain_takeover,
-    subfinder,
-    testssl,
-    wafw00f,
-    wayback,
-    web_headers,
-    well_known,
-    whatweb,
-)
-from .scope import Scope
-from .supa import Supabase, now_iso
-from .validation import normalize_public_ip, parse_target
+from .runners import webutil
+from .runners.base import Ctx, Result
+from .scope import Scope, ScopeReader
+from .supa import RpcMissing, Supabase, now_iso
+from .validation import normalize_domain, normalize_public_ip, parse_target
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +45,24 @@ SEVERITY_MAP = {
     "moderate": "Medium", "low": "Low", "info": "Info", "none": "Info", "unknown": "Info",
 }
 SEVERITY_RANK = {"Info": 0, "Low": 1, "Medium": 2, "High": 3, "Critical": 4}
+CLOSED = ("Fixed", "False Positive", "Accepted Risk")
+
+LEASE_SECONDS = 90
+HEARTBEAT_SECONDS = 15
+PROGRESS_SECONDS = 5       # at most one progress write this often
+OVERRUN_SECONDS = 900      # past the deadline by this much: something hangs, give up
+MAX_NAMES = 20_000         # names resolved per scan, before the cap on stored ones
+MAX_VALIDATED = 60
+MAX_ENDPOINTS_PER_HOST = 600
+# Columns of 20261225000900. Left out when the database is older (a rollback).
+NEW_COLUMNS = {"failed_stages", "diff", "cnames", "ipv6", "cert", "cert_not_after", "ports_scanned_at"}
+ENDPOINT_KINDS = {"page", "form", "api", "script", "sourcemap", "path", "url"}
+
+# Paths worth a finding when they exist, and pages that should not be public.
+_SENSITIVE_PATH = re.compile(
+    r"(^|/)(\.git|\.svn|\.hg|\.env|\.aws|\.ssh|\.htpasswd|\.npmrc|\.dockerenv|id_rsa|wp-config|web\.config|phpinfo|server-status"
+    r"|credentials?|secrets?|backups?|dumps?|database)([./_-]|$)|\.(bak|old|sql|sqlite3?|dump|pem|key|pfx|p12|tar\.gz|tgz)$", re.I)
+_ADMIN_PATH = re.compile(r"(^|/)(admin\w*|manager|management|console|phpmyadmin|cpanel|jenkins|grafana|kibana|actuator)([./_-]|$)", re.I)
 
 
 def app_severity(value: str | None) -> str:
@@ -74,91 +81,179 @@ def cve_confidence(in_kev: bool) -> tuple[str, list[str]]:
     return "Low", ["cve", "auto", "unconfirmed"]
 
 
-class ScanRefused(Exception):
-    pass
+def runner(name: str):
+    """A runner module, loaded when it is needed: a missing or broken file fails
+    one stage, not the worker."""
+    try:
+        return importlib.import_module(f"{__package__}.runners.{name}")
+    except ModuleNotFoundError as e:
+        raise ToolError(f"module not installed: {e.name}") from e
+    except Exception as e:
+        raise ToolError(f"module could not be loaded: {name} ({type(e).__name__}: {e})") from e
 
 
 class ScanCancelled(Exception):
     pass
 
 
+class HostSkipped(Exception):
+    """A safety check said no for this host. Not an error."""
+
+
 class Pipeline:
-    def __init__(self, db: Supabase, scan: dict) -> None:
+    def __init__(self, db: Supabase, scan: dict, worker: str = "") -> None:
         self.db = db
         self.scan = scan
+        self.worker = worker
         self.scan_id: str = scan["id"]
         self.target_id: str = scan["target_id"]
         self.mode: str = scan["mode"]
-        configured_pipeline = scan.get("pipeline")
-        self.pipeline_ids: set[str] | None = (
-            {item["id"] for item in configured_pipeline if isinstance(item, dict) and item.get("enabled") and isinstance(item.get("id"), str)}
-            if isinstance(configured_pipeline, list)
-            else None
-        )
+        chosen = scan.get("pipeline")
+        self.plan: list[str] = plan(self.mode, [
+            item.get("id") for item in chosen if isinstance(item, dict) and item.get("enabled")
+        ] if isinstance(chosen, list) else None)
+        self.old_database = "failed_stages" not in scan
         self.email: str | None = scan.get("requested_by_email")
-        self.stages: dict = dict(scan.get("stages") or {})
-        self.total_stages = len(self.pipeline_ids) if self.pipeline_ids is not None else len(MODULES)
         self.s = get_settings()
         self.workdir: Path = self.s.results_dir / self.scan_id
+        self.stages: dict = {}
+        # Every write is limited to this very run: a scan that was stopped, or
+        # stopped and started again, is never touched by the old run.
+        self.fence = {"id": f"eq.{self.scan_id}", "status": "eq.running"}
+
         # name -> subdomain row, ip -> host row (kept in sync with the DB)
         self.subs: dict[str, dict] = {}
         self.hosts: dict[str, dict] = {}
-        self.host_alias: dict[str, str] = {}  # id of an old duplicate host row -> id we use
-        self.findings_new = 0
-        self.findings_updated = 0
-        self.findings_reopened = 0
+        # The same rows as they were before this scan touched them.
+        self.before: dict[str, dict[str, dict]] = {"subdomains": {}, "hosts": {}}
+        self.kind = self.domain = ""
+        self.apex: str | None = None
+        self.probes: dict[str, dict] = {}
+        self.endpoints: list[dict] = []
+        self.buckets: dict[str, list[dict]] = defaultdict(list)
+        self.found_names: dict[str, str] = {}      # name -> module that saw it
+        self.saved: dict[str, dict] = {}           # finding id -> row + outcome
+        self.covered: set[tuple[str, str]] = set()  # (source, host) checked without an error
+        self._cves_done: set[tuple] = set()
+        self._cves_elsewhere: set[str] = set()  # saved under another name of the same server
+        self._tech_read: set[str] = set()  # names whose software was read completely
+        self._port_hosts: list[str] = []   # addresses with a recent port list
+        self.findings_new = self.findings_updated = self.findings_reopened = 0
         self.findings_critical_high = 0  # new High/Critical this scan, for alerts
+        self.baseline = False
+        self.diff: dict | None = None
+
         # Stages can run side by side; this guards the shared state above.
         self._lock = threading.RLock()
         self._cancel = threading.Event()
-
-    def _enabled(self, module_id: str) -> bool:
-        """Return whether a selected pipeline includes a module."""
-        return self.pipeline_ids is None or module_id in self.pipeline_ids
+        self.interrupted = False  # the worker is shutting down
+        self.began = time.monotonic()
+        minutes = self.s.full_deadline_min if self.mode == "full" else self.s.passive_deadline_min
+        self.ends = self.began + minutes * 60
+        self.scope = ScopeReader(db, self.target_id)
+        self._pushed = 0.0
+        self._dirty = False
+        self._logs: list[dict] = []
 
     # -- bookkeeping ---------------------------------------------------------
-    def stage(self, name: str, status: str, **info) -> None:
-        # Starting a new stage is the checkpoint where we honor a user "stop":
-        # if the row is no longer 'running', the user cancelled it — abort here.
+    def stage(self, name: str, status: str, /, **info) -> None:
+        """Record where a stage is. A failed write never fails the scan."""
         if status == "running":
-            self._abort_if_cancelled()
+            self._checkpoint()
         with self._lock:
-            self._write_stage(name, status, info)
+            progress = status == "running" and self.stages.get(name, {}).get("status") == "running"
+            self.stages[name] = {**{k: v for k, v in info.items() if v is not None}, "status": status, "at": now_iso()}
+            if not progress:
+                log.info("scan %s stage %s %s %s", self.scan_id, name, status, info)
+                self._logs.append({"scan_id": self.scan_id, "level": "error" if status == "failed" else "info",
+                                   "stage": name, "message": f"Stage {name} {status}", "metadata": info})
+            self._dirty = True
+            # Skipped stages come in bunches: the next real write carries them.
+            if status in ("skipped", "refused") or (progress and time.monotonic() - self._pushed < PROGRESS_SECONDS):
+                return
+            self._push(name)
+        if status == "running":
+            self._checkpoint()
 
-    def _write_stage(self, name: str, status: str, info: dict) -> None:
-        self.stages[name] = {"status": status, "at": now_iso(), **info}
-        log.info("scan %s stage %s %s %s", self.scan_id, name, status, info)
-        completed = sum(
-            1 for stage in self.stages.values()
-            if stage.get("status") in ("done", "skipped", "refused")
-        )
-        self.db.update(
-            "scans",
-            {"id": f"eq.{self.scan_id}"},
-            {
-                "stage": name,
-                "stages": self.stages,
-                "last_stage_at": self.stages[name]["at"],
-                "total_stages": self.total_stages,
-                "completed_stages": completed,
-                "worker_heartbeat_at": self.stages[name]["at"],
-            },
-        )
+    def _known_columns(self, values: dict) -> dict:
+        return {k: v for k, v in values.items() if k not in NEW_COLUMNS} if self.old_database else values
+
+    def _counters(self) -> dict:
+        """What was achieved so far. True for scans that still run, failed or were stopped too."""
+        return {"total_stages": len(self.plan), "completed_stages": self._completed(), "failed_stages": self._failed(),
+                "hosts_discovered": sum(h.get("scan_id") == self.scan_id for h in list(self.hosts.values())),
+                "findings_created": self.findings_new, "findings_updated": self.findings_updated}
+
+    def _completed(self) -> int:
+        """Finished stages, counted from the same set as the total."""
+        return sum(self.stages.get(i, {}).get("status") in ("done", "failed", "skipped", "refused") for i in self.plan)
+
+    def _failed(self) -> int:
+        return sum(self.stages.get(i, {}).get("status") == "failed" for i in self.plan)
+
+    def _push(self, name: str | None = None) -> None:
+        at = now_iso()
         try:
-            self.db.insert("scan_logs", {
-                "scan_id": self.scan_id,
-                "level": "error" if status == "failed" else "info",
-                "stage": name,
-                "message": f"Stage {name} {status}",
-                "metadata": info,
-            })
+            rows = self.db.update("scans", self.fence, self._known_columns({
+                **({"stage": name} if name else {}), "stages": self.stages, "last_stage_at": at, "worker_heartbeat_at": at,
+                **self._counters()}), columns="id")
+            self._pushed, self._dirty = time.monotonic(), False
+            if not rows:  # stopped, deleted or started again in the meantime
+                self._stop_tools()
         except Exception:
-            log.exception("scan log write failed for %s", self.scan_id)
+            log.exception("progress write failed for %s", self.scan_id)
+
+    def _flush_logs(self) -> None:
+        with self._lock:
+            rows, self._logs = self._logs, []
+        if rows:
+            try:
+                self.db.insert("scan_logs", rows)
+            except Exception:
+                log.warning("scan log write failed for %s", self.scan_id, exc_info=True)
 
     def _stop_tools(self) -> None:
         self._cancel.set()
         proc.cancel(self.workdir)
 
+    def interrupt(self) -> None:
+        """The worker is shutting down: stop now, go back to the queue."""
+        self.interrupted = True
+        self._stop_tools()
+
+    def _checkpoint(self) -> None:
+        if self._cancel.is_set():
+            raise ScanCancelled()
+
+    def _out_of_time(self) -> bool:
+        return time.monotonic() >= self.ends
+
+    def _heartbeat(self) -> str | None:
+        """Tell the database we are alive. Returns the scan's status, None if it is gone."""
+        try:
+            return self.db.rpc("heartbeat_scan", {"p_scan": self.scan_id, "p_worker": self.worker,
+                                                  "p_lease_seconds": LEASE_SECONDS})
+        except RpcMissing:
+            rows = self.db.update("scans", self.fence, {"worker_heartbeat_at": now_iso()}, columns="id,status")
+            return rows[0]["status"] if rows else None
+
+    def _tick(self, stop: threading.Event) -> None:
+        while not stop.wait(HEARTBEAT_SECONDS):
+            if time.monotonic() > self.ends + OVERRUN_SECONDS:
+                log.error("scan %s hangs far past its time limit, giving up", self.scan_id)
+                self._stop_tools()
+                return  # without a heartbeat the reaper takes the row
+            try:
+                if self._heartbeat() != "running":
+                    self._stop_tools()  # Stop was pressed, or the scan was deleted
+                elif self._dirty:
+                    with self._lock:
+                        self._push()
+                self._flush_logs()
+            except Exception as e:
+                log.warning("heartbeat of %s failed: %s", self.scan_id, e)
+
+    # -- running several things at once --------------------------------------
     def _each_host(self, items: list, work: Callable, apply: Callable, key: Callable) -> None:
         """Run work(item) for several hosts at once; call apply(done, item, result, error) here.
 
@@ -177,13 +272,15 @@ class Pipeline:
             for item in group:
                 if stop.is_set() or self._cancel.is_set():
                     results.put((item, None, ToolError("scan was stopped")))
-                    continue
-                try:
-                    results.put((item, work(item), None))
-                except Exception as e:
-                    results.put((item, None, e))
+                elif self._out_of_time():
+                    results.put((item, None, ToolError("the scan's time budget is used up")))
+                else:
+                    try:
+                        results.put((item, work(item), None))
+                    except Exception as e:
+                        results.put((item, None, e))
 
-        workers = min(getattr(self.s, "host_parallel", 1), len(groups))
+        workers = min(self.s.host_parallel, len(groups))
         with ThreadPoolExecutor(workers, thread_name_prefix=f"hosts-{self.scan_id[:8]}") as pool:
             for group in groups.values():
                 pool.submit(run_group, group)
@@ -198,1122 +295,1345 @@ class Pipeline:
         name, probe = item
         return (probe.get("ips") or [name])[0]
 
-    def _side_by_side(self, jobs: list[Callable[[], None]]) -> None:
-        if not getattr(self.s, "parallel_stages", False):
-            for job in jobs:
-                job()
+    def _run_batch(self, ids: Iterable[str]) -> None:
+        """Run the planned modules among ids side by side. One that uses another's
+        results waits for it."""
+        mods = [MODULES_BY_ID[i] for i in ids if i in self.plan]
+        if not self.s.parallel_stages:
+            for m in mods:
+                self._run_module(m)
             return
-        with ThreadPoolExecutor(len(jobs), thread_name_prefix=f"stages-{self.scan_id[:8]}") as pool:
-            errors = [e for e in [f.exception() for f in [pool.submit(job) for job in jobs]] if e]
-        if errors:
-            raise next((e for e in errors if isinstance(e, ScanCancelled)), errors[0])
+        futures: dict = {}
 
-    def _abort_if_cancelled(self) -> None:
-        if self._cancel.is_set():
-            raise ScanCancelled()
-        try:
-            rows = self.db.select("scans", {"id": f"eq.{self.scan_id}"}, "status")
-        except Exception:
-            return  # don't let a transient read error abort a good scan
-        if rows and rows[0].get("status") not in ("running", None):
-            self._stop_tools()
-            raise ScanCancelled()
+        def job(m: ModuleDef) -> None:
+            for d in (*m.dependencies, *m.optional_dependencies):
+                if d in futures:
+                    futures[d].exception()  # wait; what went wrong there is recorded there
+            self._run_module(m)
+
+        # Modules only wait for earlier ones, which got a thread first: no deadlock.
+        with ThreadPoolExecutor(6, thread_name_prefix=f"stages-{self.scan_id[:8]}") as pool:
+            for m in mods:
+                futures[m.id] = pool.submit(job, m)
+        for error in [f.exception() for f in futures.values()]:
+            if error:
+                raise error
 
     # -- entry point ---------------------------------------------------------
     def run(self) -> None:
-        self.workdir.mkdir(parents=True, exist_ok=True)
+        stop = threading.Event()
+        ticker = threading.Thread(target=self._tick, args=(stop,), daemon=True, name=f"heartbeat-{self.scan_id}")
+        try:
+            try:
+                self._begin()
+                ticker.start()
+                self._run()
+                self._checkpoint()  # stopped during the last stage: don't mark it done
+            except ScanCancelled:
+                self._end_stopped()
+            except Exception as e:
+                if self._cancel.is_set():  # the error came from being stopped
+                    self._end_stopped()
+                else:
+                    log.exception("scan %s failed", self.scan_id)
+                    self._end_failed(str(e))
+            else:
+                self._end_done()
+            self._flush_logs()
+        finally:
+            stop.set()
+            if ticker.is_alive():
+                ticker.join(timeout=5)
+            proc.clear_cancel(self.workdir)
+
+    def _begin(self) -> None:
         proc.clear_cancel(self.workdir)
+        if self.interrupted:
+            raise ScanCancelled()
+        proc.set_deadline(self.workdir, self.ends)
+        self.workdir.mkdir(parents=True, exist_ok=True)
         # A retried scan reuses its folder: old tool output must not be read as new.
         for old in self.workdir.iterdir():
             if old.is_file() and not old.name.startswith("screenshot-"):
                 old.unlink(missing_ok=True)
-        started = now_iso()
-        self.db.update(
-            "scans",
-            {"id": f"eq.{self.scan_id}"},
-            {
-                "status": "running",
-                "started_at": started,
-                "last_stage_at": started,
-                "total_stages": self.total_stages,
-                "completed_stages": 0,
-                "worker_heartbeat_at": started,
-            },
-        )
-        # No "scan started" notification: the scan row itself (status=running,
-        # visible in the queue) already signals the start, and emitting a
-        # notification on every start flooded users with tens of thousands of
-        # unread rows. Notifications now fire only on completion / failure /
-        # cancellation — the terminal states a user actually wants to hear about.
-        stop_heartbeat = threading.Event()
+        # The claim already set 'running'. Setting it here again would undo a Stop
+        # pressed since then; instead no matching row means: do not start.
+        started = self.scan.get("started_at")
+        if started:
+            self.fence["started_at"] = f"eq.{started}"
+        now = now_iso()
+        rows = self.db.update("scans", self.fence, self._known_columns({
+            "started_at": started or now, "finished_at": None, "error": None, "stage": None, "stages": {},
+            "last_stage_at": now, "worker_heartbeat_at": now, "duration_seconds": None, **self._counters()}))
+        if not rows:
+            raise ScanCancelled()
+        self.fence["started_at"] = f"eq.{rows[0]['started_at']}"
 
-        def _heartbeat_ticker():
-            while not stop_heartbeat.wait(15):
-                try:
-                    rows = self.db.update("scans", {"id": f"eq.{self.scan_id}"}, {"worker_heartbeat_at": now_iso()})
-                    if rows and rows[0].get("status") not in ("running", None):
-                        self._stop_tools()  # user pressed Stop: don't wait for the tool to finish
-                except Exception:
-                    pass
+    def _summary_values(self) -> dict:
+        now = now_iso()
+        return {"finished_at": now, "last_stage_at": now, "stages": self.stages,
+                "duration_seconds": int(time.monotonic() - self.began), **self._counters()}
 
-        hb_thread = threading.Thread(target=_heartbeat_ticker, daemon=True, name=f"heartbeat-{self.scan_id}")
-        hb_thread.start()
+    def _close_stages(self, status: str, **info) -> None:
+        for stage in self.stages.values():
+            if stage["status"] == "running":
+                stage.update(status=status, at=now_iso(), **info)
 
-        try:
+    def _final_write(self, values: dict) -> bool:
+        """The write that ends a scan. Tried for a few minutes: without it the row
+        says 'running' until the lease runs out, and all the work is done again."""
+        for wait in (0, 2, 10, 30, 60):
+            if wait and self.interrupted:
+                break
+            time.sleep(wait)
             try:
-                self._run()
-                self._abort_if_cancelled()  # stopped during the last stage: don't mark it done
-            finally:
-                stop_heartbeat.set()
-        except ScanCancelled:
-            log.info("scan %s cancelled by user", self.scan_id)
-            self.db.update("scans", {"id": f"eq.{self.scan_id}"},
-                           {"status": "failed", "error": "cancelled by user", "finished_at": now_iso(), "stages": self.stages,
-                            "completed_stages": self._completed_stage_count()})
-            self.db.notify(self.email, f"⏹️ Scan stopped — {self.scan['input']}", "cancelled by user", self.target_id)
-            return
-        except Exception as e:
-            log.exception("scan %s failed", self.scan_id)
-            self.db.update("scans", {"id": f"eq.{self.scan_id}"},
-                           {"status": "failed", "error": str(e)[:1000], "finished_at": now_iso(), "stages": self.stages,
-                            "completed_stages": self._completed_stage_count(), "worker_heartbeat_at": now_iso(),
-                            "duration_seconds": max(0, int((datetime.fromisoformat(now_iso()) - datetime.fromisoformat(started)).total_seconds()))})
-            self.db.notify(self.email, f"❌ Scan failed — {self.scan['input']}", str(e)[:300], self.target_id)
-            self.db.activity(self.target_id, "Recon scan failed", f"{self.scan['input']}: {str(e)[:300]}")
-            self.db.discord(f"\u274c **{self.scan['input']}** scan failed: {str(e)[:300]}")
-            return
+                if self.db.update("scans", self.fence, self._known_columns(values), columns="id"):
+                    return True
+                # Either somebody else ended it, or our answer got lost on the way.
+                return bool(self.db.select("scans", {**self.fence, "status": f"eq.{values['status']}"}, "id"))
+            except Exception as e:
+                log.warning("final write of %s failed: %s", self.scan_id, e)
+        return False
 
-        try:
-            self._score_hosts()
-        except Exception:
-            log.exception("risk scoring failed for scan %s", self.scan_id)
-
-        live = sum(1 for h in self.hosts.values() if h.get("status") == "Live")
-        summary = (f"{self.scan['input']}: {len(self.subs)} subdomains, {live} live hosts, "
-                   f"{self.findings_new} new findings")
-        finished = now_iso()
-        self.db.update("scans", {"id": f"eq.{self.scan_id}"},
-                       {"status": "done", "stage": "done", "finished_at": now_iso(), "stages": self.stages,
-                        "last_stage_at": finished, "worker_heartbeat_at": finished, "total_stages": self.total_stages,
-                        "completed_stages": self.total_stages,
-                        "duration_seconds": max(0, int((datetime.fromisoformat(finished) - datetime.fromisoformat(started)).total_seconds())),
-                        "hosts_discovered": len(self.hosts), "findings_created": self.findings_new,
-                        "findings_updated": self.findings_updated})
+    def _end_done(self) -> None:
+        self._close_stages("done")
+        for module_id in self.plan:
+            self.stages.setdefault(module_id, {"status": "skipped", "at": now_iso(), "detail": "nothing to do"})
+        if not self._final_write({"status": "done", "stage": "done", "error": None, **self._summary_values(),
+                                  **({"diff": self.diff} if self.diff else {})}):
+            return self._end_stopped()
+        live = sum(h.get("status") == "Live" and h.get("scan_id") == self.scan_id for h in self.hosts.values())
+        summary = f"{self.scan['input']}: {len(self.subs)} subdomains, {live} live hosts, {self.findings_new} new findings"
         if self.findings_reopened:
             summary += f" · {self.findings_reopened} fixed finding(s) seen again and reopened"
-        self.db.notify(self.email, f"✅ Scan complete — {self.scan['input']}", summary, self.target_id)
-        self.db.activity(self.target_id, f"Recon scan ({self.mode}) finished", summary)
+        if failed := self._failed():
+            summary += f" · {failed} check(s) failed"
+        # A monitor reports only when something changed.
+        changed = self.findings_new or self.findings_reopened or any((self.diff or {}).get("counts", {}).values())
+        if changed or not self.scan.get("schedule_id"):
+            self.db.notify(self.email, f"✅ Scan complete: {self.scan['input']}", summary, self.target_id)
+            self.db.activity(self.target_id, f"Recon scan ({self.mode}) finished", summary)
         # Only ping Discord when a scan is worth a look, so bulk runs don't flood it.
         if self.findings_critical_high or self.findings_reopened:
             self.db.discord(
-                f"\U0001f6a8 **{self.scan['input']}** — {self.findings_critical_high} new high/critical "
+                f"\U0001f6a8 **{self.scan['input']}**: {self.findings_critical_high} new high/critical "
                 f"finding(s), {self.findings_new} new total, {live} live host(s)."
                 + (f" {self.findings_reopened} fixed finding(s) reopened." if self.findings_reopened else ""))
 
-    def _completed_stage_count(self) -> int:
-        return sum(
-            1 for stage in self.stages.values()
-            if stage.get("status") in ("done", "skipped", "refused")
-        )
+    def _end_failed(self, error: str) -> None:
+        self._close_stages("failed", error=error[:200])
+        if not self._final_write({"status": "failed", "error": error[:1000], **self._summary_values()}):
+            return
+        self.db.notify(self.email, f"❌ Scan failed: {self.scan['input']}", error[:300], self.target_id)
+        self.db.activity(self.target_id, "Recon scan failed", f"{self.scan['input']}: {error[:300]}")
+        self.db.discord(f"❌ **{self.scan['input']}** scan failed: {error[:300]}")
 
+    def _end_stopped(self) -> None:
+        if self.interrupted:
+            # Not the scan's fault, so no retry is spent.
+            log.info("scan %s goes back to the queue: the worker is stopping", self.scan_id)
+            self._final_write({"status": "queued", "stage": None, "stages": {}, "started_at": None, "completed_stages": 0,
+                               "worker_heartbeat_at": None,
+                               **({"claimed_by": None, "lease_expires_at": None} if "claimed_by" in self.scan else {})})
+            return
+        log.info("scan %s was stopped", self.scan_id)
+        self._close_stages("skipped", detail="the scan was stopped")
+        try:
+            # Stop already set the status. This only adds what was found, and only if
+            # the row still belongs to this run (a re-run has another start time).
+            rows = self.db.update("scans", {**self.fence, "status": "eq.failed"},
+                                  self._known_columns(self._summary_values()), columns="id")
+            if rows:
+                self.db.notify(self.email, f"⏹️ Scan stopped: {self.scan['input']}", "cancelled by user", self.target_id)
+        except Exception:
+            log.exception("could not store the counters of stopped scan %s", self.scan_id)
+
+    # -- the scan ------------------------------------------------------------
     def _run(self) -> None:
-        kind, value = parse_target(self.scan["input"])
-        targets = self.db.select("targets", {"id": f"eq.{self.target_id}"}, "id,scope")
-        if not targets:
-            raise ScanRefused("target not found")
-        scope = Scope.from_rows(
-            targets[0].get("scope"),
-            self.db.select_all("scope_entries", {"target_id": f"eq.{self.target_id}"}, "kind,value"),
-        )
-        # a + b: subdomains and DNS (domains only)
-        if kind == "domain" and self._enabled("subfinder"):
-            if self.mode == "enrich":
-                # Known host: skip subfinder, just confirm + probe this name.
-                self.stage("subfinder", "skipped", detail="enrich mode")
-                found = [{"name": value, "sources": ["input"]}]
-            else:
-                self.stage("subfinder", "running")
-                found = subfinder.run(value, self.workdir)
-                self.stage("subfinder", "done", count=len(found))
-                found = self._augment_ctlogs(value, found)
-            self._upsert_subdomains(found)
+        self.kind, self.domain = parse_target(self.scan["input"])
+        if not self.db.select("targets", {"id": f"eq.{self.target_id}"}, "id"):
+            raise ToolError("the target of this scan no longer exists")
+        try:
+            self.baseline = events.is_baseline(self.db, self.scan)
+        except Exception:
+            log.warning("could not look up earlier scans", exc_info=True)
+        self.apex = self._zone(self.domain) if self.kind == "domain" else None
 
-            if self._enabled("dnsx"):
-                self.stage("dnsx", "running")
-                resolved = dnsx.run([f["name"] for f in found], self.workdir)
-                # SSRF guard: never probe a name that resolves to a private /
-                # internal address (e.g. a domain pointed at 127.0.0.1 or a
-                # cloud metadata IP). Strip private IPs; drop names left with none.
-                resolved = {
-                    name: {**r, "ips": [ip for ip in r["ips"] if normalize_public_ip(ip)]}
-                    for name, r in resolved.items()
-                }
-                resolved = {name: r for name, r in resolved.items() if r["ips"]}
-                self._apply_dns(resolved)
-                self.stage("dnsx", "done", count=len(resolved), unresolved=len(found) - len(resolved))
-            else:
-                resolved = {f["name"]: [] for f in found}
-                self.stage("dnsx", "skipped", detail="disabled by selected pipeline")
-            probe_inputs = sorted(resolved)
-        else:
-            self.stage("subfinder", "skipped", detail="input is an IP or disabled")
-            self.stage("dnsx", "skipped", detail="input is an IP")
-            resolved = {}
-            probe_inputs = [value]
-
-        # c + d: httpx + CDN flag -> hosts
-        if self._enabled("httpx"):
-            self.stage("httpx", "running")
-            probes, warning = http_probe.run(probe_inputs, self.workdir)
-            self._apply_probes(probes, resolved)
-        else:
-            probes, warning = {}, None
-            self.stage("httpx", "skipped", detail="disabled by selected pipeline")
-        if kind == "ip" and value not in probes:
+        resolved = self._discover()
+        self._run_module(MODULES_BY_ID["httpx"], lambda m: self._probe(m, resolved))
+        if self.kind == "ip" and self.domain not in self.probes:
             # No HTTP answer. Still record it; nmap decides whether anything is open.
-            self._upsert_hosts({value: {"status": "Filtered"}})
-        cdn = sum(1 for p in probes.values() if p["is_cdn"])
-        self.stage("httpx", "done", live=len(probes), cdn=cdn, **({"warning": warning} if warning else {}))
+            self._load_known("hosts", "ip", [self.domain], self.hosts)
+            known = self.hosts.get(self.domain) or {}
+            self._upsert_hosts({self.domain: {"status": known.get("status") if known.get("ports") else "Filtered"}})
+        self._capture_screenshots()
+        self._run_batch(["fingerprint", "origin"])
+        self._write_tech()
+        self._run_batch(["cve"])
+        self._run_batch(["tls_cert", "js_surface", "web_headers", "well_known", "email_dns", "wayback", "subdomain_takeover"])
 
-        # Visual evidence is collected only after HTTP probing has established a
-        # public, responsive URL. It is opt-in because a browser loads assets.
-        self._capture_screenshots(probes)
+        # ---- ACTIVE: _run_module and _checked let nothing below touch a host
+        # ---- that is not on the allowlist at that moment.
+        if self.mode == "full":
+            self._detect_firewalls()
+        self._run_batch(["dns_zone", "ipv6"])
+        self._run_batch(["nmap"])
+        if self.stages.get("nmap", {}).get("status") == "done" and "cve" in self.plan:
+            self._run_module(MODULES_BY_ID["cve"], self._cves_from_ports)
+        self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "exposure",
+                         "cloud_storage", "api_discovery", "api_security", "open_redirect"])
+        self._add_found_names()
+        self._run_batch(["validator"])
+        self._guarded("scoring", self._score_hosts)
+        self._run_batch(["change_monitor"])
 
-        # e0: origin discovery — if the site is CDN-fronted, look for the real
-        # server leaking through non-proxied records (mail, ftp, dev, …).
-        # Skipped in enrich mode to keep bulk runs fast.
-        if kind == "domain" and self.mode != "enrich":
-            if cdn > 0:
-                self.stage("origin", "running")
-                self._discover_origin(value, probes)
-            else:
-                self.stage("origin", "skipped", detail="not behind a CDN")
-
-        # c2 + c3: whatweb (deeper tech) + wafw00f (WAF). Passive tier: light,
-        # runs on any input. whatweb output is merged into probe tech so the
-        # CVE match below sees it.
-        if self._enabled("fingerprint") or self._enabled("whatweb") or self._enabled("wafw00f"):
-            self._fingerprint(probes)
-        else:
-            self.stage("whatweb", "skipped", detail="disabled by selected pipeline")
-            self.stage("wafw00f", "skipped", detail="disabled by selected pipeline")
-
-        # f (passive part): CVEs from httpx + whatweb tech versions
-        cve_ready = cve_db.is_ready()
-        if cve_ready and self._enabled("cve"):
-            self.stage("cve", "running", source="httpx")
-            n = self._cves_from_tech(probes)
-            self.stage("cve", "done" if self.mode == "passive" else "running", count=n, source="httpx")
-        else:
-            self.stage("cve", "skipped", detail="disabled by selected pipeline or local CVE DB not synced")
-
-        # Lightweight passive modules (HTTP/DNS only, read-only). Skipped in the
-        # fast bulk "enrich" path so single-host rescans stay quick.
-        if self.mode != "enrich":
-            self._run_passive_modules(value, kind, probes)
-
-        if self.mode != "full":
-            self.stage("nmap", "skipped", detail="passive mode")
-            self.stage("nuclei", "skipped", detail="passive mode")
-            return
-
-        # ---- SCOPE GATE: nothing below runs on out-of-scope hosts ----------
-        if not scope.target_in_scope:
-            reason = "target is marked Out of Scope"
-            self.stage("nmap", "refused", detail=reason)
-            self.stage("nuclei", "refused", detail=reason)
-            return
-        if scope.empty:
-            reason = "no scope entries for this target"
-            self.stage("nmap", "refused", detail=reason)
-            self.stage("nuclei", "refused", detail=reason)
-            return
-
-        # e: nmap
-        nmap_enabled = self._enabled("nmap")
-        names_by_ip: dict[str, list[str]] = defaultdict(list)
-        for name, p in probes.items():
-            for ip in p["ips"]:
-                names_by_ip[ip].append(name)
-        allowed, skipped_cdn, skipped_scope = [], [], []
-        for ip in sorted(self.hosts):
-            host = self.hosts[ip]
-            if host.get("scan_id") != self.scan_id or not normalize_public_ip(ip):
-                continue  # only hosts this scan found, never older manual rows
-            if host.get("status") != "Live" and not (kind == "ip" and ip == value):
-                continue
-            if host.get("is_cdn"):
-                skipped_cdn.append(ip)
-                continue
-            ok = scope.ip_allowed(ip) if self.s.nmap_require_ip_scope else (
-                scope.ip_allowed(ip) or any(scope.hostname_allowed(n) for n in names_by_ip.get(ip, []))
-            )
-            (allowed if ok else skipped_scope).append(ip)
-        capped = allowed[self.s.max_heavy_hosts:]
-        allowed = allowed[: self.s.max_heavy_hosts]
-
-        if not nmap_enabled:
-            self.stage("nmap", "skipped", detail="disabled by selected pipeline")
-        else:
-            self.stage("nmap", "running", queued=len(allowed), skipped_cdn=len(skipped_cdn),
-                       skipped_out_of_scope=len(skipped_scope), skipped_cap=len(capped))
-        errors = []
-
-        def nmap_done(i: int, ip: str, result: dict | None, error: Exception | None) -> None:
-            if error:
-                log.warning("nmap %s: %s", ip, error)
-                errors.append(f"{ip}: {error}")
-            else:
-                self._apply_nmap(ip, result)
-            self.stage("nmap", "running", done=i, queued=len(allowed), skipped_cdn=len(skipped_cdn),
-                       skipped_out_of_scope=len(skipped_scope), skipped_cap=len(capped))
-
-        if nmap_enabled:
-            self._each_host(allowed, lambda ip: nmap.run(ip, self.workdir), nmap_done, key=lambda ip: ip)
-            self.stage("nmap", "done", scanned=len(allowed) - len(errors), skipped_cdn=len(skipped_cdn),
-                       skipped_out_of_scope=len(skipped_scope), skipped_cap=len(capped),
-                       **({"errors": errors[:10]} if errors else {}))
-
-        # f (active part): CVEs from nmap versions
-        if cve_ready:
-            n = self._cves_from_nmap(allowed)
-            self.stage("cve", "done", count=self.stages.get("cve", {}).get("count", 0) + n, source="httpx+nmap")
-
-        # In-scope live URLs (host-gated), reused by nuclei + the web tools below.
-        # CDN/Cloudflare hosts are skipped: you'd be scanning the edge, not the
-        # origin — it's pointless and nuclei against a WAF is very slow.
-        candidates = [
-            (name, p) for name, p in sorted(probes.items())
-            if scope.hostname_allowed(name) or any(scope.ip_allowed(ip) for ip in p["ips"])
-        ]
-        cdn_skipped = sum(1 for _, p in candidates if p["is_cdn"])
-        inscope: list[tuple[str, dict]] = [(n, p) for n, p in candidates if not p["is_cdn"]][: self.s.max_heavy_hosts]
-        urls = [self._url_for(name, p) for name, p in inscope]
-
-        # g-i: independent web checks, side by side.
-        self._side_by_side([
-            lambda: self._run_testssl(inscope),
-            lambda: self._run_nuclei(urls, probes, cdn_skipped),
-            lambda: self._run_feroxbuster(inscope),
-            lambda: self._run_nikto(inscope),
-            lambda: self._run_exposure(inscope),
-            lambda: self._run_api_discovery(inscope),
-            lambda: self._guarded("api_security", lambda: self._run_api_security(inscope)),
-            lambda: self._guarded("open_redirect", lambda: self._run_open_redirect(inscope)),
-        ])
-
-    def _run_nuclei(self, urls: list[str], probes: dict[str, dict], cdn_skipped: int) -> None:
-        if not self._enabled("nuclei"):
-            self.stage("nuclei", "skipped", detail="disabled by selected pipeline")
-            return
-        if not urls:
-            self.stage("nuclei", "skipped", detail=f"no non-CDN in-scope hosts ({cdn_skipped} CDN skipped)")
-            return
-        self.stage("nuclei", "running", urls=len(urls), cdn_skipped=cdn_skipped)
+    @staticmethod
+    def _guarded(what: str, fn: Callable[[], None]) -> None:
+        """For housekeeping steps that are not a stage."""
         try:
-            results = nuclei.run(urls, self.workdir)
-        except ToolError as e:
-            self.stage("nuclei", "skipped", detail=str(e))
-            return
-        n = self._apply_nuclei(results, probes)
-        note = getattr(results, "note", None)
-        self.stage("nuclei", "done", urls=len(urls), findings=n, cdn_skipped=cdn_skipped,
-                   **({"warning": note} if note else {}))
+            fn()
+        except ScanCancelled:
+            raise
+        except Exception:
+            log.exception("%s failed", what)
 
-    # -- origin discovery + risk scoring -------------------------------------
-    def _discover_origin(self, domain: str, probes: dict[str, dict]) -> None:
+    @staticmethod
+    def _zone(name: str) -> str:
+        """The domain this name belongs to; the name itself when it is one."""
         try:
-            candidates = origin.run(domain, self.workdir)
+            apex = runner("dnsutil").zone_apex(name)
         except Exception as e:
-            self.stage("origin", "done", found=0, error=str(e)[:150])
+            log.warning("zone lookup of %s: %s", name, e)
+            apex = None
+        if apex and (name == apex or name.endswith("." + apex)):
+            return apex
+        # DNS gave no answer. "example.co.uk" is a domain, "app.example.com" a host in one.
+        labels = name.split(".")
+        size = 3 if len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in (
+            "co", "com", "net", "org", "ac", "edu", "gov", "or", "ne", "go") else 2
+        return ".".join(labels[-size:])
+
+    @property
+    def is_leaf(self) -> bool:
+        """One host inside a domain, like app.example.com."""
+        return self.kind == "domain" and self.domain != self.apex
+
+    # -- the one way a module starts -----------------------------------------
+    def _not_now(self, m: ModuleDef) -> tuple[str, str] | None:
+        """(state, reason) when this module must not run, else None."""
+        if m.enable_setting and not getattr(self.s, m.enable_setting):
+            return "skipped", "turned off on the scan server"
+        if m.per in ("domain", "name") or m.apex_only:
+            if self.kind == "ip":
+                return "skipped", "needs a domain name, not an address"
+            if m.apex_only and self.is_leaf:
+                return "skipped", f"about the whole domain: runs when you scan {self.apex}"
+        if m.tier == ACTIVE:
+            if self.mode != "full":
+                return "skipped", "only runs in a full scan"
+            scope = self.scope.get([self.domain, *self.probes], max_age=1)
+            if scope.refusal or scope.empty:
+                return "refused", scope.refusal or "nothing this scan found is on the allowlist of this target"
+        for d in m.dependencies:
+            state = self.stages.get(d, {})
+            if state.get("status") == "failed" or state.get("blocked"):
+                return "skipped", f"needs \"{MODULES_BY_ID[d].name}\", which did not work"
+        if self._out_of_time() and m.id != "change_monitor":
+            return "skipped", "the scan's time budget is used up"
+        return None
+
+    def _run_module(self, m: ModuleDef, handler: Callable[[ModuleDef], None] | None = None) -> None:
+        """Every module starts here. Whatever goes wrong stays inside its stage."""
+        if m.id not in self.plan:
             return
-        if not candidates:
-            self.stage("origin", "done", found=0)
+        try:
+            self._checkpoint()
+            no = self._not_now(m)
+            if no:
+                blocked = no[1].startswith("needs \"")
+                self.stage(m.id, no[0], detail=no[1], **({"blocked": True} if blocked else {}))
+                return
+            (handler or getattr(self, f"_do_{m.id}", self._generic))(m)
+        except ScanCancelled:
+            raise
+        except Exception as e:
+            self._checkpoint()  # a tool killed by Stop is not a failure
+            if not isinstance(e, ToolError):
+                log.exception("module %s failed", m.id)
+            self.stage(m.id, "failed", error=str(e)[:300] or type(e).__name__)
+
+    # -- the one way a module reaches a host ---------------------------------
+    def _addresses(self, name: str) -> list[str]:
+        """Current addresses of a host, or none if ANY of them is not public."""
+        return runner("webutil").public_addresses(name)
+
+    def _checked(self, m: ModuleDef, name: str) -> list[str]:
+        """Right before a module touches a host: is it still public, still allowed?"""
+        self._checkpoint()
+        ips = self._addresses(name)
+        if not ips:
+            raise HostSkipped("no public address any more")
+        if m.tier == ACTIVE and not self._host_allowed(name, ips):
+            raise HostSkipped("not on the allowlist any more")
+        return ips
+
+    def _host_allowed(self, name: str, ips: Iterable[str]) -> bool:
+        scope = self.scope.get([name])
+        if normalize_public_ip(name):
+            return self._ip_allowed(name, scope)
+        return scope.host_allowed(name, ips)
+
+    def _ip_allowed(self, ip: str, scope: Scope) -> bool:
+        """An address is allowed by its own entry, or by an allowed name that points
+        at it (unless NMAP_REQUIRE_IP_SCOPE). A denied name on it blocks it."""
+        names = [n for n, p in list(self.probes.items()) if ip in p["ips"]]
+        if scope.denied(ip) or any(scope.denied(n) for n in names):
+            return False
+        return scope.ip_allowed(ip) or (
+            not self.s.nmap_require_ip_scope and any(scope.hostname_allowed(n) for n in names))
+
+    def _allowed(self, value: str) -> bool:
+        """For modules that decide per name or address themselves (Ctx.allowed)."""
+        try:
+            ip = normalize_public_ip(value)
+            scope = self.scope.get([value, *self.probes])
+            if ip:
+                return self._ip_allowed(ip, scope)
+            row = self.subs.get(value) or {}
+            ips = (self.probes.get(value) or {}).get("ips") or (row.get("resolved_ips") if row.get("scan_id") == self.scan_id else None)
+            return scope.host_allowed(value, ips)
+        except Exception:
+            log.warning("scope check of %s failed, answering no", value, exc_info=True)
+            return False
+
+    def _allowed_at(self, name: str, ips: list[str]) -> bool:
+        """For a module that found an address of a name by itself (Ctx.allowed_at)."""
+        try:
+            return self.scope.get([name]).host_allowed(name, ips)
+        except Exception:
+            log.warning("scope check of %s failed, answering no", name, exc_info=True)
+            return False
+
+    def _ctx(self) -> Ctx:
+        with self._lock:
+            # Only this scan's rows, and only ports read lately: a port from last month may be closed or somebody else's.
+            hosts = {ip: h if ip in self._port_hosts else {**h, "ports": None}
+                     for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id}
+            subs = {n: s for n, s in self.subs.items() if s.get("scan_id") == self.scan_id}
+            return Ctx(domain=self.domain if self.kind == "domain" else None, apex=self.apex, kind=self.kind,
+                       probes=dict(self.probes), subs=subs, hosts=hosts, endpoints=list(self.endpoints),
+                       allowed=self._allowed, allowed_at=self._allowed_at, cancelled=lambda: self._cancel.is_set() or self._out_of_time())
+
+    def _rank(self, name: str) -> tuple:
+        probe = self.probes.get(name) or {}
+        return (name != self.domain, name != self.apex, name not in (f"www.{self.domain}", f"www.{self.apex}"),
+                not 200 <= (probe.get("status_code") or 0) < 400, not probe, name)
+
+    def _pick_hosts(self, items: list, cap: int, name: Callable = lambda i: i[0]) -> tuple[list, int]:
+        """The hosts that matter most, up to the cap, and how many were left out:
+        what was asked for, the domain, www, sites that answer, then the rest."""
+        ordered = sorted(items, key=lambda i: self._rank(name(i)))
+        return ordered[:cap], max(0, len(ordered) - cap)
+
+    def _web_hosts(self, m: ModuleDef) -> tuple[list[tuple[str, dict]], dict]:
+        """(live sites this module may visit, what was left out and why)."""
+        hosts, left_out = list(self.probes.items()), {}
+        if m.tier == ACTIVE:
+            allowed = [(n, p) for n, p in hosts if self._host_allowed(n, p["ips"])]
+            left_out["skipped_out_of_scope"] = len(hosts) - len(allowed)
+            hosts = allowed
+            if not m.behind_cdn:
+                hosts = [(n, p) for n, p in allowed if not p["is_cdn"]]
+                left_out["skipped_cdn"] = len(allowed) - len(hosts)
+        hosts, left_out["skipped_cap"] = self._pick_hosts(hosts, self.s.max_heavy_hosts)
+        return hosts, {k: v for k, v in left_out.items() if v}
+
+    @staticmethod
+    def _no_hosts(left_out: dict) -> str:
+        why = [f"{left_out[k]} {text}" for k, text in (("skipped_out_of_scope", "not on the allowlist"),
+                                                       ("skipped_cdn", "behind a CDN")) if left_out.get(k)]
+        return "no site to check: " + ", ".join(why) if why else "no live sites"
+
+    # -- the adapter: runs any module that declares `per` ----------------------
+    def _generic(self, m: ModuleDef) -> None:
+        left_out: dict = {}
+        if m.per == "host":
+            items, left_out = self._web_hosts(m)
+            if not items:
+                return self.stage(m.id, "skipped", detail=self._no_hosts(left_out), **left_out)
+            work, key = (lambda i: self._visit(m, *i)), self._server_of
+        elif m.per == "name":
+            # A name whose alias leads nowhere is the interesting one, so unresolved
+            # names with a CNAME come first.
+            names = [n for n, s in self.subs.items() if s.get("scan_id") == self.scan_id]
+            names.sort(key=lambda n: (not self.subs[n].get("cnames"), self._rank(n)))
+            items, over = names[:300], max(0, len(names) - 300)
+            left_out = {"skipped_cap": over} if over else {}
+            if not items:
+                return self.stage(m.id, "skipped", detail="no names to check")
+            work, key = (lambda n: self._call(m, n)), (lambda n: n)
+        else:
+            if m.per == "domain" and m.tier == ACTIVE and not self._allowed(self.domain):
+                return self.stage(m.id, "refused", detail=f"{self.domain} is not on the allowlist")
+            # A finding of a scan-wide module can be about the whole domain (a shared bucket).
+            items = [self.apex or self.domain] if m.per == "scan" else [self.domain]
+            work, key = (lambda d: self._call(m, d)), (lambda d: d)
+
+        out, errors, refused, notes, numbers = Result(), [], [], [], defaultdict(int)
+        self.stage(m.id, "running", hosts=len(items) if m.per == "host" else None, **left_out)
+
+        def done(i: int, item, res: Result | None, error: Exception | None) -> None:
+            name = item[0] if m.per == "host" else item
+            if isinstance(error, HostSkipped):
+                refused.append(f"{name}: {error}")
+            elif error:
+                self._checkpoint()
+                log.warning("%s %s: %s", m.id, name, error)
+                errors.append(f"{name}: {str(error)[:200]}")
+            else:
+                self._collect(m, name, res, out)
+                if res.error:
+                    notes.append(f"{name}: {res.error}" if len(items) > 1 else res.error)
+                elif m.per != "scan" and not res.info.get("skipped_cap"):
+                    # Only a complete look can say later that a problem is gone.
+                    self.covered.add((m.source or m.id, name))
+                for k, v in res.info.items():
+                    if isinstance(v, int) and not isinstance(v, bool):
+                        numbers[k] += v
+            if i < len(items):
+                self.stage(m.id, "running", done=i, hosts=len(items), findings=len(out.findings), **left_out)
+
+        self._each_host(items, work, done, key=key)
+        self._checkpoint()
+        saved = self._save_findings(out.findings)
+        self._save_endpoints(out.endpoints)
+        info = {**numbers, **left_out, "findings": saved, "warning": "; ".join(notes[:5])[:500] or None,
+                "errors": errors[:10] or None, "refused_hosts": refused[:10] or None}
+        if m.per == "host":
+            info["hosts"] = len(items) - len(errors) - len(refused)
+        info["skipped_cap"] = numbers.get("skipped_cap", 0) + left_out.get("skipped_cap", 0) or None
+        if refused and len(refused) == len(items):
+            self.stage(m.id, "refused", detail=refused[0], **left_out)
+        elif errors and len(errors) + len(refused) == len(items):
+            self.stage(m.id, "failed", error=errors[0], errors=errors[:10], **left_out)
+        else:
+            self.stage(m.id, "done", **info)
+
+    def _call(self, m: ModuleDef, target: str) -> Result:
+        """Call a module's entry the way it wants to be called, and always return a Result."""
+        fn = getattr(runner(m.runner or m.id), m.entry, None)
+        if fn is None:  # dns_zone may offer run(ctx) instead of check(domain)
+            fn = getattr(runner(m.runner or m.id), "run")
+        wants = list(inspect.signature(fn).parameters)
+        kw = {"refs": dict(self.buckets)} if "refs" in wants else {}
+        webutil.start_tally()
+        if wants and wants[0] == "ctx":
+            res = fn(self._ctx(), **kw)
+        elif "ctx" in wants:
+            res = fn(target, ctx=self._ctx(), **kw)
+        else:
+            res = fn(target)
+        if res is None:
+            res = Result()
+        elif isinstance(res, dict):
+            res = Result(findings=[res])
+        elif isinstance(res, list):
+            res = Result(findings=res, error=getattr(res, "note", None))
+        if not res.error and webutil.unanswered():
+            # A site that is down has no findings, but that does not mean they are fixed.
+            res.error = "the site gave no usable answer"
+        return res
+
+    def _visit(self, m: ModuleDef, name: str, probe: dict) -> Result:
+        self._checked(m, name)
+        url = self._url_for(name, probe)
+        if not m.tools:
+            return self._call(m, url)
+        # External tools are the heavy ones: one at a time per server, over all scans.
+        with proc.hold_address(self._server_of((name, probe)), self.workdir):
+            self._checked(m, name)  # the wait can be long
+            rows = getattr(runner(m.runner or m.id), m.entry)(name if m.id == "testssl" else url, self.workdir, self._safe(name))
+        res = getattr(self, f"_from_{m.id}")(rows, url)
+        res.error = getattr(rows, "note", None)
+        return res
+
+    def _collect(self, m: ModuleDef, name: str, res: Result, out: Result) -> None:
+        """Merge one module result into the shared state. Runs in one thread per stage."""
+        source = m.source or m.id
+        probe = self.probes.get(name)
+        url = self._url_for(name, probe) if probe else None
+        for f in res.findings:
+            row = self._row(f, source, m.finding_type, name, url or f.get("affected_url") or name)
+            if m.per == "scan" and not (f.get("host") or f.get("ip")):
+                row.update(host_id=None, subdomain_id=None)  # about the domain, not about one server
+            out.findings.append(row)
+        for e in res.endpoints:
+            out.endpoints.append({"source": m.id, **e})
+        with self._lock:
+            self.endpoints += [{"source": m.id, **e} for e in res.endpoints]
+            for s in res.subdomains:
+                self.found_names.setdefault(s["name"], s.get("source") or m.id)
+            if isinstance(res.info.get("buckets"), list):
+                self.buckets[name] += res.info["buckets"]  # an empty list says: already looked
+        self._store_certs(res.info.get("certs"))
+        v6 = res.info.get("addresses")
+        if isinstance(v6, dict):
+            self._write_subs({n: {"ipv6": sorted(ips)} for n, ips in v6.items() if n in self.subs})
+            self._upsert_hosts({ip: {"ipv6": sorted(ips)} for n, ips in v6.items()
+                                if (ip := self._host_ip_for(self.probes.get(n) or {})) and ":" not in ip})
+        hosts = {ip: cols for ip, cols in res.hosts.items() if normalize_public_ip(ip)}
+        if hosts:
+            self._upsert_hosts(hosts)
+
+    # -- finding names and sites -----------------------------------------------
+    def _discover(self) -> dict[str, dict]:
+        """Names of this scan with their public addresses, already stored."""
+        if self.kind == "ip":
+            for i in ("subfinder", "ctlogs"):
+                self._run_module(MODULES_BY_ID[i])  # records why it does not apply
+            if "dnsx" in self.plan:
+                self.stage("dnsx", "skipped", detail="the input is an address")
+            return {self.domain: {"ips": [self.domain]}}
+
+        found: dict[str, set[str]] = {self.domain: {"input"}}
+
+        def subfinder(m: ModuleDef) -> None:
+            self.stage(m.id, "running")
+            rows = runner("subfinder").run(self.domain, self.workdir)
+            for r in rows:
+                found.setdefault(r["name"], set()).update(r["sources"])
+            self.stage(m.id, "done", count=len(rows), warning=getattr(rows, "note", None),
+                       skipped_cap=getattr(rows, "skipped_cap", None) or None)
+
+        def ctlogs(m: ModuleDef) -> None:
+            self.stage(m.id, "running")
+            raw = runner("ctlogs").fetch(self.domain)
+            res = raw if isinstance(raw, Result) else Result(subdomains=[{"name": n, "source": "crt.sh"} for n in raw])
+            before = len(found)
+            for s in res.subdomains:
+                found.setdefault(s["name"], set()).add(s.get("source") or "crt.sh")
+            rows = [self._row(f, "ctlogs", m.finding_type, f.get("host") or self.domain, f.get("affected_url") or self.domain)
+                    for f in res.findings]
+            if not res.error:
+                self.covered.add(("ctlogs", self.domain))
+            self.stage(m.id, "done", found=len(res.subdomains), added=len(found) - before, warning=res.error,
+                       findings=self._save_findings(rows), certificates=res.info.get("certificates"))
+
+        self._run_module(MODULES_BY_ID["subfinder"], subfinder)
+        self._run_module(MODULES_BY_ID["ctlogs"], ctlogs)
+        if "subfinder" in self.plan and not self.is_leaf:
+            # Names from earlier scans, scripts and certificates: public sources forget.
+            for row in self.db.select("subdomains", {"target_id": f"eq.{self.target_id}", "name": f"like.*.{self.domain}",
+                                                     "order": "last_seen.desc.nullslast", "limit": "1000"}, "name"):
+                found.setdefault(row["name"].lower(), {"earlier scan"})
+
+        # Everything is resolved before the list is cut, so the cut removes names
+        # that lead nowhere first.
+        names = sorted(found, key=self._rank)[:MAX_NAMES]
+        resolved: dict[str, dict] = {}
+        aliases: dict[str, list[str]] = {}
+        partial = True
+
+        def dnsx(m: ModuleDef) -> None:
+            nonlocal partial
+            self.stage(m.id, "running", names=len(names))
+            answer = runner("dnsx").run(names, self.workdir)
+            resolved.update(answer)
+            aliases.update(getattr(answer, "unresolved", {}))
+            note = getattr(answer, "note", None)
+            partial = bool(note)
+            self.stage(m.id, "done", count=len(answer), unresolved=len(names) - len(answer), warning=note)
+
+        self._run_module(MODULES_BY_ID["dnsx"], dnsx)
+        if partial:
+            # dnsx is off, broken or stopped early. The address check below is not
+            # optional, so look the rest up one by one.
+            rest = [n for n in names if n not in resolved][:self.s.max_subdomains]
+            with ThreadPoolExecutor(16, thread_name_prefix="lookup") as pool:
+                for name, ips in zip(rest, pool.map(self._addresses, rest)):
+                    if ips:
+                        resolved[name] = {"ips": ips, "checked": True}
+        self._checkpoint()
+
+        # SSRF guard, for every pipeline: a name with even ONE private, loopback or
+        # cloud-metadata address is never contacted.
+        public = {n: r for n, r in resolved.items() if r["ips"] and all(normalize_public_ip(ip) for ip in r["ips"])}
+        if len(public) < len(resolved) and "dnsx" in self.stages:
+            self.stage("dnsx", self.stages["dnsx"]["status"], **{
+                **{k: v for k, v in self.stages["dnsx"].items() if k not in ("status", "at")},
+                "skipped_private": len(resolved) - len(public)})
+        keep = sorted(names, key=lambda n: (n not in (self.domain, self.apex), n not in resolved, self._rank(n)))
+        kept = keep[: max(1, self.s.max_subdomains)]
+        cut = len(found) - len(kept)
+        if cut and "dnsx" in self.stages:
+            self.stages["dnsx"]["skipped_cap"] = cut
+
+        updates = {}
+        for n in kept:
+            r = resolved.get(n)
+            ips = sorted((public.get(n) or {}).get("ips") or [], key=lambda ip: ":" in ip)
+            cols = {"scan_id": self.scan_id, "last_seen": now_iso(), "discovered_by": ", ".join(sorted(found[n]))[:200]}
+            if r or not partial:  # "Inactive" needs a completed lookup
+                cols |= {"status": "Active" if r else "Inactive", "ip": ips[0] if ips else None, "resolved_ips": ips or None}
+            if not partial:
+                cols |= {"cnames": (r or {}).get("cnames") or aliases.get(n), "ipv6": [ip for ip in ips if ":" in ip] or None}
+            updates[n] = cols
+        self._write_subs(updates)
+        return {n: public[n] for n in kept if n in public}
+
+    def _probe(self, m: ModuleDef, resolved: dict[str, dict]) -> None:
+        self.stage(m.id, "running", names=len(resolved))
+        probes, warning = runner("http_probe").run(sorted(resolved, key=self._rank), self.workdir) if resolved else ({}, None)
+        dropped = 0
+        for name, p in probes.items():
+            p["ips"] = p["ips"] or (resolved.get(name) or {}).get("ips") or []
+            # The address httpx really used counts, not only the one looked up before.
+            if name not in resolved or not p["ips"] or not all(normalize_public_ip(ip) for ip in p["ips"]):
+                dropped += 1
+                continue
+            p["cdn_name"] = p["cdn_name"] or resolved[name].get("cdn_name")
+            p["is_cdn"] = p["is_cdn"] or bool(p["cdn_name"])
+            p["tech"] = list(p["tech"])
+            self.probes[name] = p
+        self._apply_probes()
+        self.stage(m.id, "done", live=len(self.probes), cdn=sum(p["is_cdn"] for p in self.probes.values()),
+                   warning=warning, skipped_private=dropped or None)
+
+    def _add_found_names(self) -> None:
+        """Names that pages, scripts and certificates mentioned: look them up and
+        store them. They are probed by the next scan."""
+        root = self.apex
+        new = {n: src for raw, src in self.found_names.items()
+               if (n := normalize_domain(raw)) and root and (n == root or n.endswith("." + root)) and n not in self.subs}
+        names = sorted(new)[: self.s.max_subdomains]
+        if not names or self._out_of_time():
             return
-        rows = [{
-            "target_id": self.target_id, "host_id": None, "subdomain_id": None, "scan_id": self.scan_id,
-            "title": f"Possible origin IP {ip} (via {via})"[:300], "type": "origin-candidate",
-            "severity": "Low", "status": "New", "affected_url": via,
-            "evidence": (f"{via} resolves to {ip}, which is public and not in a CDN range — a likely origin "
-                         f"behind the CDN. Verify: it may be a third-party mail/hosting provider."),
-            "remediation": "If this is the origin, firewall it to accept traffic only from the CDN.",
-            "found_by": "recon-worker", "source": "origin", "tags": ["origin", "cdn-bypass"],
-            "fingerprint": f"origin:{self.target_id}:{ip}",
-        } for ip, via in candidates.items()]
-        n = self._save_findings(rows)
-        for p in probes.values():
-            if p["is_cdn"]:
-                ip0 = self._host_ip_for(p)
-                if ip0:
-                    self._upsert_hosts({ip0: {"origin_ips": sorted(candidates)}})
-        self.stage("origin", "done", found=len(candidates), new_findings=n, ips=list(candidates)[:10])
+
+        def store() -> None:
+            answer = runner("dnsx").run(names, self.workdir) if "dnsx" in self.plan else None
+            updates = {}
+            for n in names:
+                cols = {"scan_id": self.scan_id, "last_seen": now_iso(), "discovered_by": new[n][:200]}
+                r = (answer or {}).get(n)
+                if r and all(normalize_public_ip(ip) for ip in r["ips"]):
+                    cols |= {"status": "Active", "ip": r["ips"][0], "resolved_ips": r["ips"]}
+                elif answer is not None and not getattr(answer, "note", None):
+                    cols["status"] = "Active" if r else "Inactive"
+                updates[n] = cols
+            self._write_subs(updates)
+
+        self._guarded("storing found names", store)
+
+    # -- sites and what runs on them -------------------------------------------
+    @staticmethod
+    def _url_for(name: str, probe: dict) -> str:
+        url = probe.get("url") or ""
+        try:
+            if (urlsplit(url).hostname or "") == name:
+                return url
+        except ValueError:
+            pass
+        return f"{probe.get('scheme') or 'https'}://{f'[{name}]' if ':' in name else name}"
+
+    @staticmethod
+    def _safe(name: str) -> str:
+        return re.sub(r"[^a-z0-9.\-]", "_", name.lower())[:60] or "host"
+
+    def _host_ip_for(self, probe: dict) -> str | None:
+        return next((ip for ip in probe.get("ips") or [] if ip in self.hosts), None)
+
+    def _apply_probes(self) -> None:
+        subs, hosts = {}, {}
+        for name, p in self.probes.items():
+            subs[name] = {"url": p["url"], "http_status": p["status_code"], "is_cdn": p["is_cdn"], **{
+                k: v for k, v in (("http_title", p["title"]), ("webserver", p["webserver"]), ("asn", p["asn"]),
+                                  ("cdn_name", p["cdn_name"])) if v}}
+        for name in sorted(self.probes, key=self._rank):
+            p = self.probes[name]
+            for ip in p["ips"]:
+                h = hosts.setdefault(ip, {"status": "Live", "hostname": name, "is_cdn": False})
+                h["is_cdn"] = h["is_cdn"] or p["is_cdn"]
+                for column, value in (("cdn_name", p["cdn_name"]), ("asn", p["asn"]), ("http_title", p["title"])):
+                    if value:
+                        h.setdefault(column, value)
+        self._write_subs({n: u for n, u in subs.items() if n in self.subs})
+        self._upsert_hosts(hosts)
+
+    def _capture_screenshots(self) -> None:
+        """Not a module of its own: a setting of the scan server, because a browser
+        loads everything the page asks for."""
+        if not self.s.enable_screenshots or not self.probes or self.mode == "enrich":
+            return
+        self._guarded("screenshots", self._screenshots)
+
+    def _screenshots(self) -> None:
+        pages, over = self._pick_hosts(list(self.probes.items()), self.s.screenshot_max_hosts)
+        self.stage("screenshots", "running", hosts=len(pages))
+        saved = errors = 0
+
+        def shoot(item: tuple[str, dict]) -> dict | None:
+            self._checked(MODULES_BY_ID["httpx"], item[0])
+            return runner("screenshot").run(self._url_for(*item), self.workdir, self._safe(item[0]), item[1].get("title"))
+
+        def captured(_: int, item: tuple[str, dict], image: dict | None, error: Exception | None) -> None:
+            nonlocal saved, errors
+            name, probe = item
+            try:
+                if error:
+                    raise error
+                if image:
+                    self.db.insert("web_screenshots", {
+                        "target_id": self.target_id, "subdomain_id": (self.subs.get(name) or {}).get("id"),
+                        "scan_id": self.scan_id, "hostname": name, "url": probe["url"],
+                        "page_type": image["page_type"], "image_path": str(image["path"]), "byte_size": image["bytes"]})
+                    saved += 1
+            except Exception as e:
+                log.warning("screenshot %s: %s", name, e)
+                errors += 1
+
+        self._each_host(pages, shoot, captured, key=self._server_of)
+        self.stage("screenshots", "done", captured=saved, failed=errors, skipped_cap=over or None)
+
+    def _do_fingerprint(self, m: ModuleDef) -> None:
+        items, over = self._pick_hosts(list(self.probes.items()), self.s.max_heavy_hosts)
+        if not items:
+            return self.stage(m.id, "skipped", detail="no live sites")
+        if not self.s.enable_whatweb:
+            return self.stage(m.id, "skipped", detail="turned off on the scan server")
+        self.stage(m.id, "running", hosts=len(items))
+        added, errors = 0, []
+
+        def detect(item: tuple[str, dict]) -> list:
+            self._checked(m, item[0])
+            return runner("whatweb").run(self._url_for(*item), self.workdir, self._safe(item[0]))
+
+        def detected(i: int, item: tuple[str, dict], pairs: list | None, error: Exception | None) -> None:
+            nonlocal added
+            name, p = item
+            if error:
+                self._checkpoint()
+                log.warning("whatweb %s: %s", name, error)
+                errors.append(f"{name}: {str(error)[:200]}")
+            else:
+                tokens = {f"{product}:{version}" if version else product for product, version in pairs} - set(p["tech"])
+                added += len(tokens)
+                p["tech"] = sorted({*p["tech"], *tokens})
+                self._tech_read.add(name)
+            self.stage(m.id, "running", done=i, hosts=len(items))
+
+        self._each_host(items, detect, detected, key=self._server_of)
+        if len(errors) == len(items):
+            return self.stage(m.id, "failed", error=errors[0], errors=errors[:10])
+        self.stage(m.id, "done", hosts=len(items) - len(errors), tech_added=added, skipped_cap=over or None,
+                   errors=errors[:10] or None)
+
+    def _detect_firewalls(self) -> None:
+        """The firewall test sends attack-like requests, so it counts as active and
+        needs the allowlist. Its result belongs to the fingerprint stage."""
+        before = self.stages.get("fingerprint", {})
+        if before.get("status") not in ("done", "failed") or not self.s.enable_wafw00f or self._out_of_time():
+            return
+        info = {k: v for k, v in before.items() if k not in ("status", "at")}
+
+        def detect() -> None:
+            m = replace(MODULES_BY_ID["fingerprint"], tier=ACTIVE, behind_cdn=True)
+            items, _ = self._web_hosts(m)
+            found = failed = 0
+
+            def ask(item: tuple[str, dict]) -> str | None:
+                self._checked(m, item[0])
+                return runner("wafw00f").run(self._url_for(*item), self.workdir, self._safe(item[0]))
+
+            def answered(_: int, item: tuple[str, dict], waf: str | None, error: Exception | None) -> None:
+                nonlocal found, failed
+                if error:
+                    self._checkpoint()
+                    log.warning("wafw00f %s: %s", item[0], error)
+                    failed += 1
+                elif waf:
+                    found += 1
+                    if ip := self._host_ip_for(item[1]):
+                        self._upsert_hosts({ip: {"waf": waf}})
+
+            if items:
+                self.stage("fingerprint", "running", **info)
+                self._each_host(items, ask, answered, key=self._server_of)
+                info.update(waf=found, **({"waf_failed": failed} if failed else {}))
+
+        try:
+            self._guarded("firewall detection", detect)
+        finally:
+            if self.stages["fingerprint"]["status"] == "running":
+                self.stage("fingerprint", before["status"], **info)
+
+    def _write_tech(self) -> None:
+        """Technologies are written once, after every detector had its say."""
+        subs, hosts = {}, defaultdict(dict)
+        for name, p in self.probes.items():
+            tech = set(p["tech"])
+            if name not in self._tech_read:  # half a look must not remove what is known
+                tech |= set((self.subs.get(name) or {}).get("tech") or [])
+            if tech and name in self.subs:
+                subs[name] = {"tech": sorted(tech), "services": ", ".join(sorted(tech))[:500]}
+            for ip in p["ips"]:
+                hosts[ip].update({t.partition(":")[0].lower(): t for t in sorted(tech)})
+        self._write_subs(subs)
+        updates = {}
+        for ip, tech in hosts.items():
+            known = {t.partition(":")[0].lower(): t for t in (self.hosts.get(ip) or {}).get("tech") or []}
+            if tech and known | tech != known:
+                updates[ip] = {"tech": sorted((known | tech).values())}
+        self._upsert_hosts(updates)
+
+    def _do_origin(self, m: ModuleDef) -> None:
+        fronted = [p for p in self.probes.values() if p["is_cdn"]]
+        if not fronted:
+            return self.stage(m.id, "skipped", detail="not behind a CDN")
+        self.stage(m.id, "running")
+        origin = runner("origin")
+        found = origin.run(self.domain, self.workdir)
+        note = getattr(found, "note", None)
+        candidates = {ip: via for ip, via in found.items() if normalize_public_ip(ip)}
+        saved = self._save_findings([
+            self._row(origin.finding(ip, via), "origin", "origin-candidate", self.domain, via) for ip, via in candidates.items()])
+        if not note:
+            self.covered.add(("origin", self.domain))
+        if candidates:
+            self._upsert_hosts({ip: {"origin_ips": sorted(candidates)} for p in fronted if (ip := self._host_ip_for(p))})
+        self.stage(m.id, "done", found=len(candidates), findings=saved, ips=list(candidates)[:10] or None, warning=note)
+
+    # -- ports -------------------------------------------------------------------
+    def _ports_are_fresh(self, row: dict | None) -> bool:
+        at = (row or {}).get("ports_scanned_at")
+        if not at or not self.s.nmap_fresh_hours:
+            return False
+        return datetime.now(timezone.utc) - datetime.fromisoformat(str(at)) < timedelta(hours=self.s.nmap_fresh_hours)
+
+    def _do_nmap(self, m: ModuleDef) -> None:
+        names: dict[str, list[str]] = defaultdict(list)
+        for name, p in self.probes.items():
+            for ip in p["ips"]:
+                names[ip].append(name)
+        mine = [ip for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id and normalize_public_ip(ip)
+                and (h.get("status") == "Live" or ip == self.domain)]
+        scope = self.scope.get([self.domain, *self.probes])
+        cdn = [ip for ip in mine if self.hosts[ip].get("is_cdn")]
+        allowed = [ip for ip in mine if ip not in cdn and self._ip_allowed(ip, scope)]
+        left_out = {"skipped_cdn": len(cdn), "skipped_out_of_scope": len(mine) - len(cdn) - len(allowed)}
+        if any(":" in ip for ip in allowed) and not runner("ipv6").has_route():
+            left_out["skipped_ipv6"] = sum(":" in ip for ip in allowed)
+            allowed = [ip for ip in allowed if ":" not in ip]
+        self._port_hosts = [ip for ip in allowed if self._ports_are_fresh(self.hosts[ip])]
+        left_out["skipped_fresh"] = len(self._port_hosts)
+        # Longest ago first, so a big group gets around to every host.
+        due = sorted((ip for ip in allowed if ip not in self._port_hosts), key=lambda ip: str(self.hosts[ip].get("ports_scanned_at") or ""))
+        left_out["skipped_cap"] = max(0, len(due) - self.s.max_heavy_hosts)
+        due = due[: self.s.max_heavy_hosts]
+        left_out = {k: v for k, v in left_out.items() if v}
+        if not due:
+            if self._port_hosts:
+                return self.stage(m.id, "done", scanned=0, detail=f"ports were read in the last {self.s.nmap_fresh_hours} hours", **left_out)
+            refused = left_out.get("skipped_out_of_scope")
+            return self.stage(m.id, "refused" if refused and not cdn else "skipped", detail=self._no_hosts(left_out).replace("site", "server"), **left_out)
+
+        def scan_ports(ip: str) -> dict | None:
+            with proc.hold_address(ip, self.workdir):
+                self._checkpoint()
+                now = self.scope.get([ip, *names[ip]])
+                if not self._ip_allowed(ip, now):
+                    raise HostSkipped("not on the allowlist any more")
+                # Allowed through its name only? Then the name must still point here.
+                if not now.ip_allowed(ip) and not any(now.hostname_allowed(n) and ip in self._addresses(n) for n in names[ip]):
+                    raise HostSkipped("no allowed name points to it any more")
+                row = self.db.select("hosts", {"id": f"eq.{self.hosts[ip]['id']}"}, "ports_scanned_at,ports")
+                if row and self._ports_are_fresh(row[0]):  # another scan did it while this one waited
+                    self.hosts[ip]["ports"] = row[0].get("ports")
+                    return None
+                return runner("nmap").run(ip, self.workdir)
+
+        errors, refused = [], []
+        self.stage(m.id, "running", queued=len(due), **left_out)
+
+        def scanned(i: int, ip: str, result: dict | None, error: Exception | None) -> None:
+            if isinstance(error, HostSkipped):
+                refused.append(f"{ip}: {error}")
+            elif error:
+                self._checkpoint()
+                log.warning("nmap %s: %s", ip, error)
+                errors.append(f"{ip}: {str(error)[:200]}")
+            else:
+                if result is not None:
+                    self._apply_nmap(ip, result)
+                self._port_hosts.append(ip)
+            self.stage(m.id, "running", done=i, queued=len(due), **left_out)
+
+        self._each_host(due, scan_ports, scanned, key=lambda ip: ip)
+        info = {**left_out, "errors": errors[:10] or None, "refused_hosts": refused[:10] or None}
+        if errors and len(errors) + len(refused) == len(due):
+            return self.stage(m.id, "failed", error=errors[0], **info)
+        self.stage(m.id, "done", scanned=len(due) - len(errors) - len(refused), **info)
+
+    def _apply_nmap(self, ip: str, result: dict) -> None:
+        ports, host = result["ports"], self.hosts.get(ip, {})
+        services = [" ".join(x for x in (p["product"], p["version"]) if x) or (p["service"] or "") for p in ports]
+        self._upsert_hosts({ip: {
+            "ports": ports,
+            "open_ports": ", ".join(f"{p['port']}/{p['protocol']}" for p in ports)[:1000] or None,
+            "services": "; ".join(f"{p['port']} {s}" for p, s in zip(ports, services) if s)[:2000] or None,
+            "os_guess": result["os"] or host.get("os_guess"),
+            "status": "Live" if ports else host.get("status", "Filtered"),
+            "ports_scanned_at": now_iso(),
+        }})
+
+    # -- known CVEs (local copy of the list) -------------------------------------
+    def _do_cve(self, m: ModuleDef) -> None:
+        if not cve_db.is_ready():
+            # Without the list "0 CVEs" would be a lie.
+            return self.stage(m.id, "failed", error="the local CVE list is not downloaded yet: run the cve-sync service once")
+        self.stage(m.id, "running")
+        matches = []
+        tech_versions = runner("http_probe").tech_versions
+        for name in sorted(self.probes, key=self._rank):
+            p = self.probes[name]
+            for label, version in tech_versions(p["tech"]):
+                vendor, product, _ = cve_db.resolve_product(label)
+                matches.append((label, version, vendor, product, self._host_ip_for(p), name))
+        rows = self._cve_rows(matches)
+        self.covered |= {("cve-local", n) for n in self.probes if n in self._tech_read and n not in self._cves_elsewhere}
+        self.stage(m.id, "done", findings=self._save_findings(rows), source="websites")
+
+    def _cves_from_ports(self, m: ModuleDef) -> None:
+        if not cve_db.is_ready():
+            return
+        matches = []
+        for ip in self._port_hosts:
+            for port in (self.hosts.get(ip) or {}).get("ports") or []:
+                label = port.get("product") or port.get("service") or ""
+                # "8.2p1 Ubuntu 4ubuntu0.5" -> "8.2p1"
+                version = (port.get("version") or "").split(" ")[0] or None
+                cpe = next((c for c in port.get("cpe") or [] if c.startswith("cpe:/a:")), None)
+                if not (label or cpe):
+                    continue
+                vendor, product, cpe_version = cve_db.resolve_product(label, cpe)
+                if product and (cpe_version or version):
+                    matches.append((f"{label} ({port['port']}/{port['protocol']})", cpe_version or version, vendor, product, ip, None))
+            self.covered.add(("cve-local", ip))
+        saved = self._save_findings(self._cve_rows(matches))
+        self.stage(m.id, "done", findings=(self.stages.get("cve", {}).get("findings") or 0) + saved, source="websites and ports")
+
+    def _cve_rows(self, matches: list[tuple[str, str, str | None, str, str | None, str | None]]) -> list[dict]:
+        """matches: (label, version, vendor, product, ip, name). One finding per server,
+        product and version. CVEs attackers are known to use get a finding each."""
+        rows = []
+        with cve_db.connect(readonly=True) as conn:
+            kev = cve_db.load_kev(conn)
+            for label, version, vendor, product, ip, name in matches:
+                # Many names on one server, or a site and its port, are one installation.
+                if (ip or name, product, version) in self._cves_done:
+                    self._cves_elsewhere.add(name or ip)
+                    continue
+                self._cves_done.add((ip or name, product, version))
+                where = name or ip
+                url = (self.probes.get(name) or {}).get("url") if name else None
+                cves = cve_db.lookup(conn, product, version, vendor, 1000, kev)
+                for c in cves:
+                    if c["id"] not in kev:
+                        continue
+                    priority, tags = cve_confidence(True)
+                    rows.append(self._row({
+                        "title": f"\U0001f525 KEV {c['id']}: {label} {version}", "key": f"{c['id']}:{product}",
+                        "severity": app_severity(c["severity"]), "cvss": c["cvss"], "cwe": c["cwe"], "cve_id": c["id"],
+                        "evidence": (f"{c['summary']}\n\nMatched {label} {version} on {where}.\n\n⚠ CISA KEV: this CVE is on the "
+                                     "Known Exploited Vulnerabilities catalog: attackers use it in the wild. "
+                                     "Prioritize confirming and patching."),
+                        "remediation": (f"Upgrade {label} beyond the affected range. https://nvd.nist.gov/vuln/detail/{c['id']}"
+                                        "\nCISA KEV: https://www.cisa.gov/known-exploited-vulnerabilities-catalog"),
+                        "ip": ip, "tags": tags, "finding_priority": priority,
+                    }, "cve-local", "CVE", where, url))
+                rest = [c for c in cves if c["id"] not in kev]
+                if not rest:
+                    continue
+                priority, tags = cve_confidence(False)
+                worst = max((app_severity(c["severity"]) for c in rest), key=SEVERITY_RANK.get)
+                shown = rest[: self.s.cve_max_per_product]
+                lines = "\n".join(f"- {c['id']} ({c['severity'] or 'no rating'}, score {c['cvss'] or 'unknown'}): {(c['summary'] or '')[:160]}"
+                                  for c in shown)
+                more = f"\n- and {len(rest) - len(shown)} more" if len(rest) > len(shown) else ""
+                rows.append(self._row({
+                    "title": f"{label} {version} has known CVEs", "key": f"{product}:{version}",
+                    # A version number is a hint, not proof: distributions fix flaws without changing it.
+                    "severity": min(worst, "Medium", key=SEVERITY_RANK.get),
+                    "evidence": (f"{label} {version} on {where} is in the affected range of {len(rest)} CVE(s):\n{lines}{more}\n\n"
+                                 "Version-based match only (local NVD mirror): this is not proof the host is exploitable. "
+                                 "Confirm before reporting."),
+                    "remediation": f"Upgrade {label} to a supported version, or check that the distribution already patched it.",
+                    "ip": ip, "tags": tags, "finding_priority": priority,
+                }, "cve-local", "CVE", where, url))
+        return rows
+
+    # -- tools whose output needs translating ------------------------------------
+    def _from_testssl(self, rows: list[dict], url: str) -> Result:
+        name = urlsplit(url).hostname or ""
+        if rows and (ip := self._host_ip_for(self.probes.get(name) or {})):
+            self._upsert_hosts({ip: {"tls_findings": list(rows)[:50]}})
+        title = runner("testssl").title
+        return Result(findings=[{"title": title(f), "severity": app_severity(f["severity"]), "key": f["key"], "cve_id": f["cve"],
+                                 "evidence": f"testssl.sh {f['id']}: {f['finding']}"} for f in rows])
+
+    def _from_dirs(self, rows: list[dict], url: str) -> Result:
+        """Every path goes to the endpoint list. Only the ones that mean something are findings."""
+        name = urlsplit(url).hostname or ""
+        if rows and (ip := self._host_ip_for(self.probes.get(name) or {})):
+            self._upsert_hosts({ip: {"dirs": list(rows)}})
+        findings = []
+        for d in rows:
+            path, status = d["path"].partition("?")[0], d["status"] or 0
+            if status == 200 and _SENSITIVE_PATH.search(path):
+                severity, title, fix = "Medium", f"Sensitive path is public: {path}", "Remove it from the web server, or block access to it."
+            elif status in (401, 403) and _ADMIN_PATH.search(path):
+                severity, title, fix = "Low", f"Admin page is reachable from the internet: {path}", "Allow it only from your own network or through a VPN."
+            elif status >= 500:
+                severity, title, fix = "Info", f"Server error at {path}", "Check the server log: a page that fails can leak details."
+            else:
+                continue
+            findings.append({"title": title, "severity": severity, "key": d["key"], "affected_url": d["url"], "tag": "content",
+                             "evidence": f"feroxbuster: {d['url']} -> HTTP {status} ({d['length']} bytes)", "remediation": fix})
+        findings.sort(key=lambda f: -SEVERITY_RANK[f["severity"]])
+        return Result(findings=findings[:30], endpoints=getattr(rows, "endpoints", None) or [],
+                      info={"found": len(rows), "skipped_cap": max(0, len(findings) - 30)})
+
+    def _from_nikto(self, rows: list[dict], url: str) -> Result:
+        return Result(findings=[{"title": f"nikto: {v['msg']}", "severity": "Low", "key": v["key"],
+                                 "affected_url": v["url"] if v["url"].startswith("http") else url,
+                                 "evidence": f"nikto {v['id']} [{v['method']}] {v['url']}: {v['msg']}"} for v in rows])
+
+    def _do_nuclei(self, m: ModuleDef) -> None:
+        hosts, left_out = self._web_hosts(m)
+        if not hosts:
+            return self.stage(m.id, "skipped", detail=self._no_hosts(left_out), **left_out)
+        self.stage(m.id, "running", hosts=len(hosts), **left_out)
+        ready, refused = {}, []
+        for name, p in hosts:  # one run for all sites, so all are checked right before it
+            try:
+                self._checked(m, name)
+                ready[name] = self._url_for(name, p)
+            except HostSkipped as e:
+                refused.append(f"{name}: {e}")
+        if not ready:
+            return self.stage(m.id, "refused", detail=refused[0], **left_out)
+        budget = int(min(self.s.nuclei_timeout, self.ends - time.monotonic()))
+        results = runner("nuclei").run(list(ready.values()), self.workdir, ctx=self._ctx(), budget=budget)
+        note, rows = getattr(results, "note", None), []
+        for r in results:
+            try:
+                name = urlsplit(r["host"] if "://" in r["host"] else f"//{r['host']}").hostname
+            except ValueError:
+                name = None
+            if name not in ready:
+                log.warning("nuclei reported a host that was not asked for: %s", r["host"])
+                continue
+            evidence = r["description"]
+            if r["extracted"]:
+                evidence += "\n\nExtracted: " + ", ".join(map(str, r["extracted"]))
+            if r["references"]:
+                evidence += "\n\nReferences:\n" + "\n".join(map(str, r["references"]))
+            rows.append(self._row({
+                "title": r["name"], "severity": app_severity(r["severity"]), "key": r["key"], "ip": r.get("ip"),
+                "cvss": r["cvss"] if isinstance(r["cvss"], (int, float)) else None, "cwe": r["cwe"], "cve_id": r["cve"],
+                "affected_url": r["matched_at"], "evidence": evidence, "remediation": r["remediation"], "tag": r["template_id"],
+            }, "nuclei", "nuclei", name, ready[name]))
+        if not note:
+            # nuclei drops a host after ten errors and does not say so.
+            self.covered |= {("nuclei", name) for name in self._still_answer(ready)}
+        self.stage(m.id, "done", hosts=len(ready), findings=self._save_findings(rows), warning=note,
+                   refused_hosts=refused[:10] or None, **left_out)
+
+    @staticmethod
+    def _still_answer(sites: dict[str, str]) -> list[str]:
+        def answers(url: str) -> bool:
+            with webutil.client(timeout=6) as c:
+                r = webutil.get(c, url, max_bytes=1000, deadline=8)
+            return bool(r and r.status != 429 and r.status < 500)
+        with ThreadPoolExecutor(8, thread_name_prefix="answers") as pool:
+            return [name for name, ok in zip(sites, pool.map(answers, sites.values())) if ok]
+
+    # -- a second look, and what changed -----------------------------------------
+    def _do_validator(self, m: ModuleDef) -> None:
+        """Known-exploited CVEs first, then the most severe. The module says None for
+        what it cannot check safely, which costs no request."""
+        def first(f: dict) -> tuple:
+            return "kev" not in (f.get("tags") or []), -SEVERITY_RANK[f["severity"]], f["dedupe_key"]
+
+        items = sorted(self.saved.values(), key=first)[:500]
+        if not items:
+            return self.stage(m.id, "skipped", detail="no findings to check")
+        self.stage(m.id, "running")
+        check, ctx = runner("validator").check, self._ctx()
+        verdicts: Counter = Counter()
+
+        def look(f: dict) -> dict | None:
+            if sum(verdicts.values()) >= MAX_VALIDATED:
+                return None
+            where = f["dedupe_key"].split("|")[1]
+            self._checked(m, where)
+            return check(f, ctx)
+
+        def judged(_: int, f: dict, verdict: dict | None, error: Exception | None) -> None:
+            if error or not verdict:
+                self._checkpoint()
+                if error and not isinstance(error, HostSkipped):
+                    log.warning("second look at %s: %s", f["dedupe_key"], error)
+                    verdicts["errors"] += 1
+                return
+            verdicts[verdict["verification"]] += 1
+            f["verification"] = verdict["verification"]
+            self.db.update("findings", {"id": f"eq.{f['id']}"}, {
+                "verification": verdict["verification"], "verified_at": now_iso(),
+                "verification_note": str(verdict.get("note") or "")[:1000]}, columns="id")
+            self.stage(m.id, "running", **verdicts)
+
+        self._each_host(items, look, judged, key=lambda f: f["dedupe_key"].split("|")[1])
+        self.stage(m.id, "done", **verdicts)
+
+    def _do_change_monitor(self, m: ModuleDef) -> None:
+        self.stage(m.id, "running")
+        ctx = self._ctx()
+        now = {"subdomains": ctx.subs, "hosts": {ip: self.hosts[ip] for ip in ctx.hosts}}
+        found = runner("change_monitor").run(ctx, self.before, now) + events.finding_events(list(self.saved.values()))
+        if not self.baseline:
+            missed = events.not_seen(self._open_findings(), set(self.saved), self.covered)
+            found += events.mark_not_seen(self.db, missed)
+        self.diff = events.record(self.db, self.scan, found, self.baseline)
+        self.stage(m.id, "done", changes=0 if self.baseline else len(found),
+                   detail="first scan: this is what later scans are compared with" if self.baseline else None)
+
+    def _open_findings(self) -> list[dict]:
+        """Open findings of the checks that finished, at the places they looked at."""
+        wanted = sorted(f"{source}|{where}|" for source, where in self.covered)
+        rows: dict[str, dict] = {}
+        for i in range(0, len(wanted), 40):
+            keys = ",".join(f'dedupe_key.like."{k}*"' for k in wanted[i:i + 40])
+            for row in self.db.select_all("findings", {
+                    "target_id": f"eq.{self.target_id}", "status": f"in.({','.join(events.OPEN)})", "or": f"({keys})"},
+                    "id,title,severity,status,source,affected_url,dedupe_key,not_seen_count"):
+                rows[row["id"]] = row
+        return list(rows.values())
 
     def _score_hosts(self) -> None:
-        """Set a 0-100 risk score on each host this scan touched."""
-        host_ids = {h["id"]: ip for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id}
-        if not host_ids:
-            return
-        tally: dict[str, dict[str, int]] = {hid: {"Critical": 0, "High": 0, "Medium": 0, "Low": 0} for hid in host_ids}
-        cve_hosts: set[str] = set()
-        try:
-            ids = list(host_ids)
-            findings = [f for i in range(0, len(ids), 50) for f in self.db.select_all(
-                "findings", {"host_id": f"in.({','.join(ids[i:i + 50])})"}, "id,host_id,severity,cve_id")]
-        except Exception:
-            findings = []
-        for f in findings:
-            hid = f.get("host_id")
-            if hid in tally:
-                sev = f.get("severity") or "Info"
-                if sev in tally[hid]:
-                    tally[hid][sev] += 1
-                if f.get("cve_id"):
-                    cve_hosts.add(hid)
-        for hid, ip in host_ids.items():
-            c = tally[hid]
-            score = c["Critical"] * 30 + c["High"] * 18 + c["Medium"] * 8 + c["Low"] * 3
-            score += min(len(self.hosts[ip].get("ports") or []) * 3, 18)
-            if hid in cve_hosts:
-                score += 8
-            if self.hosts[ip].get("is_cdn"):
-                score = max(0, score - 5)  # edge, less actionable
-            self._upsert_hosts({ip: {"risk_score": min(100, score)}})
+        """Set a 0-100 risk score on each host this scan touched. Only open findings
+        count, each CVE once, and an unconfirmed version match only a little."""
+        mine = {h["id"]: ip for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id}
+        ids, by_host = list(mine), defaultdict(list)
+        for i in range(0, len(ids), 50):
+            for f in self.db.select_all("findings", {"host_id": f"in.({','.join(ids[i:i + 50])})"},
+                                        "id,host_id,severity,cve_id,status,source,tags,verification"):
+                if f.get("status") not in CLOSED and f.get("verification") != "not_confirmed":
+                    by_host[f["host_id"]].append(f)
+        weights = {"Critical": 30, "High": 18, "Medium": 8, "Low": 3, "Info": 0}
+        updates = {}
+        for host_id, ip in mine.items():
+            host, counted = self.hosts[ip], {}
+            for f in by_host[host_id]:
+                severity = f.get("severity") or "Info"
+                if f.get("source") == "cve-local" and "kev" not in (f.get("tags") or []):
+                    severity = min(severity, "Low", key=SEVERITY_RANK.get)
+                key = f.get("cve_id") or f["id"]
+                counted[key] = max(severity, counted.get(key, "Info"), key=SEVERITY_RANK.get)
+            score = sum(weights[s] for s in counted.values()) + min(len(host.get("ports") or []) * 3, 18)
+            score += 8 if any(f.get("cve_id") for f in by_host[host_id]) else 0
+            if host.get("is_cdn"):
+                score -= 5  # edge, less actionable
+            values = {"risk_score": max(0, min(100, score)), "vulnerability_count": len(by_host[host_id]),
+                      "exploitability": max(counted.values(), key=SEVERITY_RANK.get, default="Info")}
+            if any(host.get(k) != v for k, v in values.items()):
+                updates[ip] = values
+        self._upsert_hosts(updates)
 
-    # -- DB writes -----------------------------------------------------------
-    def _load_known(self, table: str, column: str, values, into: dict[str, dict]) -> None:
+    # -- DB writes ---------------------------------------------------------------
+    def _load_known(self, table: str, column: str, values: Iterable[str], into: dict[str, dict]) -> None:
         """Fetch rows we already have for these values only. A group can hold far
         more than one response returns, and missing one created a duplicate."""
         missing = sorted(set(values) - into.keys())
         for i in range(0, len(missing), 50):
             for row in self.db.select_all(table, {"target_id": f"eq.{self.target_id}",
                                                   column: f"in.({','.join(missing[i:i + 50])})"}):
-                kept = into.setdefault(row[column].lower(), row)
-                if table == "hosts" and kept["id"] != row["id"]:
-                    self.host_alias[row["id"]] = kept["id"]
+                key = row[column].lower()
+                if key not in into:
+                    into[key] = row
+                    self.before[table][key] = dict(row)
 
     def _write_subs(self, updates: dict[str, dict]) -> None:
         """updates: name -> columns. Inserts new names, upserts existing by id."""
+        if not updates:
+            return
         with self._lock:
             self._load_known("subdomains", "name", updates, self.subs)
-            self._write_subs_locked(updates)
-
-    def _write_subs_locked(self, updates: dict[str, dict]) -> None:
-        new = [{"target_id": self.target_id, "name": n, **cols} for n, cols in updates.items() if n not in self.subs]
-        old = [{"id": self.subs[n]["id"], "target_id": self.target_id, "name": n, **cols}
-               for n, cols in updates.items() if n in self.subs]
-        # New names upsert on the natural key (target_id, name) so a concurrent
-        # scan of the same target merges into the existing row rather than
-        # inserting a duplicate. Relies on the unique index subdomains_target_name_uidx.
-        for batch, conflict in ((new, "target_id,name"), (old, "id")):
-            for keys in {tuple(sorted(r)) for r in batch}:
-                rows = [r for r in batch if tuple(sorted(r)) == keys]
-                for chunk in range(0, len(rows), 200):
-                    for row in self.db.insert("subdomains", rows[chunk:chunk + 200], on_conflict=conflict):
-                        self.subs[row["name"].lower()] = row
-
-    def _upsert_subdomains(self, found: list[dict]) -> None:
-        self._write_subs({
-            f["name"]: {"scan_id": self.scan_id, "last_seen": now_iso(),
-                        "discovered_by": ("subfinder: " + ", ".join(f["sources"]))[:200]}
-            for f in found
-        })
-
-    def _apply_dns(self, resolved: dict[str, dict]) -> None:
-        updates = {}
-        for name in list(self.subs):
-            if self.subs[name].get("scan_id") != self.scan_id:
-                continue
-            r = resolved.get(name)
-            updates[name] = {
-                "status": "Active" if r else "Inactive",
-                "ip": r["ips"][0] if r else None,
-                "resolved_ips": r["ips"] if r else None,
-            }
-        self._write_subs(updates)
-
-    def _apply_probes(self, probes: dict[str, dict], resolved: dict[str, dict]) -> None:
-        sub_updates, host_updates = {}, {}
-        for name, p in probes.items():
-            dns_cdn = (resolved.get(name) or {}).get("cdn_name")
-            is_cdn = p["is_cdn"] or bool(dns_cdn)
-            cdn_name = p["cdn_name"] or dns_cdn
-            sub_updates[name] = {
-                "url": p["url"], "http_status": p["status_code"], "http_title": p["title"],
-                "webserver": p["webserver"], "tech": p["tech"], "asn": p["asn"],
-                "is_cdn": is_cdn, "cdn_name": cdn_name,
-                "services": ", ".join(p["tech"])[:500] or None,
-            }
-            for ip in p["ips"] or (resolved.get(name) or {}).get("ips", []):
-                h = host_updates.setdefault(ip, {"status": "Live", "hostname": name, "tech": set(),
-                                                 "is_cdn": False, "cdn_name": None, "asn": None, "http_title": None})
-                h["tech"].update(p["tech"])
-                h["is_cdn"] = h["is_cdn"] or is_cdn
-                h["cdn_name"] = h["cdn_name"] or cdn_name
-                h["asn"] = h["asn"] or p["asn"]
-                h["http_title"] = h["http_title"] or p["title"]
-        self._write_subs({n: u for n, u in sub_updates.items() if n in self.subs})
-        for h in host_updates.values():
-            h["tech"] = sorted(h["tech"])
-        self._upsert_hosts(host_updates)
+            new, old = [], []
+            for name, cols in updates.items():
+                row, cols = self.subs.get(name), self._known_columns(cols)
+                if row is None:
+                    new.append({"target_id": self.target_id, "name": name, **cols})
+                    continue
+                if row.get("discovered_by"):  # how a name was found first stays
+                    cols = {k: v for k, v in cols.items() if k != "discovered_by"}
+                old.append({"id": row["id"], "target_id": self.target_id, "name": name, **cols})
+            # New names upsert on (target_id, name) so a concurrent scan of the same
+            # target merges into the existing row instead of adding a second one.
+            for batch, conflict in ((new, "target_id,name"), (old, "id")):
+                for keys in {tuple(sorted(r)) for r in batch}:
+                    rows = [r for r in batch if tuple(sorted(r)) == keys]
+                    for chunk in range(0, len(rows), 200):
+                        for row in self.db.insert("subdomains", rows[chunk:chunk + 200], on_conflict=conflict):
+                            self.subs[row["name"].lower()] = row
 
     def _upsert_hosts(self, updates: dict[str, dict]) -> None:
+        if not updates:
+            return
         with self._lock:
             self._load_known("hosts", "ip", updates, self.hosts)
-            self._upsert_hosts_locked(updates)
+            today = date.today().isoformat()
+            for ip, cols in updates.items():
+                row, cols = self.hosts.get(ip), self._known_columns(cols)
+                if row and row.get("hostname"):  # several names share an address: keep the first one
+                    cols = {k: v for k, v in cols.items() if k != "hostname"}
+                cols = {**cols, "scan_id": self.scan_id, "last_scanned": today}
+                rows = self.db.update("hosts", {"id": f"eq.{row['id']}"}, cols) if row else []
+                if not rows:
+                    # New, or deleted since we read it. Merges with a row a concurrent
+                    # scan of the same target may just have added.
+                    rows = self.db.insert("hosts", {"target_id": self.target_id, "ip": ip, "checked_by": "recon-worker", **cols},
+                                          on_conflict="target_id,ip")
+                if rows:
+                    self.hosts[ip] = rows[0]
 
-    def _upsert_hosts_locked(self, updates: dict[str, dict]) -> None:
-        today = date.today().isoformat()
-        for ip, cols in updates.items():
-            cols = {**cols, "scan_id": self.scan_id, "last_scanned": today}
-            if ip in self.hosts:
-                rows = self.db.update("hosts", {"id": f"eq.{self.hosts[ip]['id']}"}, cols)
-            else:
-                # Upsert on the natural key (target_id, ip): if a concurrent scan
-                # of the same target already inserted this host, merge into it
-                # instead of creating a duplicate row. Relies on the unique index
-                # hosts_target_ip_uidx. merge-duplicates => ON CONFLICT DO UPDATE.
-                rows = self.db.insert("hosts", {"target_id": self.target_id, "ip": ip,
-                                                "checked_by": "recon-worker", **cols},
-                                      on_conflict="target_id,ip")
-            if rows:
-                self.hosts[ip] = rows[0]
+    def _store_certs(self, certs: dict[str, dict] | None) -> None:
+        self._write_subs({n: {"cert": c, "cert_not_after": c.get("not_after")}
+                          for n, c in (certs or {}).items() if c and n in self.subs})
 
-    def _capture_screenshots(self, probes: dict[str, dict]) -> None:
-        if not getattr(self.s, "enable_screenshots", False):
-            self.stage("screenshots", "skipped", detail="disabled (set ENABLE_SCREENSHOTS=true)")
+    def _save_endpoints(self, items: list[dict]) -> None:
+        """Pages, forms and API addresses. Values are never stored, only parameter names."""
+        if self.old_database:
             return
-        maximum = getattr(self.s, "screenshot_max_hosts", 20)
-        self.stage("screenshots", "running", hosts=min(len(probes), maximum))
-        saved = errors = 0
-        pages = [(name, p) for name, p in list(sorted(probes.items()))[:maximum]
-                 if isinstance(p.get("url"), str) and p["url"].startswith(("http://", "https://"))]
-
-        def captured(_: int, item: tuple[str, dict], image: dict | None, error: Exception | None) -> None:
-            nonlocal saved, errors
-            name, probe = item
-            if error:
-                log.warning("screenshot %s: %s", name, error)
-                errors += 1
-            elif image:
-                sub = self.subs.get(name)
-                try:
-                    self.db.insert("web_screenshots", {
-                        "target_id": self.target_id, "subdomain_id": sub["id"] if sub else None,
-                        "scan_id": self.scan_id, "hostname": name, "url": probe["url"],
-                        "page_type": image["page_type"], "image_path": str(image["path"]),
-                        "byte_size": image["bytes"],
-                    })
-                    saved += 1
-                except Exception as e:
-                    log.warning("screenshot %s not saved: %s", name, e)
-                    errors += 1
-
-        self._each_host(pages, lambda i: screenshot.run(i[1]["url"], self.workdir, self._safe(i[0]), i[1].get("title")),
-                        captured, key=self._server_of)
-        self.stage("screenshots", "done", captured=saved, failed=errors)
-
-    # -- extra tool stages ---------------------------------------------------
-    @staticmethod
-    def _safe(name: str) -> str:
-        return re.sub(r"[^a-z0-9.\-]", "_", name.lower())[:60] or "host"
-
-    def _host_ip_for(self, probe: dict) -> str | None:
-        for ip in probe.get("ips") or []:
-            if ip in self.hosts:
-                return ip
-        return None
-
-    def _fingerprint(self, probes: dict[str, dict]) -> None:
-        """whatweb (merge tech) + wafw00f (WAF). Passive tier, light-touch."""
-        tools = [t for t, on in (("whatweb", self.s.enable_whatweb), ("wafw00f", self.s.enable_wafw00f)) if on]
-        if not probes or not tools:
-            self.stage("fingerprint", "skipped", detail="no live hosts" if not probes else "disabled")
+        found: dict[tuple[str, str], dict] = {}
+        per_host: Counter = Counter()
+        for e in items:
+            try:
+                u = urlsplit(str(e.get("url") or ""))
+                host, port = u.hostname, u.port
+            except ValueError:
+                continue
+            ours = host and (host in self.probes or host in self.subs or (self.apex and host.endswith("." + self.apex)))
+            if u.scheme not in ("http", "https") or not ours:
+                continue
+            netloc = (f"[{host}]" if ":" in host else host) + (f":{port}" if port not in (None, 80, 443) else "")
+            url, method = urlunsplit((u.scheme, netloc, u.path or "/", "", "")), str(e.get("method") or "GET").upper()[:10]
+            if len(url) > 2000:
+                continue
+            if (method, url) not in found:
+                per_host[host] += 1
+                if per_host[host] > MAX_ENDPOINTS_PER_HOST:
+                    continue
+            row = found.setdefault((method, url), {
+                "target_id": self.target_id, "scan_id": self.scan_id, "host": host, "url": url, "path": u.path or "/",
+                "method": method, "params": set(), "sources": set(), "kind": "url", "status": None, "last_seen": now_iso()})
+            names = {k for k, _ in parse_qsl(u.query, keep_blank_values=True)}
+            row["params"] |= {str(p)[:100] for p in [*(e.get("params") or []), *names]}
+            row["sources"].add(str(e.get("source") or "scan"))
+            if e.get("kind") in ENDPOINT_KINDS and row["kind"] == "url":
+                row["kind"] = e["kind"]
+            row["status"] = e.get("status") or row["status"]
+        if not found:
             return
-        self.stage("fingerprint", "running", tools=tools)
-        items = sorted(probes.items())[: self.s.max_heavy_hosts]
-        tech_added = waf_found = 0
+        with self._lock:
+            hosts = sorted({r["host"] for r in found.values()})
+            for i in range(0, len(hosts), 50):
+                quoted = ",".join(f'"{h}"' for h in hosts[i:i + 50])
+                for old in self.db.select_all("endpoints", {"target_id": f"eq.{self.target_id}", "host": f"in.({quoted})"},
+                        "id,url,method,params,sources,kind,status"):
+                    if row := found.get((old["method"], old["url"])):
+                        row["params"] |= set(old.get("params") or [])
+                        row["sources"] |= set(old.get("sources") or [])
+                        row["status"] = row["status"] or old.get("status")
+                        if row["kind"] == "url":
+                            row["kind"] = old["kind"]
+            rows = [{**r, "params": sorted(r["params"])[:50], "sources": sorted(r["sources"])} for r in found.values()]
+            for i in range(0, len(rows), 200):
+                self.db.insert("endpoints", rows[i:i + 200], on_conflict="target_id,method,url")
 
-        def detect(item: tuple[str, dict]) -> tuple[list, str | None]:
-            name, url = item[0], self._url_for(*item)
-            pairs, waf = [], None
-            if self.s.enable_whatweb:
-                try:
-                    pairs = whatweb.run(url, self.workdir, self._safe(name))
-                except Exception as e:
-                    log.warning("whatweb %s: %s", name, e)
-            if self.s.enable_wafw00f:
-                try:
-                    waf = wafw00f.run(url, self.workdir, self._safe(name))
-                except Exception as e:
-                    log.warning("wafw00f %s: %s", name, e)
-            return pairs, waf
+    # -- findings ----------------------------------------------------------------
+    def _row(self, f: dict, source: str, ftype: str, name: str, url: str | None) -> dict:
+        """A module's finding as a row of the findings table.
 
-        def detected(_: int, item: tuple[str, dict], result: tuple | None, error: Exception | None) -> None:
-            nonlocal tech_added, waf_found
-            if error:
-                return
-            name, p = item
-            pairs, waf = result
-            tokens = {f"{prod}:{ver}" if ver else prod for prod, ver in pairs} - set(p["tech"])
-            ip = self._host_ip_for(p)
-            if tokens:
-                tech_added += len(tokens)
-                merged = sorted(set(p["tech"]) | tokens)
-                p["tech"] = merged
-                if name in self.subs:
-                    self._write_subs({name: {"tech": merged, "services": ", ".join(merged)[:500] or None}})
-                if ip:
-                    self._upsert_hosts({ip: {"tech": sorted(set((self.hosts[ip].get("tech") or []) + merged))}})
-            if waf:
-                waf_found += 1
-                if ip:
-                    self._upsert_hosts({ip: {"waf": waf}})
-
-        self._each_host(items, detect, detected, key=self._server_of)
-        self.stage("fingerprint", "done", hosts=len(items), tech_added=tech_added, waf=waf_found)
-
-    def _run_testssl(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("testssl") and self.s.enable_testssl):
-            self.stage("testssl", "skipped", detail="disabled by selected pipeline or VM setting")
-            return
-        if not inscope:
-            self.stage("testssl", "skipped", detail="no in-scope live hosts")
-            return
-        self.stage("testssl", "running", hosts=len(inscope))
-        rows, total, errors = [], 0, []
-
-        def done(i: int, item: tuple[str, dict], findings: list | None, error: Exception | None) -> None:
-            nonlocal total
-            name, p = item
-            if error:
-                log.warning("testssl %s: %s", name, error)
-                errors.append(f"{name}: {str(error)[:200]}")
-                findings = []
-            ip = self._host_ip_for(p)
-            if findings and ip:
-                self._upsert_hosts({ip: {"tls_findings": findings[:50]}})
-            host_id = self.hosts[ip]["id"] if ip else None
-            sub = self.subs.get(name)
-            for f in findings:
-                total += 1
-                rows.append({
-                    "target_id": self.target_id, "host_id": host_id,
-                    "subdomain_id": sub["id"] if sub else None, "scan_id": self.scan_id,
-                    "title": testssl.title(f), "type": "tls",
-                    "severity": app_severity(f["severity"]), "status": "New",
-                    "cve_id": f["cve"], "affected_url": p.get("url") or f"https://{name}",
-                    "evidence": f"testssl.sh {f['id']}: {f['finding']}"[:4000],
-                    "found_by": "recon-worker", "source": "testssl", "tags": ["tls", "testssl"],
-                    "fingerprint": f"testssl:{self.target_id}:{name}:{f['id']}",
-                })
-            self.stage("testssl", "running", done=i, hosts=len(inscope), findings=total)
-
-        self._each_host(inscope, lambda item: testssl.run(item[0], self.workdir, self._safe(item[0])), done, key=self._server_of)
-        n = self._save_findings(rows)
-        self.stage("testssl", "done", hosts=len(inscope), findings=n, **({"errors": errors[:10]} if errors else {}))
-
-    def _run_feroxbuster(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("dirs") and self.s.enable_feroxbuster):
-            self.stage("dirs", "skipped", detail="disabled by selected pipeline or VM setting")
-            return
-        if not inscope:
-            self.stage("dirs", "skipped", detail="no in-scope live hosts")
-            return
-        self.stage("dirs", "running", hosts=len(inscope))
-        rows, total, errors = [], 0, []
-
-        def done(i: int, item: tuple[str, dict], dirs: list | None, error: Exception | None) -> None:
-            nonlocal total
-            name, p = item
-            if error:
-                log.warning("feroxbuster %s: %s", name, error)
-                errors.append(f"{name}: {str(error)[:200]}")
-                dirs = []
-            ip = self._host_ip_for(p)
-            if dirs and ip:
-                self._upsert_hosts({ip: {"dirs": dirs}})
-            host_id = self.hosts[ip]["id"] if ip else None
-            sub = self.subs.get(name)
-            for d in dirs:
-                total += 1
-                sev = "Low" if d["status"] in (200, 401, 403, 500) else "Info"
-                rows.append({
-                    "target_id": self.target_id, "host_id": host_id,
-                    "subdomain_id": sub["id"] if sub else None, "scan_id": self.scan_id,
-                    "title": f"Exposed path [{d['status']}] {d['path']}"[:300], "type": "exposed-path",
-                    "severity": sev, "status": "New", "affected_url": d["url"],
-                    "evidence": f"feroxbuster: {d['url']} -> HTTP {d['status']} ({d['length']} bytes)"[:4000],
-                    "found_by": "recon-worker", "source": "feroxbuster", "tags": ["content", "feroxbuster"],
-                    "fingerprint": f"ferox:{self.target_id}:{name}:{d['status']}:{d['path']}",
-                })
-            self.stage("dirs", "running", done=i, hosts=len(inscope), found=total)
-
-        self._each_host(inscope, lambda item: feroxbuster.run(self._url_for(*item), self.workdir, self._safe(item[0])), done, key=self._server_of)
-        n = self._save_findings(rows)
-        self.stage("dirs", "done", hosts=len(inscope), found=n, **({"errors": errors[:10]} if errors else {}))
-
-    def _run_nikto(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("nikto") and self.s.enable_nikto):
-            self.stage("nikto", "skipped", detail="disabled (set ENABLE_NIKTO=true)")
-            return
-        if not inscope:
-            self.stage("nikto", "skipped", detail="no in-scope live hosts")
-            return
-        self.stage("nikto", "running", hosts=len(inscope))
-        rows, total, errors = [], 0, []
-
-        def done(i: int, item: tuple[str, dict], items: list | None, error: Exception | None) -> None:
-            nonlocal total
-            name, p = item
-            if error:
-                log.warning("nikto %s: %s", name, error)
-                errors.append(f"{name}: {str(error)[:200]}")
-                items = []
-            url = self._url_for(name, p)
-            host_id = self.hosts[ip]["id"] if (ip := self._host_ip_for(p)) else None
-            sub = self.subs.get(name)
-            for v in items:
-                total += 1
-                rows.append({
-                    "target_id": self.target_id, "host_id": host_id,
-                    "subdomain_id": sub["id"] if sub else None, "scan_id": self.scan_id,
-                    "title": f"nikto: {v['msg']}"[:300], "type": "nikto",
-                    "severity": "Low", "status": "New", "affected_url": v["url"] or url,
-                    "evidence": f"nikto {v['id']} [{v['method']}] {v['url']}: {v['msg']}"[:4000],
-                    "found_by": "recon-worker", "source": "nikto", "tags": ["nikto"],
-                    "fingerprint": f"nikto:{self.target_id}:{name}:{v['id']}:{v['url']}",
-                })
-            self.stage("nikto", "running", done=i, hosts=len(inscope), findings=total)
-
-        self._each_host(inscope, lambda item: nikto.run(self._url_for(*item), self.workdir, self._safe(item[0])), done, key=self._server_of)
-        n = self._save_findings(rows)
-        self.stage("nikto", "done", hosts=len(inscope), findings=n, **({"errors": errors[:10]} if errors else {}))
-
-    # -- lightweight Python modules (HTTP/DNS only, no external binary) -------
-    def _module_rows(self, results: list[dict], *, source: str, ftype: str, where: str,
-                     host_id: str | None = None, subdomain_id: str | None = None,
-                     affected_url: str | None = None) -> list[dict]:
-        """Turn a runner's plain finding dicts into finding rows for this scan."""
-        rows = []
-        for f in results:
-            rows.append({
-                "target_id": self.target_id, "host_id": host_id, "subdomain_id": subdomain_id,
-                "scan_id": self.scan_id, "title": f["title"][:300], "type": ftype,
-                "severity": f["severity"], "status": "New", "affected_url": affected_url,
-                "evidence": f["evidence"][:4000], "remediation": f.get("remediation"),
-                "found_by": "recon-worker", "source": source,
-                "tags": [t for t in (source, f.get("tag")) if t],
-                # _save_findings recomputes the real fingerprint from title+url.
-                "fingerprint": f"{source}:{self.target_id}:{where}:{f.get('tag')}",
-            })
-        return rows
-
-    def _guarded(self, stage_name: str, fn: Callable[[], None]) -> None:
-        """Run a module; a failure in a new module must never fail the scan."""
-        try:
-            fn()
-        except ScanCancelled:
-            raise
-        except Exception as e:
-            log.exception("module %s failed", stage_name)
-            self.stage(stage_name, "done", error=str(e)[:200])
-
-    def _run_passive_modules(self, domain: str, kind: str, probes: dict[str, dict]) -> None:
-        items = sorted(probes.items())[: self.s.max_heavy_hosts]
-        jobs: list[Callable[[], None]] = [
-            lambda: self._guarded("web_headers", lambda: self._run_web_headers(items)),
-            lambda: self._guarded("well_known", lambda: self._run_well_known(items)),
-        ]
-        if kind == "domain":
-            jobs += [
-                lambda: self._guarded("email_dns", lambda: self._run_email_dns(domain)),
-                lambda: self._guarded("dns_zone", lambda: self._run_dns_zone(domain)),
-                lambda: self._guarded("wayback", lambda: self._run_wayback(domain)),
-                lambda: self._guarded("subdomain_takeover", self._run_takeover),
-            ]
-        self._side_by_side(jobs)
-
-    def _web_done(self, rows: list[dict], source: str, ftype: str):
-        """Build an _each_host apply() that collects module findings per host."""
-        def done(_i: int, item: tuple[str, dict], res: list | None, error: Exception | None) -> None:
-            name, p = item
-            if error:
-                log.warning("%s %s: %s", source, name, error)
-                return
-            url = self._url_for(name, p)
-            ip = self._host_ip_for(p)
-            rows.extend(self._module_rows(
-                res or [], source=source, ftype=ftype, where=url, affected_url=url,
-                host_id=self.hosts[ip]["id"] if ip else None,
-                subdomain_id=self.subs[name]["id"] if name in self.subs else None))
-        return done
-
-    def _run_web_headers(self, items: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("web_headers") and getattr(self.s, "enable_web_headers", True)):
-            self.stage("web_headers", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        if not items:
-            self.stage("web_headers", "skipped", detail="no live hosts"); return
-        self.stage("web_headers", "running", hosts=len(items))
-        rows: list[dict] = []
-        self._each_host(items, lambda item: web_headers.check(self._url_for(*item)),
-                        self._web_done(rows, "web-headers", "web"), key=self._server_of)
-        self.stage("web_headers", "done", hosts=len(items), findings=self._save_findings(rows))
-
-    def _run_exposure(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("exposure") and getattr(self.s, "enable_exposure", True)):
-            self.stage("exposure", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        if not inscope:
-            self.stage("exposure", "skipped", detail="no in-scope live hosts"); return
-        self.stage("exposure", "running", hosts=len(inscope))
-        rows: list[dict] = []
-        self._each_host(inscope, lambda item: exposure.check(self._url_for(*item)),
-                        self._web_done(rows, "exposure", "exposure"), key=self._server_of)
-        self.stage("exposure", "done", hosts=len(inscope), findings=self._save_findings(rows))
-
-    def _run_api_discovery(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("api_discovery") and getattr(self.s, "enable_api_discovery", True)):
-            self.stage("api_discovery", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        if not inscope:
-            self.stage("api_discovery", "skipped", detail="no in-scope live hosts"); return
-        self.stage("api_discovery", "running", hosts=len(inscope))
-        rows: list[dict] = []
-        self._each_host(inscope, lambda item: api_discovery.check(self._url_for(*item)),
-                        self._web_done(rows, "api-discovery", "api"), key=self._server_of)
-        self.stage("api_discovery", "done", hosts=len(inscope), findings=self._save_findings(rows))
-
-    def _augment_ctlogs(self, domain: str, found: list[dict]) -> list[dict]:
-        """Merge crt.sh certificate-transparency names into the subfinder list."""
-        if not (self._enabled("ctlogs") and getattr(self.s, "enable_ctlogs", True)):
-            self.stage("ctlogs", "skipped", detail="disabled by selected pipeline or VM setting")
-            return found
-        self.stage("ctlogs", "running")
-        try:
-            ct_names = ctlogs.fetch(domain)
-        except Exception as e:
-            self.stage("ctlogs", "done", added=0, error=str(e)[:150])
-            return found
-        have = {f["name"] for f in found}
-        added = 0
-        for name in ct_names:
-            if name not in have and len(found) < getattr(self.s, "max_subdomains", 500):
-                found.append({"name": name, "sources": ["crt.sh"]})
-                have.add(name)
-                added += 1
-        self.stage("ctlogs", "done", found=len(ct_names), added=added)
-        return found
-
-    def _run_well_known(self, items: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("well_known") and getattr(self.s, "enable_well_known", True)):
-            self.stage("well_known", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        if not items:
-            self.stage("well_known", "skipped", detail="no live hosts"); return
-        self.stage("well_known", "running", hosts=len(items))
-        rows: list[dict] = []
-        self._each_host(items, lambda item: well_known.check(self._url_for(*item)),
-                        self._web_done(rows, "well-known", "web"), key=self._server_of)
-        self.stage("well_known", "done", hosts=len(items), findings=self._save_findings(rows))
-
-    def _run_dns_zone(self, domain: str) -> None:
-        if not (self._enabled("dns_zone") and getattr(self.s, "enable_dns_zone", True)):
-            self.stage("dns_zone", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        self.stage("dns_zone", "running", domain=domain)
-        rows = self._module_rows(dns_zone.check(domain), source="dns-zone", ftype="dns",
-                                 where=domain, affected_url=domain)
-        self.stage("dns_zone", "done", findings=self._save_findings(rows))
-
-    def _run_api_security(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("api_security") and getattr(self.s, "enable_api_security", True)):
-            self.stage("api_security", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        if not inscope:
-            self.stage("api_security", "skipped", detail="no in-scope live hosts"); return
-        self.stage("api_security", "running", hosts=len(inscope))
-        rows: list[dict] = []
-        self._each_host(inscope, lambda item: api_security.check(self._url_for(*item)),
-                        self._web_done(rows, "api-security", "api"), key=self._server_of)
-        self.stage("api_security", "done", hosts=len(inscope), findings=self._save_findings(rows))
-
-    def _run_open_redirect(self, inscope: list[tuple[str, dict]]) -> None:
-        if not (self._enabled("open_redirect") and getattr(self.s, "enable_open_redirect", True)):
-            self.stage("open_redirect", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        if not inscope:
-            self.stage("open_redirect", "skipped", detail="no in-scope live hosts"); return
-        self.stage("open_redirect", "running", hosts=len(inscope))
-        rows: list[dict] = []
-        self._each_host(inscope, lambda item: open_redirect.check(self._url_for(*item)),
-                        self._web_done(rows, "open-redirect", "web"), key=self._server_of)
-        self.stage("open_redirect", "done", hosts=len(inscope), findings=self._save_findings(rows))
-
-    def _run_email_dns(self, domain: str) -> None:
-        if not (self._enabled("email_dns") and getattr(self.s, "enable_email_dns", True)):
-            self.stage("email_dns", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        self.stage("email_dns", "running", domain=domain)
-        rows = self._module_rows(email_dns.check(domain), source="email-dns", ftype="dns",
-                                 where=domain, affected_url=domain)
-        self.stage("email_dns", "done", findings=self._save_findings(rows))
-
-    def _run_wayback(self, domain: str) -> None:
-        if not (self._enabled("wayback") and getattr(self.s, "enable_wayback", True)):
-            self.stage("wayback", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        self.stage("wayback", "running", domain=domain)
-        result = wayback.check(domain)
-        rows = self._module_rows([result] if result else [], source="wayback", ftype="recon",
-                                 where=domain, affected_url=domain)
-        self.stage("wayback", "done", findings=self._save_findings(rows))
-
-    def _run_takeover(self) -> None:
-        if not (self._enabled("subdomain_takeover") and getattr(self.s, "enable_takeover", True)):
-            self.stage("subdomain_takeover", "skipped", detail="disabled by selected pipeline or VM setting"); return
-        names = [n for n, s in self.subs.items()
-                 if s.get("scan_id") == self.scan_id and s.get("status") == "Active"][:300]
-        if not names:
-            self.stage("subdomain_takeover", "skipped", detail="no active subdomains"); return
-        self.stage("subdomain_takeover", "running", subdomains=len(names))
-        rows: list[dict] = []
-
-        def done(_i: int, name: str, res: dict | None, error: Exception | None) -> None:
-            if error:
-                log.warning("takeover %s: %s", name, error)
-                return
-            if res:
-                rows.extend(self._module_rows([res], source="takeover", ftype="takeover", where=name,
-                            subdomain_id=self.subs[name]["id"] if name in self.subs else None,
-                            affected_url=f"https://{name}"))
-        self._each_host(names, lambda n: subdomain_takeover.check(n), done, key=lambda n: n)
-        self.stage("subdomain_takeover", "done", subdomains=len(names), findings=self._save_findings(rows))
-
-    def _apply_nmap(self, ip: str, result: dict) -> None:
-        ports = result["ports"]
-        services = [" ".join(x for x in (p["product"], p["version"]) if x) or (p["service"] or "") for p in ports]
-        self._upsert_hosts({ip: {
-            "ports": ports,
-            "open_ports": ", ".join(f"{p['port']}/{p['protocol']}" for p in ports)[:1000] or None,
-            "services": "; ".join(f"{p['port']} {s}" for p, s in zip(ports, services) if s)[:2000] or None,
-            "os_guess": result["os"] or self.hosts.get(ip, {}).get("os_guess"),
-            "status": "Live" if ports else self.hosts.get(ip, {}).get("status", "Filtered"),
-        }})
-
-    def _identity(self, r: dict) -> tuple:
-        """What makes a finding "the same one": server, address, CVE and title."""
-        title = r.get("title") or ""
-        if title.startswith("TLS: ") and (m := re.match(r"testssl\.sh ([^:\s]+): (.*)", r.get("evidence") or "", re.S)):
-            title = testssl.title({"id": m[1], "finding": m[2]})  # titles before the check was named
-        host_id = r.get("host_id")
-        return (self.host_alias.get(host_id, host_id), r.get("affected_url") or "", r.get("cve_id") or "", title)
-
-    def _known_findings(self, rows: list[dict]) -> dict[tuple, dict]:
-        """Saved findings for the servers in these rows, by identity.
-
-        Compared on the details because older rows have fingerprints made with
-        different formulas, so matching on those copied every old finding.
+        dedupe_key is what makes it the same finding on the next scan: which check,
+        where, and what. Nothing that changes by itself (IP, date, count) is in it.
         """
-        hosts = {r["host_id"] for r in rows if r.get("host_id")}
-        ids = sorted(hosts | {old for old, kept in self.host_alias.items() if kept in hosts})
-        filters = [{"host_id": f"in.({','.join(ids[i:i + 50])})"} for i in range(0, len(ids), 50)]
-        if any(not r.get("host_id") for r in rows):
-            filters.append({"host_id": "is.null"})
-        known: dict[tuple, dict] = {}
-        for f in filters:
-            for row in self.db.select_all("findings", {"target_id": f"eq.{self.target_id}", **f},
-                                          "id,host_id,affected_url,cve_id,title,evidence,occurrence_count,status"):
-                known.setdefault(self._identity(row), row)
-        return known
+        where = str(f.get("host") or name).lower()
+        ip = f.get("ip") or self._host_ip_for(self.probes.get(where) or {}) or where
+        key = f.get("key") or f"{f.get('tag') or ''}:{re.sub(r'[^a-z0-9]+', '-', f['title'].lower()).strip('-')}"
+        severity = f.get("severity") if f.get("severity") in SEVERITY_RANK else app_severity(f.get("severity"))
+        return {
+            "target_id": self.target_id, "host_id": (self.hosts.get(ip) or {}).get("id"),
+            "subdomain_id": (self.subs.get(where) or {}).get("id"), "scan_id": self.scan_id,
+            # Without an owner the finding would belong to nobody.
+            "owner_id": self.scan.get("requested_by"),
+            "title": f["title"][:300], "type": ftype, "severity": severity,
+            "evidence": (f.get("evidence") or "")[:4000] or None, "remediation": (f.get("remediation") or "")[:4000] or None,
+            "cvss": f.get("cvss"), "cwe": f.get("cwe"), "cve_id": f.get("cve_id"),
+            "affected_url": (f.get("affected_url") or url or "")[:2000] or None,
+            "found_by": "recon-worker", "source": source, "finding_priority": f.get("finding_priority"),
+            "tags": f.get("tags") or [t for t in (source, f.get("tag")) if t],
+            "verification": f.get("verification") or "unverified",
+            "dedupe_key": f"{source}|{where}|{key}"[:500],
+        }
 
     def _save_findings(self, rows: list[dict]) -> int:
-        """Upsert stable findings while preserving user-managed lifecycle fields."""
+        """Store what was found. Returns how many different findings that were."""
+        unique = list({r["dedupe_key"]: r for r in rows}.values())
         with self._lock:
-            return self._save_findings_locked(rows)
+            for i in range(0, len(unique), 100):
+                batch = unique[i:i + 100]
+                try:
+                    answers = self.db.rpc("upsert_findings", {"p_rows": batch})
+                except RpcMissing:
+                    log.warning("the database has no upsert_findings yet: saving the old way")
+                    answers = self._save_findings_directly(batch)
+                for row, a in zip(batch, answers):
+                    if not a["id"]:
+                        continue  # the database already has it in another group
+                    self.saved[a["id"]] = {**row, "id": a["id"], "outcome": a["outcome"], "severity": a.get("severity") or row["severity"]}
+                    self.findings_new += a["outcome"] == "new"
+                    self.findings_reopened += a["outcome"] == "reopened"
+                    self.findings_updated += a["outcome"] != "new"
+                    self.findings_critical_high += a["outcome"] == "new" and row["severity"] in ("Critical", "High")
+        return len(unique)
 
-    def _save_findings_locked(self, rows: list[dict]) -> int:
-        if not rows:
-            return 0
+    def _save_findings_directly(self, rows: list[dict]) -> list[dict]:
+        """For a database from before upsert_findings (a rollback). Same answer per row."""
+        def identity(r: dict) -> tuple:
+            return r.get("host_id"), r.get("affected_url") or "", r.get("cve_id") or "", r.get("title") or ""
+
+        hosts = sorted({r["host_id"] for r in rows if r["host_id"]})
+        prints = {id(r): hashlib.sha256("\0".join([self.target_id, *(x or "" for x in identity(r))]).encode()).hexdigest() for r in rows}
+        filters = [{"host_id": f"in.({','.join(hosts[i:i + 50])})"} for i in range(0, len(hosts), 50)]
+        filters += [{"fingerprint": f"in.({','.join(prints.values())})"}]
+        known: dict[tuple, dict] = {}
+        for f in filters:
+            for old in self.db.select_all("findings", {"target_id": f"eq.{self.target_id}", **f},
+                                          "id,host_id,affected_url,cve_id,title,occurrence_count,status"):
+                known.setdefault(identity(old), old)
+        answers, now = [], now_iso()
         for r in rows:
-            # The service role has no auth.uid(), so the column default stays NULL
-            # and RLS would hide the finding from the person who ran the scan.
-            r["owner_id"] = self.scan.get("requested_by")
-            r["fingerprint"] = hashlib.sha256(
-                "\0".join([
-                    str(r.get("target_id") or ""),
-                    str(r.get("host_id") or ""),
-                    str(r.get("affected_url") or ""),
-                    str(r.get("cve_id") or ""),
-                    str(r.get("title") or ""),
-                ]).encode()
-            ).hexdigest()
-        rows = list({r["fingerprint"]: r for r in rows}.values())
-        known = self._known_findings(rows)
-        new = [r for r in rows if self._identity(r) not in known]
-        self.findings_updated += len(rows) - len(new)
-        seen_at = now_iso()
-        seen_again = []
-        for r in rows:
-            match = known.get(self._identity(r))
-            if not match:
-                r["first_seen_at"] = seen_at
-                r["last_seen_at"] = seen_at
-                r["occurrence_count"] = 1
+            row = {k: v for k, v in r.items() if k not in ("dedupe_key", "verification")}
+            old = known.get(identity(r))
+            if old:
+                fixed = old.get("status") == "Fixed"
+                self.db.update("findings", {"id": f"eq.{old['id']}"}, {
+                    "last_seen_at": now, "occurrence_count": (old.get("occurrence_count") or 1) + 1, "scan_id": self.scan_id,
+                    "evidence": row["evidence"], "remediation": row["remediation"], **({"status": "New"} if fixed else {})}, columns="id")
+                answers.append({"id": old["id"], "outcome": "reopened" if fixed else "seen", "severity": row["severity"]})
                 continue
-            seen_again.append({
-                "id": match["id"],
-                "target_id": r["target_id"],
-                "title": r["title"],
-                "last_seen_at": seen_at,
-                "occurrence_count": (match.get("occurrence_count") or 1) + 1,
-                "evidence": r.get("evidence"),
-                "remediation": r.get("remediation"),
-                "cvss": r.get("cvss"),
-                "cwe": r.get("cwe"),
-                "source": r.get("source"),
-                "scan_id": r.get("scan_id"),
-            })
-        for chunk in range(0, len(seen_again), 100):
-            self.db.insert("findings", seen_again[chunk:chunk + 100], on_conflict="id")
-        self._reopen_fixed([known[self._identity(r)] for r in rows if self._identity(r) in known])
-        for chunk in range(0, len(new), 100):
-            self.db.insert("findings", new[chunk:chunk + 100], on_conflict="fingerprint", ignore_duplicates=True)
-        self.findings_new += len(new)
-        self.findings_critical_high += sum(1 for r in new if r.get("severity") in ("Critical", "High"))
-        self._bump_hosts(new)
-        return len(new)
-
-    def _reopen_fixed(self, seen: list[dict]) -> None:
-        """Someone marked these as fixed, but this scan still found them."""
-        ids = sorted({f["id"] for f in seen if f.get("status") == "Fixed"})
-        for i in range(0, len(ids), 100):
-            # Filtered on the status so a change made in the meantime is kept.
-            self.findings_reopened += len(self.db.update(
-                "findings", {"id": f"in.({','.join(ids[i:i + 100])})", "status": "eq.Fixed"}, {"status": "New"}))
-
-    def _bump_hosts(self, findings: list[dict]) -> None:
-        per_host: dict[str, list[str]] = defaultdict(list)
-        for f in findings:
-            if f.get("host_id"):
-                per_host[f["host_id"]].append(f["severity"])
-        by_id = {h["id"]: ip for ip, h in self.hosts.items()}
-        for host_id, sevs in per_host.items():
-            ip = by_id.get(host_id)
-            if not ip:
-                continue
-            host = self.hosts[ip]
-            worst = max(sevs, key=SEVERITY_RANK.get)
-            current = host.get("exploitability") or "Info"
-            self._upsert_hosts({ip: {
-                "vulnerability_count": (host.get("vulnerability_count") or 0) + len(sevs),
-                "exploitability": worst if SEVERITY_RANK[worst] > SEVERITY_RANK.get(current, 0) else current,
-            }})
-
-    # -- CVE matching (local DB) -------------------------------------------
-    def _cve_rows(self, matches: list[tuple[str, str, str | None, str, str | None, str | None]]) -> list[dict]:
-        """matches: (product label, version, vendor, nvd product, host_ip, subdomain name)"""
-        rows = []
-        with cve_db.connect(readonly=True) as conn:
-            kev = cve_db.load_kev(conn)
-            for label, version, vendor, product, ip, sub in matches:
-                for c in cve_db.lookup(conn, product, version, vendor, self.s.cve_max_per_product):
-                    where = sub or ip
-                    host = self.hosts.get(ip) if ip else None
-                    sub_row = self.subs.get(sub) if sub else None
-                    in_kev = c["id"] in kev
-                    priority, tags = cve_confidence(in_kev)
-                    prefix = "\U0001f525 KEV " if in_kev else ""
-                    if in_kev:
-                        note = ("\n\n\u26a0 CISA KEV: this CVE is on the Known Exploited Vulnerabilities "
-                                "catalog — attackers use it in the wild. Prioritize confirming and patching.")
-                    else:
-                        note = ("\n\nVersion-based match only (local NVD mirror): the banner version falls in the "
-                                "affected range, but this is not proof the host is exploitable. Confirm before reporting.")
-                    rows.append({
-                        "target_id": self.target_id,
-                        "host_id": host["id"] if host else None,
-                        "subdomain_id": sub_row["id"] if sub_row else None,
-                        "scan_id": self.scan_id,
-                        "title": f"{prefix}{c['id']}: {label} {version}"[:300],
-                        "type": "CVE",
-                        "severity": app_severity(c["severity"]),
-                        "status": "New",
-                        "finding_priority": priority,
-                        "cvss": c["cvss"],
-                        "cwe": c["cwe"],
-                        "cve_id": c["id"],
-                        "affected_url": sub_row.get("url") if sub_row else None,
-                        "evidence": (f"{c['summary']}\n\nMatched {label} {version} on {where}.{note}")[:4000],
-                        "remediation": (f"Upgrade {label} beyond the affected range. https://nvd.nist.gov/vuln/detail/{c['id']}"
-                                        + ("\nCISA KEV: https://www.cisa.gov/known-exploited-vulnerabilities-catalog" if in_kev else "")),
-                        "found_by": "recon-worker",
-                        "source": "cve-local",
-                        "tags": tags,
-                        "fingerprint": f"cve:{self.target_id}:{where}:{c['id']}",
-                    })
-        return rows
-
-    def _cves_from_tech(self, probes: dict[str, dict]) -> int:
-        matches = []
-        for name, p in probes.items():
-            ip = p["ips"][0] if p["ips"] else None
-            for product, version in http_probe.tech_versions(p["tech"]):
-                vendor, nvd_product, _ = cve_db.resolve_product(product)
-                matches.append((product, version, vendor, nvd_product, ip, name if name in self.subs else None))
-        return self._save_findings(self._cve_rows(matches))
-
-    def _cves_from_nmap(self, ips: list[str]) -> int:
-        matches = []
-        for ip in ips:
-            for port in (self.hosts.get(ip) or {}).get("ports") or []:
-                label = port.get("product") or port.get("service") or ""
-                # "8.2p1 Ubuntu 4ubuntu0.5" -> "8.2p1"
-                version = (port.get("version") or "").split(" ")[0] or None
-                vendor, nvd_product = None, None
-                for cpe in port.get("cpe") or []:
-                    if not cpe.startswith("cpe:/a:"):
-                        continue
-                    vendor, nvd_product, cpe_version = cve_db.resolve_product(label, cpe)
-                    version = cpe_version or version
-                    break
-                if not nvd_product and label:
-                    vendor, nvd_product, _ = cve_db.resolve_product(label)
-                if nvd_product and version:
-                    matches.append((f"{label} ({port['port']}/{port['protocol']})", version, vendor, nvd_product, ip, None))
-        return self._save_findings(self._cve_rows(matches))
-
-    # -- nuclei --------------------------------------------------------------
-    @staticmethod
-    def _url_for(name: str, probe: dict) -> str:
-        url = probe.get("url") or ""
-        host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
-        if host == name:
-            return url
-        return f"{probe.get('scheme') or 'https'}://{name}"
-
-    def _apply_nuclei(self, results: list[dict], probes: dict[str, dict]) -> int:
-        rows = []
-        for r in results:
-            host = r["host"].split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
-            name = host if host in probes else None
-            ip = r.get("ip") or ((probes.get(name) or {}).get("ips") or [None])[0]
-            host_row = self.hosts.get(ip) if ip else None
-            sub_row = self.subs.get(name) if name else None
-            evidence = r["description"]
-            if r["extracted"]:
-                evidence += "\n\nExtracted: " + ", ".join(map(str, r["extracted"]))
-            if r["references"]:
-                evidence += "\n\nReferences:\n" + "\n".join(map(str, r["references"]))
-            rows.append({
-                "target_id": self.target_id,
-                "host_id": host_row["id"] if host_row else None,
-                "subdomain_id": sub_row["id"] if sub_row else None,
-                "scan_id": self.scan_id,
-                "title": r["name"],
-                "type": "nuclei",
-                "severity": app_severity(r["severity"]),
-                "status": "New",
-                "cvss": r["cvss"] if isinstance(r["cvss"], (int, float)) else None,
-                "cwe": r["cwe"],
-                "cve_id": r["cve"],
-                "affected_url": r["matched_at"],
-                "evidence": evidence[:4000] or None,
-                "remediation": r["remediation"],
-                "found_by": "recon-worker",
-                "source": "nuclei",
-                "tags": ["nuclei", r["template_id"]][:2],
-                "fingerprint": f"nuclei:{self.target_id}:{r['template_id']}:{r['matched_at']}:{r['matcher'] or ''}"[:500],
-            })
-        return self._save_findings(rows)
+            saved = self.db.insert("findings", {**row, "status": "New", "fingerprint": prints[id(r)], "first_seen_at": now,
+                                                "last_seen_at": now, "occurrence_count": 1},
+                                   on_conflict="fingerprint", ignore_duplicates=True)
+            answers.append({"id": saved[0]["id"] if saved else None, "outcome": "new", "severity": row["severity"]})
+        return answers

@@ -2,7 +2,9 @@
 
 - args is always a list; shell=False, so nothing is ever interpreted by a shell.
 - Every call has a hard timeout; on expiry the whole process group is killed.
-- stdout/stderr go to files, so a chatty tool can't fill the worker's RAM.
+- stdout/stderr go to files, so a chatty tool can't fill the worker's RAM, and
+  a tool whose files grow past MAX_OUTPUT_MB is stopped, so it can't fill the disk.
+- Slots are weighted and shared fairly, so one big scan can't starve the others.
 """
 
 import json
@@ -12,6 +14,7 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +35,9 @@ class ToolRows(list):
 
 # Scans (by work directory) the user stopped: their tools are killed at once.
 _cancelled: set[Path] = set()
-_slots: threading.BoundedSemaphore | None = None
+# When a scan's time is up (monotonic clock).
+_deadlines: dict[Path, float] = {}
+_slots: "Slots | None" = None
 _slots_lock = threading.Lock()
 
 
@@ -42,14 +47,102 @@ def cancel(workdir: Path) -> None:
 
 def clear_cancel(workdir: Path) -> None:
     _cancelled.discard(workdir)
+    _deadlines.pop(workdir, None)
 
 
-def _tool_slots() -> threading.BoundedSemaphore:
+def set_deadline(workdir: Path, at: float) -> None:
+    _deadlines[workdir] = at
+
+
+def _check_time(workdir: Path) -> float:
+    """Seconds this scan still has. Raises when it was stopped or has none left."""
+    if workdir in _cancelled:
+        raise ToolError("scan was stopped")
+    left = _deadlines.get(workdir, float("inf")) - time.monotonic()
+    if left <= 0:
+        raise ToolError("the scan's time budget is used up")
+    return left
+
+
+class Slots:
+    """A weighted pool, served in arrival order, with a cap per scan.
+
+    The cap leaves room for the other scans even while one asks for everything.
+    """
+
+    def __init__(self, total: int, per_scan: int) -> None:
+        self.free, self.total, self.per_scan = total, total, max(1, per_scan)
+        self._used: dict[Path, int] = {}
+        self._waiting: list[tuple[Path, int]] = []
+        self._cond = threading.Condition()
+
+    def _my_turn(self, me: tuple[Path, int]) -> bool:
+        for ticket in self._waiting:
+            scan, weight = ticket
+            used = self._used.get(scan, 0)
+            if used and used + weight > self.per_scan:
+                if ticket is me:
+                    return False
+                continue  # this one waits for its own scan, not for a free slot
+            return ticket is me and weight <= self.free  # nobody overtakes the first in line
+        return False
+
+    @contextmanager
+    def take(self, scan: Path, weight: int):
+        me = (scan, min(weight, self.total))
+        with self._cond:
+            self._waiting.append(me)
+            try:
+                while not self._my_turn(me):
+                    _check_time(scan)
+                    self._cond.wait(1)
+                self.free -= me[1]
+                self._used[scan] = self._used.get(scan, 0) + me[1]
+            finally:
+                self._waiting = [t for t in self._waiting if t is not me]
+                self._cond.notify_all()
+        try:
+            yield
+        finally:
+            with self._cond:
+                self.free += me[1]
+                self._used[scan] -= me[1]
+                if not self._used[scan]:
+                    del self._used[scan]
+                self._cond.notify_all()
+
+
+def _tool_slots() -> Slots:
     global _slots
     with _slots_lock:
         if _slots is None:
-            _slots = threading.BoundedSemaphore(getattr(get_settings(), "max_tools", 6))
+            s = get_settings()
+            _slots = Slots(s.max_tools, s.max_tools - (s.scan_concurrency - 1))
         return _slots
+
+
+# One lock per server address, shared by all scans: many host names live on one
+# address, and it must never be hit by two heavy tools at once.
+_addresses: dict[str, list] = {}  # address -> [lock, how many hold or wait]
+
+
+@contextmanager
+def hold_address(address: str, workdir: Path):
+    with _slots_lock:
+        entry = _addresses.setdefault(address, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        while not entry[0].acquire(timeout=1):
+            _check_time(workdir)
+        try:
+            yield
+        finally:
+            entry[0].release()
+    finally:
+        with _slots_lock:
+            entry[1] -= 1
+            if not entry[1]:
+                _addresses.pop(address, None)
 
 
 @dataclass
@@ -86,14 +179,14 @@ def _kill(proc: subprocess.Popen) -> None:
 
 def run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None = None) -> ToolResult:
     """Run one tool, waiting for a free slot so parallel scans can't overload the VM."""
-    slots = _tool_slots()
-    while not slots.acquire(timeout=2):
-        if workdir in _cancelled:
-            raise ToolError("scan was stopped")
-    try:
-        return _run_tool(args, timeout, workdir, name, inactivity_timeout)
-    finally:
-        slots.release()
+    # nuclei and Chromium keep a whole CPU busy, so they count double.
+    weight = 2 if args and any(heavy in os.path.basename(str(args[0])).lower() for heavy in ("nuclei", "chrom")) else 1
+    asked = time.monotonic()
+    with _tool_slots().take(workdir, weight):
+        waited = time.monotonic() - asked
+        if waited > 5:
+            log.info("%s waited %.0fs for a free slot", name, waited)
+        return _run_tool(args, max(1, int(min(timeout, _check_time(workdir)))), workdir, name, inactivity_timeout)
 
 
 def _run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None) -> ToolResult:
@@ -106,6 +199,9 @@ def _run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivit
     stderr_path = workdir / f"{name}.stderr.log"
     log.info("run %s (timeout %ss, inactivity %ss): %s", name, timeout, inactivity_timeout, args)
 
+    limit = get_settings().max_output_mb * 1024 * 1024
+    # The files this tool writes: its two logs, and any path in our folder it was given.
+    outputs = [stdout_path, stderr_path, *(Path(a.split("=", 1)[-1]) for a in args[1:] if str(workdir) in a)]
     timed_out = inactive = False
     with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
         proc = subprocess.Popen(
@@ -134,6 +230,12 @@ def _run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivit
                     log.warning("%s hit hard timeout %ss, killing", name, timeout)
                     _kill(proc)
                     break
+                if sum(map(_outsize, outputs)) > limit:
+                    _kill(proc)
+                    for path in outputs:
+                        if path.is_file() and _outsize(path) > limit // 10:
+                            path.write_bytes(b"")  # emptied, not deleted: our own logs are still open
+                    raise ToolError(f"{name} wrote more than {limit >> 20} MB and was stopped")
                 if inactivity_timeout:
                     size = _outsize(stdout_path) + _outsize(stderr_path)
                     if size != last_size:

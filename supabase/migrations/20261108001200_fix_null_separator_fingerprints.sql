@@ -5,6 +5,14 @@ alter table public.findings add column if not exists first_seen_at timestamptz;
 alter table public.findings add column if not exists last_seen_at timestamptz;
 alter table public.findings add column if not exists occurrence_count integer not null default 1;
 
+do $$
+begin
+-- Run again on a database that already has worker fingerprints, this would rewrite
+-- them and merge findings that are different. Then there is nothing to do.
+if exists (select 1 from public.findings where fingerprint ~ '^[0-9a-f]{64}$') then
+  return;
+end if;
+
 with ranked as (
   select ctid,
     digest(jsonb_build_array(target_id::text, host_id::text, coalesce(affected_url, ''),
@@ -47,6 +55,8 @@ update public.findings
 set first_seen_at = coalesce(first_seen_at, created_at),
     last_seen_at = coalesce(last_seen_at, created_at),
     occurrence_count = greatest(1, occurrence_count);
+end;
+$$;
 
 drop index if exists public.findings_fingerprint_key;
 create unique index if not exists findings_stable_fingerprint_key
