@@ -227,7 +227,7 @@ export function PipelineBuilder() {
     <div className="flex flex-col gap-4">
       {/* Top bar: load / name / save */}
       <div className="card flex flex-wrap items-center gap-2 p-3">
-        <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Profile</span>
+        <span className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Profile</span>
         <select
           value=""
           onChange={(e) => {
@@ -238,7 +238,7 @@ export function PipelineBuilder() {
               if (prof) loadSaved(prof);
             }
           }}
-          className="rounded-lg border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+          className="rounded-lg border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
         >
           <option value="">Load preset or saved profile…</option>
           {registry?.profiles &&
@@ -257,7 +257,7 @@ export function PipelineBuilder() {
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Name this pipeline"
-          className="min-w-[180px] flex-1 rounded-lg border border-white/10 bg-background px-3 py-1.5 text-sm outline-none focus:border-accent/40"
+          className="min-w-[180px] flex-1 rounded-lg border border-border-strong bg-inset px-3 py-1.5 text-sm outline-none focus:border-accent/40"
         />
         <button onClick={() => save(false)} disabled={busy} className="btn btn-accent">
           {busy ? "Saving…" : editingId ? "Update" : "Save"}
@@ -275,12 +275,12 @@ export function PipelineBuilder() {
       {/* Saved profile chips */}
       {saved.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-widest text-muted-dim">Saved</span>
+          <span className="text-[11px] uppercase tracking-widest text-muted-dim">Saved</span>
           {saved.map((p) => (
             <span
               key={p.id}
-              className={`group flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
-                editingId === p.id ? "border-accent/40 bg-accent/10 text-accent" : "border-white/10 text-muted hover:border-white/20"
+              className={`group flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                editingId === p.id ? "border-accent/40 bg-accent/10 text-accent" : "border-border-strong text-muted hover:border-border-strong"
               }`}
             >
               <button onClick={() => loadSaved(p)}>{p.name}</button>
@@ -294,7 +294,7 @@ export function PipelineBuilder() {
 
       {notice && (
         <div
-          className={`rounded-lg border px-3 py-2 text-[11px] ${
+          className={`rounded-lg border px-3 py-2 text-xs ${
             notice.kind === "ok"
               ? "border-emerald-500/20 bg-emerald-500/8 text-emerald-300"
               : "border-rose-500/20 bg-rose-500/8 text-rose-300"
@@ -304,7 +304,7 @@ export function PipelineBuilder() {
         </div>
       )}
 
-      <p className="text-[11px] text-muted-dim">
+      <p className="text-xs text-muted-dim">
         Load Passive or Full Active above, modify the stages, then click Save to create an editable custom profile.
         TLS Audit is optional and is not included in the default scans.
       </p>
@@ -317,7 +317,7 @@ export function PipelineBuilder() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search modules…"
-            className="w-full rounded-lg border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+            className="w-full rounded-lg border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
           />
           <div className="mt-1 flex max-h-[600px] flex-col gap-3 overflow-y-auto pr-1">
             {Object.keys(grouped).length === 0 && <p className="py-4 text-center text-xs text-muted-dim">No modules match.</p>}
@@ -326,14 +326,14 @@ export function PipelineBuilder() {
               if (!mods || mods.length === 0) return null;
               return (
                 <div key={category}>
-                  <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-muted-dim">{category}</p>
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-widest text-muted-dim">{category}</p>
                   <div className="flex flex-col gap-1.5">
                     {mods.map((m) => (
                       <div
                         key={m.id}
                         onClick={() => setSelected(m.id)}
                         className={`cursor-pointer rounded-lg border p-2 transition-colors ${
-                          selected === m.id ? "border-accent/40 bg-accent/5" : "border-white/5 bg-white/[0.02] hover:border-white/10"
+                          selected === m.id ? "border-accent/40 bg-accent/5" : "border-border bg-tint hover:border-border-strong"
                         }`}
                       >
                         <div className="flex items-center gap-2">
@@ -346,12 +346,12 @@ export function PipelineBuilder() {
                               addModule(m.id);
                             }}
                             disabled={inPipeline.has(m.id)}
-                            className="ml-auto rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-40"
+                            className="ml-auto rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-40"
                           >
                             {inPipeline.has(m.id) ? "Added" : "+ Add"}
                           </button>
                         </div>
-                        <p className="mt-0.5 line-clamp-2 text-[10px] text-muted-dim">{m.description}</p>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-dim">{m.description}</p>
                       </div>
                     ))}
                   </div>
@@ -368,7 +368,7 @@ export function PipelineBuilder() {
             {stats.depGaps > 0 && (
               <button
                 onClick={autoFix}
-                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
+                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
                 title="Add missing dependencies and order the pipeline"
               >
                 ⚡ Auto-fix dependencies
@@ -377,7 +377,7 @@ export function PipelineBuilder() {
           </div>
 
           {/* summary */}
-          <div className="flex flex-wrap gap-1.5 text-[10px]">
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
             <Stat label="stages" value={String(stats.total)} tone="accent" />
             <Stat label="active" value={String(stats.active)} tone="rose" />
             <Stat label="worst-case" value={stats.seconds ? `~${Math.ceil(stats.seconds / 60)}m` : "—"} tone="zinc" />
@@ -386,7 +386,7 @@ export function PipelineBuilder() {
           </div>
 
           {pipeline.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-white/10 py-10 text-center text-xs text-muted-dim">
+            <p className="rounded-lg border border-dashed border-border-strong py-10 text-center text-xs text-muted-dim">
               Load a profile above, or add modules from the left to start building.
             </p>
           ) : (
@@ -406,14 +406,14 @@ export function PipelineBuilder() {
                     }}
                     onClick={() => setSelected(pm.id)}
                     className={`cursor-pointer rounded-lg border p-2 transition-colors ${
-                      selected === pm.id ? "border-accent/40 bg-accent/5" : "border-white/5 bg-white/[0.02]"
+                      selected === pm.id ? "border-accent/40 bg-accent/5" : "border-border bg-tint"
                     } ${dragIdx === i ? "opacity-40" : ""} ${pm.enabled ? "" : "opacity-50"}`}
                   >
                     <div className="flex items-center gap-2">
                       <span className="cursor-grab select-none text-muted-dim" title="Drag to reorder">
                         ⠿
                       </span>
-                      <span className="text-[10px] text-muted-dim">{i + 1}</span>
+                      <span className="text-[11px] text-muted-dim">{i + 1}</span>
                       {m && <TierDot tier={m.tier} />}
                       <span className="text-xs font-medium">{m?.name ?? pm.id}</span>
                       {m && <InstallBadge m={m} />}
@@ -424,7 +424,7 @@ export function PipelineBuilder() {
                             move(i, -1);
                           }}
                           disabled={i === 0}
-                          className="rounded border border-white/10 px-1.5 text-[11px] text-muted-dim hover:text-foreground disabled:opacity-30"
+                          className="rounded border border-border-strong px-1.5 text-xs text-muted-dim hover:text-foreground disabled:opacity-30"
                           title="Move up"
                         >
                           ↑
@@ -435,7 +435,7 @@ export function PipelineBuilder() {
                             move(i, 1);
                           }}
                           disabled={i === pipeline.length - 1}
-                          className="rounded border border-white/10 px-1.5 text-[11px] text-muted-dim hover:text-foreground disabled:opacity-30"
+                          className="rounded border border-border-strong px-1.5 text-xs text-muted-dim hover:text-foreground disabled:opacity-30"
                           title="Move down"
                         >
                           ↓
@@ -445,10 +445,10 @@ export function PipelineBuilder() {
                             e.stopPropagation();
                             toggle(pm.id);
                           }}
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                          className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${
                             pm.enabled
                               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                              : "border-white/10 text-muted-dim"
+                              : "border-border-strong text-muted-dim"
                           }`}
                           title={pm.enabled ? "Disable" : "Enable"}
                         >
@@ -459,7 +459,7 @@ export function PipelineBuilder() {
                             e.stopPropagation();
                             removeModule(pm.id);
                           }}
-                          className="rounded border border-rose-500/30 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/10"
+                          className="rounded border border-rose-500/30 px-1.5 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/10"
                           title="Remove"
                         >
                           ✕
@@ -467,7 +467,7 @@ export function PipelineBuilder() {
                       </div>
                     </div>
                     {deps.length > 0 && (
-                      <p className="mt-1 pl-6 text-[10px] text-amber-400/90">
+                      <p className="mt-1 pl-6 text-[11px] text-amber-400/90">
                         needs {deps.map((d) => byId[d]?.name ?? d).join(", ")} enabled before it
                       </p>
                     )}
@@ -478,11 +478,11 @@ export function PipelineBuilder() {
           )}
 
           {stats.active > 0 && (
-            <p className="mt-1 rounded-lg border border-rose-500/20 bg-rose-500/5 px-2 py-1.5 text-[10px] text-rose-300/90">
+            <p className="mt-1 rounded-lg border border-rose-500/20 bg-rose-500/5 px-2 py-1.5 text-[11px] text-rose-300/90">
               This pipeline includes active modules — they only run against targets in your authorized scope.
             </p>
           )}
-          <p className="mt-1 text-[10px] text-muted-dim">
+          <p className="mt-1 text-[11px] text-muted-dim">
             Drag the ⠿ handle (or use ↑/↓) to reorder. Running a saved pipeline is wired in the next step — for now, build
             and save.
           </p>
@@ -501,7 +501,7 @@ export function PipelineBuilder() {
                   <span className="font-semibold">{selectedMod.name}</span>
                   <InstallBadge m={selectedMod} />
                 </div>
-                <p className="mt-0.5 text-[11px] text-muted-dim">{selectedMod.description}</p>
+                <p className="mt-0.5 text-xs text-muted-dim">{selectedMod.description}</p>
               </div>
               <Detail label="Category" value={selectedMod.category} />
               <Detail label="Tier" value={selectedMod.tier === "active" ? "Active (scope-gated)" : "Passive"} />
@@ -517,7 +517,7 @@ export function PipelineBuilder() {
               />
               <Detail label="Produces" value={selectedMod.outputs.length ? selectedMod.outputs.join(", ") : "—"} />
               {!selectedMod.installed && (
-                <p className="rounded-lg border border-amber-500/20 bg-amber-500/8 px-2 py-1.5 text-[10px] text-amber-300">
+                <p className="rounded-lg border border-amber-500/20 bg-amber-500/8 px-2 py-1.5 text-[11px] text-amber-300">
                   Not installed on the VM — it will be skipped in a run until you install it.
                 </p>
               )}
@@ -541,18 +541,18 @@ function TierDot({ tier }: { tier: "passive" | "active" }) {
 function InstallBadge({ m }: { m: ModuleDef }) {
   if (!m.installed)
     return (
-      <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[9px] font-medium text-rose-300">
+      <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-300">
         Not installed
       </span>
     );
   if (!m.enabled_on_vm)
     return (
-      <span className="rounded border border-zinc-500/30 bg-zinc-500/10 px-1.5 py-0.5 text-[9px] font-medium text-zinc-400">
+      <span className="rounded border border-zinc-500/30 bg-zinc-500/10 px-1.5 py-0.5 text-[11px] font-medium text-muted">
         Disabled on VM
       </span>
     );
   return (
-    <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
+    <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
       Ready
     </span>
   );
@@ -563,7 +563,7 @@ function Stat({ label, value, tone }: { label: string; value: string; tone: "acc
     accent: "border-accent/30 bg-accent/10 text-accent",
     rose: "border-rose-500/30 bg-rose-500/10 text-rose-300",
     amber: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-    zinc: "border-white/10 text-muted-dim",
+    zinc: "border-border-strong text-muted-dim",
   }[tone];
   return (
     <span className={`rounded-md border px-2 py-0.5 font-medium ${cls}`}>
@@ -575,8 +575,8 @@ function Stat({ label, value, tone }: { label: string; value: string; tone: "acc
 function Detail({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex gap-2">
-      <span className="w-20 shrink-0 text-[10px] uppercase tracking-wide text-muted-dim">{label}</span>
-      <span className="text-[11px]">{value}</span>
+      <span className="w-20 shrink-0 text-[11px] uppercase tracking-wide text-muted-dim">{label}</span>
+      <span className="text-xs">{value}</span>
     </div>
   );
 }

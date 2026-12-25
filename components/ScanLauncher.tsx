@@ -81,9 +81,9 @@ export function ScanLauncher({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="rounded-xl border border-white/5 bg-surface p-4">
+      <div className="rounded-xl border border-border bg-surface p-4">
         <h3 className="text-sm font-semibold">Run recon on the VM</h3>
-        <p className="mt-0.5 text-[11px] text-muted-dim">
+        <p className="mt-0.5 text-xs text-muted-dim">
           The scan runs on your Oracle recon box and streams results back here.
         </p>
 
@@ -91,7 +91,7 @@ export function ScanLauncher({
           value={override}
           onChange={(e) => setOverride(e.target.value)}
           placeholder={domain || "domain or public IP to scan"}
-          className="mt-3 w-full rounded-lg border border-white/10 bg-background px-3 py-2 font-mono text-sm"
+          className="mt-3 w-full rounded-lg border border-border-strong bg-inset px-3 py-2 font-mono text-sm"
         />
 
         <div className="mt-3 flex flex-wrap gap-2">
@@ -111,18 +111,18 @@ export function ScanLauncher({
             {launching === "full" ? "Starting…" : "Full scan (active)"}
           </button>
           {activeScan && (
-            <span className="flex items-center gap-1.5 text-[11px] text-amber-400">
+            <span className="flex items-center gap-1.5 text-xs text-amber-400">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
               {activeScan.status === "queued" ? "Queued…" : `Running: ${activeScan.stage ?? "starting"}`}
             </span>
           )}
         </div>
         {!canFull && (
-          <p className="mt-2 text-[11px] text-muted-dim">
+          <p className="mt-2 text-xs text-muted-dim">
             Active scan needs the target marked <span className="text-foreground">In Scope</span> and at least one scope entry.
           </p>
         )}
-        {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
+        {error && <p className="mt-2 text-xs text-danger">{error}</p>}
       </div>
 
       {scans.length > 0 && (

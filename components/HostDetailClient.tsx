@@ -206,14 +206,14 @@ export function HostDetailClient({
 
                 {/* Newly Discovered Asset Badge */}
                 {isNewAsset && (
-                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 border border-emerald-500/20">
+                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 border border-emerald-500/20">
                     ✦ Newly Discovered Asset (&lt;7d)
                   </span>
                 )}
 
                 {/* Inactive / Disappeared Asset Warning */}
                 {isDisappeared && (
-                  <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/20">
+                  <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300 border border-amber-500/20">
                     ⚠ Inactive / Disappeared Asset
                   </span>
                 )}
@@ -242,21 +242,21 @@ export function HostDetailClient({
                 </h2>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">IP Address</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">IP Address</label>
                     <input
                       type="text"
                       value={ip}
                       onChange={(e) => setIp(e.target.value)}
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 font-mono text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 font-mono text-xs outline-none focus:border-accent/40"
                     />
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">Status</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">Status</label>
                     <select
                       value={status}
                       onChange={(e) => setStatus(e.target.value as HostStatus)}
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                     >
                       <option>Live</option>
                       <option>Down</option>
@@ -265,11 +265,11 @@ export function HostDetailClient({
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">Exploitability</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">Exploitability</label>
                     <select
                       value={exploitability}
                       onChange={(e) => setExploitability(e.target.value as Likelihood)}
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                     >
                       <option>Info</option>
                       <option>Low</option>
@@ -280,57 +280,57 @@ export function HostDetailClient({
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">Open Ports</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">Open Ports</label>
                     <input
                       type="text"
                       value={ports}
                       onChange={(e) => setPorts(e.target.value)}
                       placeholder="e.g. 80/tcp, 443/tcp"
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 font-mono text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 font-mono text-xs outline-none focus:border-accent/40"
                     />
                   </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[10px] uppercase tracking-wider text-muted-dim">Services / Banner</label>
+                  <label className="text-[11px] uppercase tracking-wider text-muted-dim">Services / Banner</label>
                   <input
                     type="text"
                     value={services}
                     onChange={(e) => setServices(e.target.value)}
                     placeholder="e.g. nginx, OpenSSH"
-                    className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+                    className="rounded-md border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                   />
                 </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">OS Guess</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">OS Guess</label>
                     <input
                       type="text"
                       value={osGuess}
                       onChange={(e) => setOsGuess(e.target.value)}
                       placeholder="e.g. Linux 5.x"
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                     />
                   </div>
 
                   <div className="flex flex-col gap-1.5 sm:col-span-2">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">Internal Notes</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">Internal Notes</label>
                     <input
                       type="text"
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
                       placeholder="Notes on exposure, owner, or testing findings..."
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                     />
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] uppercase tracking-wider text-muted-dim">Audited By</label>
+                    <label className="text-[11px] uppercase tracking-wider text-muted-dim">Audited By</label>
                     <input
                       type="text"
                       value={checkedBy}
                       onChange={(e) => setCheckedBy(e.target.value)}
                       placeholder="Analyst name / worker"
-                      className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
+                      className="rounded-md border border-border-strong bg-inset px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                     />
                   </div>
                 </div>
@@ -339,7 +339,7 @@ export function HostDetailClient({
                   <button
                     type="submit"
                     disabled={loading}
-                    className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent/90 disabled:opacity-50"
+                    className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent/90 disabled:opacity-50"
                   >
                     {loading ? "Saving..." : "Save Asset Changes"}
                   </button>
@@ -349,7 +349,7 @@ export function HostDetailClient({
               </form>
 
       {/* Asset Intelligence Navigation Tabs */}
-      <div className="flex flex-wrap gap-1 border-b border-white/5 pb-2 text-xs">
+      <div className="flex flex-wrap gap-1 border-b border-border pb-2 text-xs">
         {[
           ["history", `Risk & Snapshot History (${history.length})`],
           ["ports", "Port History & Changes"],
@@ -365,7 +365,7 @@ export function HostDetailClient({
             className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
               activeTab === key
                 ? "bg-accent/15 text-accent border border-accent/20"
-                : "text-muted hover:text-foreground hover:bg-white/5"
+                : "text-muted hover:text-foreground hover:bg-tint"
             }`}
           >
             {label}
@@ -376,10 +376,10 @@ export function HostDetailClient({
       {/* TAB 1: History and Risk Trend */}
       {activeTab === "history" && (
         <section className="card p-5">
-          <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <div className="flex items-center justify-between border-b border-border pb-3">
             <div>
               <h3 className="text-sm font-semibold">Risk Score Progression &amp; Host Snapshots</h3>
-              <p className="text-[11px] text-muted-dim">
+              <p className="text-xs text-muted-dim">
                 Automated database snapshots captured whenever open ports, services, or risk ratings change
               </p>
             </div>
@@ -391,17 +391,17 @@ export function HostDetailClient({
               history.map((snapshot) => (
                 <div
                   key={snapshot.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/5 bg-background/20 p-2.5 font-mono"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-inset p-2.5 font-mono"
                 >
                   <div className="flex items-center gap-3">
                     <span className="text-muted-dim">
                       <LocalTime value={snapshot.captured_at} />
                     </span>
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] uppercase font-bold ${
+                      className={`rounded px-1.5 py-0.5 text-[11px] uppercase font-bold ${
                         snapshot.status === "Live"
                           ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-white/5 text-muted"
+                          : "bg-tint text-muted"
                       }`}
                     >
                       {snapshot.status ?? "unknown"}
@@ -428,7 +428,7 @@ export function HostDetailClient({
                       {activeTab === "ports" && (
                         <section className="card p-5">
                           <h3 className="text-sm font-semibold">Port History &amp; Service Disclosures</h3>
-                          <p className="mt-1 text-[11px] text-muted-dim">
+                          <p className="mt-1 text-xs text-muted-dim">
                             Historical port scan comparisons for {ip}
                           </p>
 
@@ -440,16 +440,16 @@ export function HostDetailClient({
                             </div>
 
                             <div className="space-y-2 text-xs">
-                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-dim">
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-dim">
                                 Snapshot Port History
                               </p>
                               {history.map((h) => (
                                 <div
                                   key={h.id}
-                                  className="rounded border border-white/5 bg-background/20 p-2 font-mono flex items-center justify-between"
+                                  className="rounded border border-border bg-inset p-2 font-mono flex items-center justify-between"
                                 >
                                   <span className="text-foreground">{h.open_ports || "No open ports"}</span>
-                                  <span className="text-[10px] text-muted-dim">
+                                  <span className="text-[11px] text-muted-dim">
                                     <LocalTime value={h.captured_at} show="date" />
                                   </span>
                                 </div>
@@ -463,7 +463,7 @@ export function HostDetailClient({
                       {activeTab === "tech" && (
                         <section className="card p-5">
                           <h3 className="text-sm font-semibold">Detected Technologies &amp; Fingerprints</h3>
-                          <p className="mt-1 text-[11px] text-muted-dim">
+                          <p className="mt-1 text-xs text-muted-dim">
                             Technologies observed across whatweb, wafw00f, and HTTP probes
                           </p>
 
@@ -471,7 +471,7 @@ export function HostDetailClient({
                             {(host.tech && host.tech.length ? host.tech : ["No technologies indexed"]).map((t) => (
               <span
                 key={t}
-                className="rounded-lg border border-white/10 bg-background/40 px-2.5 py-1 font-mono text-xs text-foreground"
+                className="rounded-lg border border-border-strong bg-inset px-2.5 py-1 font-mono text-xs text-foreground"
               >
                 { t }
               </span>
@@ -491,25 +491,25 @@ export function HostDetailClient({
                   {activeTab === "graph" && (
                     <section className="card p-5">
                       <h3 className="text-sm font-semibold">Domain-to-IP Relationship Graph</h3>
-                      <p className="mt-1 text-[11px] text-muted-dim">
+                      <p className="mt-1 text-xs text-muted-dim">
                         Subdomains, hostnames, and virtual hosts mapped to {ip}
                       </p>
 
-                      <div className="mt-4 rounded-xl border border-white/5 bg-black/40 p-4">
+                      <div className="mt-4 rounded-xl border border-border bg-inset p-4">
                         <div className="flex flex-col items-center gap-4 text-xs font-mono">
                           {/* Apex Target Domain Node */}
                           <div className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-2 text-accent font-bold">
                             Target Apex: {target?.domain ?? target?.name ?? "example.com"}
                           </div>
 
-                          <div className="h-6 w-0.5 bg-white/20" />
+                          <div className="h-6 w-0.5 bg-tint-strong" />
 
                           {/* Host IP Node */}
                           <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-emerald-300 font-bold">
                             Host IP: {ip} {host.hostname ? `(${host.hostname})` : ""}
                           </div>
 
-                          <div className="h-6 w-0.5 bg-white/20" />
+                          <div className="h-6 w-0.5 bg-tint-strong" />
 
                           {/* Subdomains Nodes */}
                           <div className="flex flex-wrap justify-center gap-2">
@@ -517,7 +517,7 @@ export function HostDetailClient({
                               associatedDomains.map((s) => (
                                 <div
                                   key={s.id}
-                                  className="rounded border border-white/10 bg-background/50 px-3 py-1.5 text-[11px] text-muted"
+                                  className="rounded border border-border-strong bg-inset px-3 py-1.5 text-xs text-muted"
                                 >
                                   {s.subdomain}
                                 </div>
@@ -537,7 +537,7 @@ export function HostDetailClient({
                   {activeTab === "scans" && (
                     <section className="card p-5">
                       <h3 className="text-sm font-semibold">Target Recon Scans</h3>
-                      <p className="mt-1 text-[11px] text-muted-dim">
+                      <p className="mt-1 text-xs text-muted-dim">
                         Recent reconnaissance scans executed against {target?.name ?? "this asset"}
                       </p>
 
@@ -546,7 +546,7 @@ export function HostDetailClient({
                           scans.map((s) => (
                             <div
                               key={s.id}
-                              className="flex items-center justify-between rounded-lg border border-white/5 bg-background/20 p-2.5"
+                              className="flex items-center justify-between rounded-lg border border-border bg-inset p-2.5"
                             >
                               <div className="flex items-center gap-2 font-mono">
                                 <a href={`/scans/${s.id}`} className="font-semibold text-accent hover:underline">
@@ -571,7 +571,7 @@ export function HostDetailClient({
 
                   {/* TAB 6: Findings */}
                   {activeTab === "findings" && (
-                    <div className="border-t border-white/6 pt-6">
+                    <div className="border-t border-border pt-6">
                       <div className="flex items-center justify-between">
                         <h2 className="text-sm font-medium">
                           Vulnerability Findings
@@ -602,19 +602,19 @@ export function HostDetailClient({
                                   onChange={(e) => setFTitle(e.target.value)}
                                   placeholder="Finding title *"
                                   autoFocus
-                                  className="rounded-md border border-white/10 bg-background px-3 py-2 text-xs outline-none focus:border-accent/40"
+                                  className="rounded-md border border-border-strong bg-inset px-3 py-2 text-xs outline-none focus:border-accent/40"
                                 />
                                 <input
                                   type="text"
                                   value={fType}
                                   onChange={(e) => setFType(e.target.value)}
                                   placeholder="Type (XSS, SQLi, Port, Header...)"
-                                  className="rounded-md border border-white/10 bg-background px-3 py-2 text-xs outline-none focus:border-accent/40"
+                                  className="rounded-md border border-border-strong bg-inset px-3 py-2 text-xs outline-none focus:border-accent/40"
                                 />
                                 <select
                                   value={fSeverity}
                                   onChange={(e) => setFSeverity(e.target.value as Severity)}
-                                  className="rounded-md border border-white/10 bg-background px-3 py-2 text-xs"
+                                  className="rounded-md border border-border-strong bg-inset px-3 py-2 text-xs"
                                 >
                                   <option>Info</option>
                                   <option>Low</option>
@@ -625,7 +625,7 @@ export function HostDetailClient({
                                 <select
                                   value={fStatus}
                                   onChange={(e) => setFStatus(e.target.value as FindingStatus)}
-                                  className="rounded-md border border-white/10 bg-background px-3 py-2 text-xs"
+                                  className="rounded-md border border-border-strong bg-inset px-3 py-2 text-xs"
                                 >
                                   <option>New</option>
                                   <option>Confirmed</option>
@@ -640,14 +640,14 @@ export function HostDetailClient({
                                 onChange={(e) => setFEvidence(e.target.value)}
                                 placeholder="Evidence / PoC"
                                 rows={2}
-                                className="rounded-md border border-white/10 bg-background px-3 py-2 font-mono text-xs"
+                                className="rounded-md border border-border-strong bg-inset px-3 py-2 font-mono text-xs"
                               />
                               <textarea
                                 value={fRemediation}
                                 onChange={(e) => setFRemediation(e.target.value)}
                                 placeholder="Remediation steps"
                                 rows={2}
-                                className="rounded-md border border-white/10 bg-background px-3 py-2 text-xs"
+                                className="rounded-md border border-border-strong bg-inset px-3 py-2 text-xs"
                               />
 
                               {fError && <p className="text-xs text-red-400">{fError}</p>}
@@ -656,14 +656,14 @@ export function HostDetailClient({
                                 <button
                                   type="submit"
                                   disabled={fLoading}
-                                  className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent/90 disabled:opacity-50"
+                                  className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent/90 disabled:opacity-50"
                                 >
                                   {fLoading ? "Adding..." : "Add Finding"}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setFAdding(false)}
-                                  className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                                  className="rounded-md border border-border-strong px-3 py-1.5 text-xs text-muted hover:text-foreground"
                                 >
                                   Cancel
                                 </button>
@@ -676,23 +676,23 @@ export function HostDetailClient({
                               {sortedFindings.map((f) => (
                                 <div
                                   key={f.id}
-                                  className="group flex flex-col gap-1 rounded-lg border border-white/5 bg-background/20 px-4 py-3 transition-colors hover:border-white/10 sm:flex-row sm:items-center sm:gap-4"
+                                  className="group flex flex-col gap-1 rounded-lg border border-border bg-inset px-4 py-3 transition-colors hover:border-border-strong sm:flex-row sm:items-center sm:gap-4"
                                 >
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-2">
                                       <span className="text-xs font-medium text-foreground">{f.title}</span>
                                       {f.type && (
-                                        <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-muted">
+                                        <span className="rounded bg-tint px-1.5 py-0.5 text-[11px] text-muted">
                                           {f.type}
                                         </span>
                                       )}
                                     </div>
-                                    <div className="mt-0.5 flex gap-x-3 text-[10px] text-muted-dim">
+                                    <div className="mt-0.5 flex gap-x-3 text-[11px] text-muted-dim">
                                       <span>Status: {f.status}</span>
                                       {f.found_by && <span>by {f.found_by}</span>}
                                     </div>
                                     {f.evidence && (
-                                      <p className="mt-1 font-mono text-[10px] text-muted line-clamp-2">
+                                      <p className="mt-1 font-mono text-[11px] text-muted line-clamp-2">
                                         {f.evidence}
                                       </p>
                                     )}

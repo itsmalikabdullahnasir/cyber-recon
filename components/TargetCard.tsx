@@ -1,75 +1,49 @@
 import Link from "next/link";
-import type { Target, TargetStats } from "@/lib/types";
-import { STATUS_COLORS, CATEGORY_ICONS } from "@/lib/types";
-import { RiskBar, highestLikelihood } from "@/components/RiskBar";
 import { LikelihoodBadge } from "@/components/LikelihoodBadge";
+import { RiskBar, highestLikelihood } from "@/components/RiskBar";
+import { categoryIcon } from "@/components/ui/category";
+import { Icon } from "@/components/ui/Icon";
+import { STATUS_COLORS, type Target, type TargetStats } from "@/lib/types";
 
-export function TargetCard({
-  target,
-  stats,
-}: {
-  target: Target;
-  stats?: TargetStats;
-}) {
+export function TargetCard({ target, stats }: { target: Target; stats?: TargetStats }) {
   const topRisk = highestLikelihood(stats?.likelihood ?? {});
   const urgent = (stats?.critical ?? 0) + (stats?.high ?? 0);
+  const numbers = [
+    { label: "Live hosts", value: stats?.live_hosts ?? 0, of: stats?.hosts ?? 0 },
+    { label: "Findings", value: stats?.findings ?? 0 },
+    { label: "Critical or high", value: urgent, urgent: urgent > 0 },
+  ];
 
   return (
-    <Link
-      href={`/targets/${target.id}`}
-      className="group relative block h-full overflow-hidden rounded-xl border border-white/5 bg-surface p-4 transition-all duration-300 hover:border-accent/20 hover:bg-surface-hover"
-    >
-      <div className="absolute inset-0 bg-gradient-to-br from-accent/[0.02] to-fuchsia/[0.02] opacity-0 transition-opacity group-hover:opacity-100" />
-      
-      <div className="relative">
-        {/* Header */}
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/[0.03] text-base transition-all duration-300 group-hover:bg-accent/10 group-">
-              {CATEGORY_ICONS[target.category] ?? "📁"}
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold tracking-tight">{target.name}</h3>
-              {target.domain && (
-                <span className="text-[11px] text-muted-dim">{target.domain}</span>
-              )}
-            </div>
+    <Link href={`/targets/${target.id}`} className="card card-hover flex h-full min-w-0 flex-col p-5">
+      <div className="flex items-start gap-3">
+        <span className="chip h-10 w-10"><Icon name={categoryIcon(target.category)} size={19} /></span>
+        <div className="min-w-0 flex-1">
+          <h2 className="card-title truncate">{target.name}</h2>
+          <p className="truncate text-xs text-muted">{[target.domain, target.ip_range].filter(Boolean).join(" · ") || target.category}</p>
+        </div>
+        {topRisk && <LikelihoodBadge value={topRisk} />}
+      </div>
+
+      <dl className="mt-5 grid grid-cols-3 gap-2">
+        {numbers.map((item) => (
+          <div key={item.label} className="flex min-w-0 flex-col-reverse justify-end">
+            <dt className="mt-1.5 text-xs text-muted">{item.label}</dt>
+            <dd className={`numeral truncate text-2xl ${item.urgent ? "text-sev-high" : ""}`}>
+              {item.value.toLocaleString()}
+              {item.of !== undefined && <span className="ml-1 text-sm text-muted">/ {item.of.toLocaleString()}</span>}
+            </dd>
           </div>
-          {target.scope === "Out of Scope" && (
-            <span className="rounded-md border border-rose-500/20 bg-rose-500/8 px-1.5 py-0.5 text-[10px] font-medium text-rose-400">
-              Out of scope
-            </span>
-          )}
-        </div>
+        ))}
+      </dl>
 
-        {target.ip_range && (
-          <div className="mt-2 font-mono text-[11px] text-muted-dim">{target.ip_range}</div>
-        )}
-
-        <div className="mt-3">
-          <RiskBar counts={stats?.likelihood ?? {}} />
-        </div>
-
-        <div className="mt-3 flex items-center gap-3 text-[11px] text-muted">
-          <span className="flex items-center gap-1">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            {(stats?.live_hosts ?? 0).toLocaleString()}/{(stats?.hosts ?? 0).toLocaleString()} live
-          </span>
-          <span className="text-muted-dim">|</span>
-          <span>{(stats?.findings ?? 0).toLocaleString()} finding{stats?.findings === 1 ? "" : "s"}</span>
-          {urgent > 0 && (
-            <>
-              <span className="text-muted-dim">|</span>
-              <span className="text-orange-400">{urgent.toLocaleString()} critical or high</span>
-            </>
-          )}
-        </div>
-
-        <div className="mt-3 flex items-center justify-between border-t border-white/4 pt-3">
-          <span className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${STATUS_COLORS[target.status] ?? "bg-white/5 text-muted border-white/10"}`}>
-            {target.status}
-          </span>
-          {topRisk && <LikelihoodBadge value={topRisk} />}
+      <div className="mt-auto pt-5">
+        <RiskBar counts={stats?.likelihood ?? {}} />
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <span className={`badge ${STATUS_COLORS[target.status] ?? ""}`}>{target.status}</span>
+          {target.scope === "Out of Scope"
+            ? <span className="badge border-danger/45 bg-danger/12 text-danger">Out of scope</span>
+            : <span className="text-xs text-muted-dim">{target.category}</span>}
         </div>
       </div>
     </Link>

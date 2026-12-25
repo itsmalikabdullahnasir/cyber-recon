@@ -38,7 +38,7 @@ function SeverityBadge({ sev }: { sev: string | null }) {
     low: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
   };
   return (
-    <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${colors[s] || "border-white/10 bg-white/5 text-muted"}`}>
+    <span className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold uppercase ${colors[s] || "border-border-strong bg-tint text-muted"}`}>
       {sev}
     </span>
   );
@@ -119,13 +119,13 @@ export function ShodanPanel({
   const totalCVEs = Object.values(result?.techCVEs || {}).flat().length;
 
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-white/5 bg-surface p-4">
+    <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4">
       <div className="flex items-center justify-between">
         <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">
           🔍 Shodan recon — {targetName}
         </h3>
         {scanning && (
-          <span className="text-[10px] text-accent animate-pulse">+ NVD CVE lookup running...</span>
+          <span className="text-[11px] text-accent animate-pulse">+ NVD CVE lookup running...</span>
         )}
       </div>
 
@@ -136,12 +136,12 @@ export function ShodanPanel({
           onChange={(e) => setTarget(e.target.value)}
           placeholder="Enter IP address (e.g. 8.8.8.8)"
           onKeyDown={(e) => e.key === "Enter" && handleScan()}
-          className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30"
+          className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30"
         />
         <button
           onClick={handleScan}
           disabled={scanning}
-          className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-on-accent disabled:opacity-50"
         >
           {scanning ? (
             <span className="flex items-center gap-1.5">
@@ -162,35 +162,35 @@ export function ShodanPanel({
         <div className="flex flex-col gap-4 animate-fade-in">
           {/* Header info */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">IP</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">IP</p>
               <p className="mt-1 font-mono text-sm">{result.ip}</p>
             </div>
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Hostname</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Hostname</p>
               <p className="mt-1 text-sm">{result.hostname || "—"}</p>
             </div>
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">OS</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">OS</p>
               <p className="mt-1 text-sm">{result.os || "—"}</p>
             </div>
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Location</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Location</p>
               <p className="mt-1 text-sm">{result.city && result.country ? `${result.city}, ${result.country}` : result.country || "—"}</p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">ISP</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">ISP</p>
               <p className="mt-1 text-sm">{result.isp || "—"}</p>
             </div>
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Organization</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Organization</p>
               <p className="mt-1 text-sm">{result.organization || "—"}</p>
             </div>
-            <div className="rounded-lg bg-background p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Open ports</p>
+            <div className="rounded-lg bg-inset p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Open ports</p>
               <p className="mt-1 font-mono text-sm">{result.ports.length}</p>
             </div>
           </div>
@@ -198,24 +198,24 @@ export function ShodanPanel({
           {/* Services */}
           {result.services.length > 0 && (
             <div>
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim mb-2">Services & Tech Stack</p>
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim mb-2">Services & Tech Stack</p>
               <div className="flex flex-col gap-1">
                 {result.services.map((s, i) => {
                   const techKey = s.version ? `${s.product} ${s.version}` : s.product;
                   const hasCVEs = s.product && result.techCVEs[techKey];
                   return (
-                    <div key={i} className="flex items-center gap-3 rounded-lg border border-white/[0.03] px-3 py-2">
+                    <div key={i} className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
                       <span className="font-mono text-sm font-medium text-accent">{s.port}</span>
-                      <span className="text-[11px] text-muted-dim">{s.protocol}</span>
+                      <span className="text-xs text-muted-dim">{s.protocol}</span>
                       <span className="text-sm">{s.product || "unknown"}</span>
-                      {s.version && <span className="text-[11px] text-muted">{s.version}</span>}
+                      {s.version && <span className="text-xs text-muted">{s.version}</span>}
                       {hasCVEs && (
-                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-rose-400">
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-rose-400">
                           {result.techCVEs[techKey].length} CVE{result.techCVEs[techKey].length !== 1 ? "s" : ""}
                         </span>
                       )}
                       {s.banner && (
-                        <span className="ml-auto max-w-[200px] truncate font-mono text-[10px] text-muted-dim">
+                        <span className="ml-auto max-w-[200px] truncate font-mono text-[11px] text-muted-dim">
                           {s.banner}
                         </span>
                       )}
@@ -229,18 +229,18 @@ export function ShodanPanel({
           {/* Shodan Vulnerabilities */}
           {result.vulnerabilities.length > 0 && (
             <div>
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim mb-2">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim mb-2">
                 Shodan CVEs ({result.vulnerabilities.length})
               </p>
               <div className="flex flex-wrap gap-1">
                 {result.vulnerabilities.slice(0, 20).map((v, i) => (
                   <a key={i} href={`https://nvd.nist.gov/vuln/detail/${v}`} target="_blank" rel="noopener noreferrer"
-                    className="rounded-md border border-rose-500/20 bg-rose-500/8 px-1.5 py-0.5 font-mono text-[10px] text-rose-400 hover:bg-rose-500/15 hover:border-rose-500/30 transition-all">
+                    className="rounded-md border border-rose-500/20 bg-rose-500/8 px-1.5 py-0.5 font-mono text-[11px] text-rose-400 hover:bg-rose-500/15 hover:border-rose-500/30 transition-all">
                     {v} ↗
                   </a>
                 ))}
                 {result.vulnerabilities.length > 20 && (
-                  <span className="px-1.5 py-0.5 text-[10px] text-muted-dim">
+                  <span className="px-1.5 py-0.5 text-[11px] text-muted-dim">
                     +{result.vulnerabilities.length - 20} more
                   </span>
                 )}
@@ -251,7 +251,7 @@ export function ShodanPanel({
           {/* Tech Stack CVEs from NVD */}
           {totalCVEs > 0 && (
             <div className="flex flex-col gap-3">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
                 🔎 CVEs from tech stack ({totalCVEs} found via NVD)
               </p>
               {Object.entries(result.techCVEs).map(([tech, cves]) => (
@@ -259,14 +259,14 @@ export function ShodanPanel({
                   <p className="mb-2 text-xs font-semibold text-accent">{tech}</p>
                   <div className="flex flex-col gap-1.5">
                     {cves.map((cve) => (
-                      <div key={cve.id} className="flex items-start gap-2 rounded-md border border-white/[0.03] bg-background/50 px-3 py-2">
+                      <div key={cve.id} className="flex items-start gap-2 rounded-md border border-border bg-inset px-3 py-2">
                         <div className="flex items-center gap-2 shrink-0">
                           <a href={`https://nvd.nist.gov/vuln/detail/${cve.id}`} target="_blank" rel="noopener noreferrer"
                             className="font-mono text-xs font-medium text-accent hover:underline">
                             {cve.id} ↗
                           </a>
                           {cve.cvss && (
-                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${
                               cve.cvss >= 9 ? "bg-rose-500/20 text-rose-300" :
                               cve.cvss >= 7 ? "bg-orange-500/20 text-orange-300" :
                               cve.cvss >= 4 ? "bg-amber-500/20 text-amber-300" :
@@ -277,7 +277,7 @@ export function ShodanPanel({
                           )}
                           <SeverityBadge sev={cve.severity} />
                         </div>
-                        <p className="mt-1 text-[11px] text-muted leading-relaxed line-clamp-2">{cve.description}</p>
+                        <p className="mt-1 text-xs text-muted leading-relaxed line-clamp-2">{cve.description}</p>
                       </div>
                     ))}
                   </div>
@@ -287,7 +287,7 @@ export function ShodanPanel({
           )}
 
           {totalCVEs === 0 && result.services.some((s) => s.product) && (
-            <div className="rounded-lg border border-white/[0.03] bg-background/50 px-4 py-3 text-center text-xs text-muted-dim">
+            <div className="rounded-lg border border-border bg-inset px-4 py-3 text-center text-xs text-muted-dim">
               No CVEs found for discovered tech stack — NVD may have rate limited. Try again later.
             </div>
           )}
@@ -297,7 +297,7 @@ export function ShodanPanel({
             <button
               onClick={handleSaveAsHost}
               disabled={saving || saved}
-              className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50"
             >
               {saving ? "Saving..." : saved ? "Saved to hosts" : "Save as host"}
             </button>

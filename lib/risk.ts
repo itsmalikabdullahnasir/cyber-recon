@@ -32,9 +32,9 @@ export function scanRiskScore(hosts: Host[], findings: Finding[]): number {
 
 export type RiskTier = { label: string; dot: string; tile: string };
 
-// Reuses the rose / amber / violet thresholds from the existing host-detail risk tile.
+/** Colours for a 0–100 risk score, from the severity set. */
 export function riskTier(score: number): RiskTier {
-  if (score >= 70) return { label: "High", dot: "bg-rose-400", tile: "bg-rose-500/15 text-rose-300" };
-  if (score >= 40) return { label: "Medium", dot: "bg-amber-400", tile: "bg-amber-500/15 text-amber-300" };
-  return { label: "Low", dot: "bg-violet-400", tile: "bg-violet-500/15 text-violet-300" };
+  if (score >= 70) return { label: "High", dot: "bg-sev-critical", tile: "bg-sev-critical/15 text-sev-critical" };
+  if (score >= 40) return { label: "Medium", dot: "bg-sev-medium", tile: "bg-sev-medium/15 text-sev-medium" };
+  return { label: "Low", dot: "bg-sev-low", tile: "bg-sev-low/15 text-sev-low" };
 }

@@ -296,11 +296,11 @@ export const PRIORITY_ORDER: Record<Priority, number> = {
 };
 
 export const STATUS_COLORS: Record<TargetStatus, string> = {
-  "Not Started": "bg-zinc-500/10 text-zinc-400 border-zinc-500/20",
-  Recon: "bg-indigo-500/10 text-indigo-400 border-indigo-500/20",
-  Testing: "bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20",
-  Reporting: "bg-amber-500/10 text-amber-400 border-amber-500/20",
-  Done: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+  "Not Started": "border-border-strong bg-tint text-muted",
+  Recon: "border-info/40 bg-info/10 text-info",
+  Testing: "border-accent/45 bg-accent/12 text-accent",
+  Reporting: "border-warning/40 bg-warning/10 text-warning",
+  Done: "border-success/40 bg-success/10 text-success",
 };
 
 export const CATEGORY_ICONS: Record<string, string> = {

@@ -89,7 +89,7 @@ export function NewTargetForm() {
                 className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-all ${
                   category === cat
                     ? "border-accent/30 bg-accent/10 text-accent"
-                    : "border-white/6 bg-surface text-muted hover:border-white/12 hover:text-foreground"
+                    : "border-border bg-surface text-muted hover:border-border-strong hover:text-foreground"
                 }`}
               >
                 <span>{CATEGORY_ICONS[cat]}</span>
@@ -111,7 +111,7 @@ export function NewTargetForm() {
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Bahria University"
               autoFocus
-              className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
+              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -121,7 +121,7 @@ export function NewTargetForm() {
               value={domain}
               onChange={(e) => setDomain(e.target.value)}
               placeholder="e.g. bahria.edu.pk"
-              className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
+              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
             />
           </div>
         </div>
@@ -133,7 +133,7 @@ export function NewTargetForm() {
             value={ipRange}
             onChange={(e) => setIpRange(e.target.value)}
             placeholder="e.g. 192.0.2.0/24, 10.0.0.1-10.0.0.254"
-            className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 font-mono text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
+            className="rounded-lg border border-border bg-surface px-4 py-2.5 font-mono text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
           />
         </div>
 
@@ -146,7 +146,7 @@ export function NewTargetForm() {
             onChange={(e) => setDescription(e.target.value)}
             placeholder="What is the scope of this engagement? What's in bounds?"
             rows={3}
-            className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
+            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
           />
         </div>
 
@@ -157,7 +157,7 @@ export function NewTargetForm() {
             <select
               value={scope}
               onChange={(e) => setScope(e.target.value as Scope)}
-              className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
+              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
             >
               <option>In Scope</option>
               <option>Out of Scope</option>
@@ -168,7 +168,7 @@ export function NewTargetForm() {
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as TargetStatus)}
-              className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
+              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
             >
               {TARGET_STATUSES.map((value) => <option key={value}>{value}</option>)}
             </select>
@@ -178,7 +178,7 @@ export function NewTargetForm() {
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value as Priority)}
-              className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
+              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
             >
               <option>None</option>
               <option>Low</option>
@@ -197,7 +197,7 @@ export function NewTargetForm() {
           <select
             value={methodology}
             onChange={(e) => setMethodology(e.target.value)}
-            className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
+            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
           >
             <option value="">Select methodology...</option>
             {METHODOLOGY_PRESETS.map((m) => (
@@ -215,7 +215,7 @@ export function NewTargetForm() {
             value={owner}
             onChange={(e) => setOwner(e.target.value)}
             placeholder="e.g. You"
-            className="rounded-lg border border-white/6 bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
+            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
           />
         </div>
 
@@ -235,7 +235,7 @@ export function NewTargetForm() {
           </button>
           <Link
             href="/"
-            className="rounded-lg border border-white/6 px-6 py-2.5 text-sm text-muted transition-colors hover:border-white/12 hover:text-foreground"
+            className="rounded-lg border border-border px-6 py-2.5 text-sm text-muted transition-colors hover:border-border-strong hover:text-foreground"
           >
             Cancel
           </Link>

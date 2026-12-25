@@ -2,11 +2,10 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 
-// Shared modal shell for the app's popup cards (host detail, scan detail, …).
-// Extracted from the original Host-detail popup so every modal looks and
-// behaves identically: click-outside / Esc to close, body scroll lock, and
-// focus restored to whatever was focused before it opened. Keep ALL modal
-// styling here — do not fork a second modal system.
+// Shared modal shell for the app's popup cards (host detail, scan detail, …):
+// click-outside / Esc to close, body scroll lock, and focus restored to
+// whatever was focused before it opened. Keep ALL modal styling here — do not
+// fork a second modal system.
 export function Modal({
   onClose,
   ariaLabel,
@@ -35,14 +34,14 @@ export function Modal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:p-8"
+      className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-black/60 p-4 backdrop-blur-sm sm:p-8"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
         onClick={(e) => e.stopPropagation()}
-        className="animate-fade-in my-auto w-full max-w-3xl overflow-hidden rounded-2xl border border-accent/20 bg-surface shadow-2xl"
+        className="card animate-fade-in my-auto w-full max-w-3xl overflow-hidden border-border-strong"
       >
         {children}
       </div>
