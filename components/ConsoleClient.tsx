@@ -1,15 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EngagementGroupMember, Finding, Host, ModuleRegistry, PipelineModule, PipelineProfile, Scan, ScopeEntry, Subdomain, Target } from "@/lib/types";
+import type { EngagementGroupMember, Finding, Host, ModuleRegistry, PipelineProfile, Scan, ScopeEntry, Subdomain, Target } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 import { selectAll } from "@/lib/supabase/selectAll";
+import { GroupMembersCard, type MemberFilter } from "@/components/console/GroupMembersCard";
+import { GroupQueueCard } from "@/components/console/GroupQueueCard";
+import { ModeChoice, WorkflowSelect, type ScanMode } from "@/components/console/WorkflowPicker";
 import { ScopeManager } from "@/components/ScopeManager";
 import { ReconResults } from "@/components/ReconResults";
 import { ScanRow } from "@/components/ScanRow";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 import { parseTarget } from "@/lib/target";
 
-type Mode = "passive" | "full";
 type GroupLite = Pick<Target, "id" | "name" | "category"> & { is_console?: boolean };
 
 export function ConsoleClient({
@@ -62,7 +66,7 @@ export function ConsoleClient({
   const [excludedMembers, setExcludedMembers] = useState<Set<string>>(new Set());
   const [selectedMembers, setSelectedMembers] = useState<Set<string>>(new Set());
   const [memberSearch, setMemberSearch] = useState("");
-  const [memberFilter, setMemberFilter] = useState<"all" | "scanned" | "unscanned">("all");
+  const [memberFilter, setMemberFilter] = useState<MemberFilter>("all");
   const [pending, setPending] = useState<number | null>(null);
   const [failed, setFailed] = useState<number | null>(null);
   const [statusCounts, setStatusCounts] = useState({ queued: null as number | null, running: null as number | null, done: null as number | null, failed: null as number | null, total: null as number | null });
@@ -96,7 +100,7 @@ export function ConsoleClient({
         setPipelineRegistry(modules);
         setPipelineProfiles(profiles.profiles ?? []);
       })
-      .catch(() => setNotice({ kind: "err", text: "Could not load scan pipelines" }));
+      .catch(() => setNotice({ kind: "err", text: "Could not load the scan workflows. Reload the page to try again." }));
   }, []);
 
   const selectedPipelineData = useMemo(() => {
@@ -114,7 +118,7 @@ export function ConsoleClient({
     return selectedPipelineData?.modules.filter((m) => m.enabled).map((m) => names.get(m.id) ?? m.id) ?? [];
   }, [pipelineRegistry, selectedPipelineData]);
 
-  const selectedMode: Mode = useMemo(() => {
+  const selectedMode: ScanMode = useMemo(() => {
     const active = selectedPipelineData?.modules.some((module) =>
       module.enabled && pipelineRegistry?.modules.some((definition) => definition.id === module.id && definition.tier === "active"),
     );
@@ -362,7 +366,7 @@ export function ConsoleClient({
     if (groupId !== "__new__") return groupId;
     const name = newGroup.trim();
     if (!name) {
-      setNotice({ kind: "err", text: "Enter a group name" });
+      setNotice({ kind: "err", text: "Enter a name for the new group first." });
       return null;
     }
     const supabase = createClient();
@@ -385,7 +389,7 @@ export function ConsoleClient({
   async function addEnteredTargetToScopeAndRetry() {
     const target = parseTarget(parsed[0] ?? "");
     if (!target || groupId === "__new__") {
-      setNotice({ kind: "err", text: "Create or select an engagement group before adding scope." });
+      setNotice({ kind: "err", text: "Enter a valid target and choose an existing group before adding to the allowlist." });
       return;
     }
     setScopeActionBusy(true);
@@ -407,7 +411,7 @@ export function ConsoleClient({
       ]);
       await launch();
     } catch (e) {
-      setNotice({ kind: "err", text: `Could not add target to authorized scope: ${e instanceof Error ? e.message : "unknown error"}` });
+      setNotice({ kind: "err", text: `Could not add the target to the allowlist: ${e instanceof Error ? e.message : "unknown error"}` });
     } finally {
       setScopeActionBusy(false);
     }
@@ -433,7 +437,7 @@ export function ConsoleClient({
         await loadFor(target);
         void writeAudit("group_members_imported", target, { count: values.length });
         setInput("");
-        setNotice({ kind: "ok", text: `Saved ${values.length} group member${values.length === 1 ? "" : "s"} — no scans queued` });
+        setNotice({ kind: "ok", text: `Saved ${values.length} group member${values.length === 1 ? "" : "s"}. No scans were started.` });
       } catch (error) {
         setNotice({ kind: "err", text: error instanceof Error ? error.message : "Could not import group members" });
       } finally {
@@ -451,7 +455,7 @@ export function ConsoleClient({
   async function launch(targetsOverride?: string[]) {
     const targetsToLaunch = targetsOverride ?? parsed;
     if (targetsToLaunch.length === 0) {
-      setNotice({ kind: "err", text: "Enter at least one IP or domain" });
+      setNotice({ kind: "err", text: "Enter at least one IP or domain." });
       return;
     }
     setNotice(null);
@@ -497,15 +501,15 @@ export function ConsoleClient({
         setNotice({ kind: "err", text: message });
       } else {
         const refused = (data.results ?? []).filter((r: { status: string }) => r.status !== "accepted");
-        const parts = [`${data.accepted}/${data.total} scan(s) queued`];
+        const parts = [`${data.accepted} of ${data.total} scan${data.total === 1 ? "" : "s"} queued`];
         if (data.worker_online === false) parts.push("The scan worker is offline; these start when it is back");
-        if (targetsToLaunch.length > 50) parts.push(`(first 50 of ${targetsToLaunch.length.toLocaleString()} — Import the rest)`);
-        refused.slice(0, 5).forEach((r: { target: string; error?: string }) => parts.push(`✗ ${r.target}: ${r.error}`));
+        if (targetsToLaunch.length > 50) parts.push(`Only the first 50 of ${targetsToLaunch.length.toLocaleString()} were sent. Import the list to add the rest`);
+        refused.slice(0, 5).forEach((r: { target: string; error?: string }) => parts.push(`${r.target}: ${r.error}`));
         setNotice({ kind: data.accepted > 0 ? "ok" : "err", text: parts.join(" · ") });
         if (data.accepted > 0) setInput("");
       }
     } catch {
-      setNotice({ kind: "err", text: "Could not reach the app server" });
+      setNotice({ kind: "err", text: "Could not reach the app server. Check your connection and try again." });
     } finally {
       setBusy(false);
     }
@@ -660,7 +664,7 @@ export function ConsoleClient({
       if (error) throw new Error(error.message);
       await refreshPending(groupId);
       await loadFor(groupId);
-      setNotice({ kind: "ok", text: "Stopping — pending cancelled; the running scan stops at its next stage." });
+      setNotice({ kind: "ok", text: "Queue stopped. Waiting scans are cancelled, and running scans stop at their next step." });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : "Could not stop the queue" });
     } finally {
@@ -694,9 +698,6 @@ export function ConsoleClient({
     }
   }
 
-  const locked = pending !== null && pending > 0;
-  const activeScan = scans.find((s) => s.status === "queued" || s.status === "running");
-  const runningScan = scans.find((s) => s.status === "running") ?? null;
   const memberLastScan = useMemo(() => {
     const result = new Map<string, string>();
     for (const scan of scans) {
@@ -713,14 +714,8 @@ export function ConsoleClient({
     });
   }, [memberFilter, memberLastScan, memberSearch, members]);
   const [skipRecent, setSkipRecent] = useState(false);
-  const memberSelectRef = useRef<HTMLInputElement>(null);
   const selectedMemberCount = selectAllMembers ? Math.max(memberCount - excludedMembers.size, 0) : selectedMembers.size;
   const allMembersSelected = memberCount > 0 && selectedMemberCount === memberCount;
-  useEffect(() => {
-    if (memberSelectRef.current) {
-      memberSelectRef.current.indeterminate = selectedMemberCount > 0 && !allMembersSelected;
-    }
-  }, [selectedMemberCount, allMembersSelected]);
   const scanGroupMembers = async (all: boolean) => {
     setBusy(true);
     try {
@@ -755,418 +750,299 @@ export function ConsoleClient({
   const selectableGroups = groupList.filter((g) => g.id !== consoleTargetId);
   const assignTargets = groupList.filter((g) => !g.is_console && g.id !== groupId);
 
+  const isNewGroup = groupId === "__new__";
+  const groupName = groupId === consoleTargetId ? "Scan Console" : groupList.find((group) => group.id === groupId)?.name ?? "this group";
+  const targetCount = Math.min(parsed.length, 50);
+  const startLabel = targetCount === 0
+    ? "Start scan"
+    : `Start ${parsed.length > 50 ? "the first " : ""}${targetCount} ${selectedMode} scan${targetCount === 1 ? "" : "s"}`;
+
+  function toggleAllMembers() {
+    if (allMembersSelected || selectAllMembers) {
+      setSelectAllMembers(false);
+      setExcludedMembers(new Set());
+    } else {
+      setSelectAllMembers(true);
+      setSelectedMembers(new Set());
+    }
+  }
+
+  // With "select all" on, unticking a member leaves it out instead.
+  function toggleMember(value: string) {
+    const change = selectAllMembers ? setExcludedMembers : setSelectedMembers;
+    change((current) => {
+      const next = new Set(current);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
+  }
+
   return (
-    <div className="flex flex-col gap-5">
-      {/* Destination group */}
-      <div className="card p-4">
-        <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Engagement group</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={groupId}
-            onChange={(e) => setGroupId(e.target.value)}
-            className="rounded-lg border border-border-strong bg-inset px-3 py-2 text-sm outline-none focus:border-accent/40"
-          >
-            <option value={consoleTargetId}>🛰️ Scan Console (default)</option>
-            {selectableGroups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-            <option value="__new__">➕ New group…</option>
-          </select>
-          {groupId === "__new__" && (
-            <input
-              value={newGroup}
-              onChange={(e) => setNewGroup(e.target.value)}
-              placeholder="e.g. Bahria University"
-              className="rounded-lg border border-border-strong bg-inset px-3 py-2 text-sm outline-none focus:border-accent/40"
-            />
-          )}
-          {groupId !== consoleTargetId && groupId !== "__new__" && (
-            <button
-              onClick={deleteGroup}
-              disabled={busy}
-              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/20 disabled:opacity-50"
-            >
-              🗑 Delete group
-            </button>
-          )}
-          <span className="text-xs text-muted-dim">
-            Results land in this group and appear on the dashboard with risk analysis.
-          </span>
-        </div>
-      </div>
-
-      {/* Queue lock banner */}
-      {statusError && (
-        <div className="flex items-center justify-between rounded-xl border border-rose-500/25 bg-rose-500/8 px-4 py-3 text-xs text-rose-300">
-          <span title={statusError}>Couldn’t load scan counters</span>
-          <button type="button" disabled={statusLoading} onClick={() => void refreshPending(groupId)} className="underline underline-offset-2 disabled:opacity-50">Retry</button>
-        </div>
-      )}
-      {locked && !statusError && (
-        <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
-          <svg className="h-4 w-4 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
-            <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-            <path className="opacity-90" d="M12 2a10 10 0 0110 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-          </svg>
-          <div className="flex-1 text-xs text-amber-200">
-            <b>Queue running — {pending?.toLocaleString()} scan{pending === 1 ? "" : "s"} remaining.</b>{" "}
-            The VM runs two at a time. You can add more scans now; you get a notification as each one finishes.
-          </div>
-          <button
-            onClick={stopQueue}
-            disabled={busy}
-            className="shrink-0 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-500/25 disabled:opacity-50"
-          >
-            ■ Stop queue
-          </button>
-        </div>
-      )}
-
-      {/* Launcher */}
-      <div className="card p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold">New scan</h2>
-            <p className="text-xs text-muted-dim">
-              One IP/domain or many. Paste your JSON to <span className="text-accent">import</span> without scanning.
-            </p>
-          </div>
-          <button onClick={() => setBulk((b) => !b)} className="rounded-lg border border-border-strong px-2.5 py-1 text-xs text-muted transition-colors hover:text-foreground">
-            {bulk ? "Single" : "Bulk / JSON"}
-          </button>
-        </div>
-
-        {bulk ? (
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            rows={6}
-            placeholder={'Lines, or JSON:\n["example.com","203.0.113.10"]\nImport shape:\n[{"subdomain":"a.edu.pk","ip":"104.26.11.160","cloudflare":"true"}]'}
-            className="w-full rounded-xl border border-border-strong bg-inset px-3 py-2 font-mono text-xs outline-none focus:border-accent/40"
-          />
-        ) : (
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="example.com  or  203.0.113.10"
-            className="w-full rounded-xl border border-border-strong bg-inset px-3 py-2.5 font-mono text-sm outline-none focus:border-accent/40"
-          />
-        )}
-
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
-            <span className="shrink-0">Workflow</span>
-            <select
-              value={selectedPipeline}
-              onChange={(e) => chooseWorkflow(e.target.value)}
-              className="max-w-[230px] rounded-md border border-border-strong bg-inset px-2 py-1.5 text-xs outline-none focus:border-accent/40"
-            >
-              {pipelineRegistry && Object.entries(pipelineRegistry.profiles).map(([key, profile]) => (
-                <option key={`builtin:${key}`} value={`builtin:${key}`}>
-                  {profile.name} · {profile.modules.some((id) => pipelineRegistry.modules.find((m) => m.id === id)?.tier === "active") ? "High risk" : "Low risk"}
-                </option>
-              ))}
-              {pipelineProfiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.name} · {profile.modules.some((module) => module.enabled && pipelineRegistry?.modules.find((m) => m.id === module.id)?.tier === "active") ? "High risk" : "Low risk"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            onClick={() => void launch()}
-            disabled={busy || parsed.length === 0}
-            className="btn btn-accent"
-          >
-            {busy ? "Working…" : `Run ${Math.min(parsed.length, 50) || ""} scan${Math.min(parsed.length, 50) === 1 ? "" : "s"}`}
-          </button>
-          {importable && (
-            <>
-              <button
-                onClick={() => runImport(true)}
-                disabled={busy}
-                className="btn btn-accent"
-                title={`Load these hosts and queue a "${selectedPipelineData?.name ?? "selected"}" scan (${workflowRisk} risk) for each new one`}
-              >
-                ⚡ Import &amp; scan {importable.length.toLocaleString()} · {selectedPipelineData?.name ?? "workflow"}
-              </button>
-              <button onClick={() => runImport(false)} disabled={busy} className="btn" title="Just load the hosts, don't scan">
-                ⬇ Import {importable.length.toLocaleString()} (no scan)
-              </button>
-            </>
-          )}
-          <button
-            onClick={() => void importMembers()}
-            disabled={busy || groupId === "__new__" || parsed.length === 0}
-            className="btn"
-            title="Save valid entries as group members without creating scans"
-          >
-            + Import to group (no scan)
-          </button>
-          {activeScan && (
-            <span className="flex items-center gap-1.5 text-xs text-amber-400">
-              <span className="pulse-dot inline-block h-1.5 w-1.5 rounded-full bg-amber-400 text-amber-400" />
-              {activeScan.status === "queued" ? "Queued…" : `Running ${activeScan.input}: ${activeScan.stage ?? "starting"}`}
-            </span>
-          )}
-        </div>
-
-        {groupId !== "__new__" && (memberCount > 0 || memberError) && (
-          <div className="mt-4 rounded-xl border border-border bg-inset p-3">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <input
-                  ref={memberSelectRef}
-                  type="checkbox"
-                  checked={allMembersSelected}
-                  aria-label="Select all group members"
-                  onChange={() => {
-                    if (allMembersSelected || selectAllMembers) {
-                      setSelectAllMembers(false);
-                      setExcludedMembers(new Set());
-                    } else {
-                      setSelectAllMembers(true);
-                      setSelectedMembers(new Set());
-                    }
-                  }}
-                />
-                <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
-                  Group members ({memberCount.toLocaleString()})
-                </p>
+    <div className="flex flex-col gap-4">
+      <div className="grid gap-4 lg:grid-cols-[1.55fr_1fr]">
+        <Card glow className="flex flex-col">
+          <CardHeader
+            icon="scan"
+            title="New scan"
+            sub="Scan one IP or domain, or many at once."
+            action={
+              <div className="seg" role="group" aria-label="How to enter targets">
+                <button type="button" aria-pressed={!bulk} data-active={!bulk} onClick={() => setBulk(false)} className="seg-item">One line</button>
+                <button type="button" aria-pressed={bulk} data-active={bulk} onClick={() => setBulk(true)} className="seg-item">List or JSON</button>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  value={memberSearch}
-                  onChange={(event) => setMemberSearch(event.target.value)}
-                  placeholder="Filter members"
-                  className="w-28 rounded-md border border-border-strong bg-inset px-2 py-1 text-[11px] outline-none focus:border-accent/40"
+            }
+          />
+
+          <div className="mt-5 flex flex-1 flex-col gap-4">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted">Targets</span>
+              {bulk ? (
+                <textarea
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  rows={6}
+                  placeholder={'One per line, or JSON:\n["example.com","203.0.113.10"]\nTo import hosts as well:\n[{"subdomain":"a.example.com","ip":"203.0.113.10","cloudflare":"true"}]'}
+                  className="field font-mono"
                 />
-                <select
-                  value={memberFilter}
-                  onChange={(event) => setMemberFilter(event.target.value as typeof memberFilter)}
-                  className="rounded-md border border-border-strong bg-inset px-2 py-1 text-[11px] outline-none"
-                >
-                  <option value="all">All</option>
-                  <option value="unscanned">Not scanned</option>
-                  <option value="scanned">Scanned</option>
-                </select>
-                <button type="button" onClick={exportMembers} className="rounded-md border border-border-strong px-2 py-1 text-[11px] text-muted-dim hover:bg-tint">
-                  Export
-                </button>
-                <label className="flex items-center gap-1.5 text-[11px] text-muted-dim">
-                  <input type="checkbox" checked={skipRecent} onChange={(e) => setSkipRecent(e.target.checked)} />
-                  Skip scanned in last 24h
-                </label>
-                <button
-                  type="button"
-                  disabled={busy || memberCount === 0}
-                  onClick={() => void scanGroupMembers(true)}
-                  className="rounded-md border border-accent/30 bg-accent/15 px-2.5 py-1 text-[11px] font-semibold text-accent disabled:opacity-50"
-                >
-                  Scan all ({memberCount.toLocaleString()})
-                </button>
-                {selectedMemberCount > 0 && (
+              ) : (
+                <input
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="example.com or 203.0.113.10"
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="field py-3 font-mono"
+                />
+              )}
+            </label>
+
+            {importable && (
+              <div className="tile flex flex-col gap-3 p-3.5">
+                <p className="text-[13px] text-muted">
+                  This list comes with IP addresses, so its <b className="font-medium text-foreground">{importable.length.toLocaleString()} host{importable.length === 1 ? "" : "s"}</b> can be loaded into the group right away.
+                </p>
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
+                    onClick={() => runImport(true)}
                     disabled={busy}
-                    onClick={() => void scanGroupMembers(false)}
-                    className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 disabled:opacity-50"
+                    className="btn"
+                    title={`Load these hosts and queue a "${selectedPipelineData?.name ?? "selected"}" scan (${workflowRisk} risk) for each new one`}
                   >
-                    Scan selected ({selectedMemberCount.toLocaleString()})
+                    <Icon name="play" size={14} /> Import and scan {importable.length.toLocaleString()}
                   </button>
-                )}
+                  <button type="button" onClick={() => runImport(false)} disabled={busy} className="btn" title="Load the hosts without scanning them">
+                    <Icon name="download" size={14} /> Import {importable.length.toLocaleString()}, no scan
+                  </button>
+                </div>
               </div>
+            )}
+            {parsed.length > 50 && (
+              <p className="rounded-2xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-warning">
+                That is <b>{parsed.length.toLocaleString()}</b> targets, and one batch starts <b>50</b> at most.{" "}
+                {importable
+                  ? "Import the hosts to load them all, then scan the ones you need."
+                  : "To keep them all, open More options and save them to the group, then scan them from there."}
+              </p>
+            )}
+
+            <ModeChoice registry={pipelineRegistry} saved={pipelineProfiles} mode={selectedMode} onChange={chooseWorkflow} />
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex min-w-0 flex-col gap-1.5">
+                <span className="text-xs text-muted">Workflow</span>
+                <WorkflowSelect registry={pipelineRegistry} saved={pipelineProfiles} value={selectedPipeline} onChange={chooseWorkflow} />
+              </label>
+              <label className="flex min-w-0 flex-col gap-1.5">
+                <span className="text-xs text-muted">Save results in</span>
+                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="field">
+                  <option value={consoleTargetId}>Scan Console (default)</option>
+                  {selectableGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                  <option value="__new__">New group…</option>
+                </select>
+              </label>
+              <p className={`text-xs text-muted ${isNewGroup ? "self-center" : "sm:col-span-2"}`}>
+                {isNewGroup ? "The group is created when you start." : "Results land in this group and count toward its risk on the dashboard."}
+              </p>
+              {isNewGroup && (
+                <label className="flex min-w-0 flex-col gap-1.5">
+                  <span className="text-xs text-muted">Group name</span>
+                  <input value={newGroup} onChange={(e) => setNewGroup(e.target.value)} placeholder="Example University" className="field" />
+                </label>
+              )}
             </div>
-            {memberError && <p className="mb-2 text-[11px] text-rose-300">Could not load members: {memberError}</p>}
-            <div className="grid max-h-56 gap-1 overflow-y-auto md:grid-cols-2">
-              {filteredMembers.map((member) => {
-                const last = memberLastScan.get(member.value);
-                const checked = selectAllMembers ? !excludedMembers.has(member.value) : selectedMembers.has(member.value);
-                return (
-                  <label key={member.id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-tint">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
-                        if (selectAllMembers) {
-                          setExcludedMembers((current) => {
-                            const next = new Set(current);
-                            if (next.has(member.value)) next.delete(member.value);
-                            else next.add(member.value);
-                            return next;
-                          });
-                        } else {
-                          setSelectedMembers((current) => {
-                            const next = new Set(current);
-                            if (next.has(member.value)) next.delete(member.value);
-                            else next.add(member.value);
-                            return next;
-                          });
-                        }
-                      }}
-                    />
-                    <span className="min-w-0 flex-1 truncate font-mono">{member.value}</span>
-                    <span className={last ? "text-[11px] text-muted-dim" : "text-[11px] text-amber-300"}>
-                      {last ? `scanned ${new Date(last).toLocaleDateString(undefined, { dateStyle: "medium" })}` : "not scanned yet"}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-            {!filteredMembers.length && <p className="py-3 text-center text-[11px] text-muted-dim">No members match this filter.</p>}
-            {memberHasMore && (
-              <button
-                type="button"
-                onClick={() => void loadMoreMembers()}
-                disabled={memberLoading}
-                className="mt-2 w-full rounded-md border border-border-strong px-2 py-1.5 text-[11px] text-muted-dim hover:bg-tint disabled:opacity-50"
-              >
-                {memberLoading ? "Loading members…" : `Load more (${members.length.toLocaleString()} of ${memberCount.toLocaleString()})`}
-              </button>
-            )}
-          </div>
-        )}
 
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-dim">
-          <span>{selectedPipelineData?.name ?? "Workflow"}:</span>
-          <span className={workflowRisk === "High" ? "text-rose-300" : "text-emerald-300"}>Risk: {workflowRisk}</span>
-          <span>{pipelineModuleNames.length ? pipelineModuleNames.join(" → ") : "Loading pipeline modules…"}</span>
-        </div>
+            <details className="group mt-auto">
+              <summary className="flex min-h-[30px] w-fit list-none items-center gap-1.5 rounded-lg text-[13px] text-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <Icon name="chevron-right" size={15} className="transition-transform group-open:rotate-90" /> More options
+              </summary>
+              <div className="tile mt-2 divide-y divide-border px-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0 flex-1 basis-56">
+                    <p className="text-[13px] font-medium">Save without scanning</p>
+                    <p className="mt-0.5 text-xs text-muted">
+                      {isNewGroup ? "Available once the group exists." : "Keeps valid targets as group members, so you can scan them later."}
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => void importMembers()} disabled={busy || isNewGroup || parsed.length === 0} className="btn btn-sm">
+                    <Icon name="plus" size={14} /> Save to group
+                  </button>
+                </div>
+                <div className="py-3">
+                  <p className="text-[13px] font-medium">What this workflow runs</p>
+                  <p className="mt-0.5 text-xs text-muted">
+                    {pipelineModuleNames.length ? `${selectedPipelineData?.name}, ${pipelineModuleNames.length} modules in this order:` : "Loading pipeline modules…"}
+                  </p>
+                  <ol className="mt-2 flex flex-wrap gap-1.5">
+                    {pipelineModuleNames.map((name) => <li key={name} className="badge">{name}</li>)}
+                  </ol>
+                </div>
+                <div className="py-3">
+                  <p className="text-[13px] font-medium">What the scan modes mean</p>
+                  <dl className="mt-1.5 flex flex-col gap-2 text-xs text-muted">
+                    <div><dt className="inline font-medium text-foreground">Passive</dt>{" "}<dd className="inline">only reads: it finds subdomains, resolves DNS, visits web pages, identifies the software and matches known CVEs by version. Safe on anything.</dd></div>
+                    <div><dt className="inline font-medium text-foreground">Full</dt>{" "}<dd className="inline">runs the chosen workflow, which can include nmap, a TLS audit, directory brute-force and nuclei. These active steps only run for targets in this group&apos;s allowlist.</dd></div>
+                    <div><dt className="inline font-medium text-foreground">Enrich</dt>{" "}<dd className="inline">is a faster passive scan for hosts you already have, about 3 seconds each instead of 30. It skips finding subdomains. You see it on older imports; imports now use the chosen workflow.</dd></div>
+                  </dl>
+                </div>
+              </div>
+            </details>
 
-        <details className="group mt-2">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] text-muted-dim hover:text-foreground">
-            <span className="transition-transform group-open:rotate-90">▸</span> What do the scan modes mean?
-          </summary>
-          <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-border bg-tint p-3 text-xs text-muted">
-            <p><span className="font-semibold text-indigo-300">Passive</span> — read-only recon: finds subdomains, resolves DNS, probes HTTP, fingerprints the tech stack, and matches known CVEs by version. Safe on anything.</p>
-            <p><span className="font-semibold text-accent">Enrich</span> — a faster Passive for hosts you already have (used by bulk Import &amp; Scan). Skips subdomain discovery and just enriches each host: DNS + HTTP + tech + CVE. ~3s each instead of ~30s.</p>
-            <p><span className="font-semibold text-rose-300">Full</span> — uses the selected pipeline and may include active modules such as nmap, TLS audit, directory brute-force, and nuclei. Active stages run only for targets in this group&apos;s authorized scope.</p>
+            <button type="button" onClick={() => void launch()} disabled={busy || parsed.length === 0} className="btn btn-accent min-h-[44px] w-full sm:w-fit sm:px-6">
+              {busy ? "Working…" : <><Icon name="play" size={15} /> {startLabel}</>}
+            </button>
           </div>
-        </details>
+        </Card>
 
-        {parsed.length > 50 && (
-          <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-xs text-amber-300">
-            That&apos;s <b>{parsed.length.toLocaleString()}</b> targets. Scans are
-            capped at <b>50 per batch</b>. For a big list like this, click{" "}
-            {importable ? <b>⬇ Import {importable.length.toLocaleString()} hosts</b> : <b>Import</b>} to load them instantly,
-            then scan the ones you care about (select rows → or run a smaller batch).
-          </div>
-        )}
-        {notice && (
-          <div className={`mt-2 flex flex-col gap-2 rounded-lg border px-3 py-2 text-xs ${notice.kind === "ok" ? "border-emerald-500/20 bg-emerald-500/8 text-emerald-300" : "border-rose-500/20 bg-rose-500/8 text-rose-300"}`}>
-            {notice.text.split(" · ").map((line, i) => <span key={i}>{line}</span>)}
-            {notice.kind === "err" && selectedMode === "full" && groupId !== "__new__" && (
-              <button
-                type="button"
-                onClick={() => void addEnteredTargetToScopeAndRetry()}
-                disabled={scopeActionBusy || busy}
-                className="w-fit rounded-md border border-rose-300/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
-              >
-                {scopeActionBusy ? "Adding scope…" : "Add entered target to scope and retry"}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className={`rounded-xl border p-4 ${runningScan ? "border-amber-500/30 bg-amber-500/[0.08]" : "border-border bg-surface"}`}>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className={`h-2 w-2 rounded-full ${runningScan ? "animate-pulse bg-amber-400" : "bg-muted-dim"}`} />
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Now scanning</p>
-            <p className={`mt-1 text-sm font-semibold ${runningScan ? "text-amber-200" : "text-muted"}`}>
-              {scanListError ? "Couldn’t load scan status" : runningScan ? runningScan.input : "Idle — queue paused"}
-            </p>
-          </div>
-          {scanListError ? (
-            <button type="button" disabled={statusLoading} onClick={() => void loadFor(groupId)} className="ml-auto text-xs text-rose-300 underline underline-offset-2 disabled:opacity-50">Retry</button>
-          ) : runningScan && (
-            <span className="ml-auto rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-300">
-              {runningScan.stage ?? "starting"}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <details className="group">
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-dim hover:text-foreground">
-          <span className="transition-transform group-open:rotate-90">▸</span>
-          Authorized scope for active modules
-        </summary>
-        <div className="mt-2">
-          <ScopeManager key={groupId} targetId={groupId} entries={scopeEntries} />
-        </div>
-      </details>
-
-      {/* Live scans */}
-      <div>
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold">Scan activity {statusCounts.total !== null && <span className="text-muted-dim">({statusCounts.total})</span>}</h2>
-            {failed !== null && failed > 0 && (
-              <button
-                onClick={reRunFailed}
-                disabled={busy}
-                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
-                title="Re-queue failed/unfinished scans and resume them"
-              >
-                ↻ Re-run {failed.toLocaleString()} failed
-              </button>
-            )}
-          </div>
-          <div className="flex gap-1.5 text-[11px]">
-            {([
-              ["running", "Running", "border-amber-500/30 bg-amber-500/10 text-amber-300"],
-              ["queued", "Queued", "border-indigo-500/30 bg-indigo-500/10 text-indigo-300"],
-              ["done", "Done", "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"],
-              ["failed", "Failed", "border-rose-500/30 bg-rose-500/10 text-rose-300"],
-            ] as const).map(([key, label, cls]) => (
-              <span key={key} className={`rounded-md border px-2 py-0.5 font-medium ${cls}`}>
-                {statusLoading ? "…" : statusError ? "—" : statusCounts[key as keyof typeof statusCounts]} {label}
-              </span>
-            ))}
-          </div>
-        </div>
-        {scanListError ? (
-          <div className="card flex items-center justify-between p-4 text-xs text-rose-300">
-            <span title={scanListError}>Couldn’t load scan activity</span>
-            <button type="button" onClick={() => void loadFor(groupId)} className="underline underline-offset-2">Retry</button>
-          </div>
-        ) : scans.length === 0 ? (
-          <p className="card p-4 text-center text-xs text-muted-dim">No scans in this group yet.</p>
+        {isNewGroup ? (
+          <Card className="flex flex-col">
+            <CardHeader icon="shield" title="Allowlist" sub="Active tests only run against the targets listed here." />
+            <Empty icon="shield" className="mt-4 flex-1" title="This group does not exist yet">
+              Each group has its own allowlist. Start a passive scan to create the group, then add its targets here.
+            </Empty>
+          </Card>
         ) : (
-          <div className="grid gap-2 lg:grid-cols-2">
-            {scans.slice(0, visibleScans).map((s) => <ScanRow key={s.id} scan={s} />)}
-          </div>
+          <ScopeManager key={groupId} targetId={groupId} entries={scopeEntries} />
         )}
-        {statusCounts.total !== null && (visibleScans < scans.length || scans.length < statusCounts.total) ? (
-          <button
-            type="button"
-            onClick={() => {
-              if (visibleScans < scans.length) setVisibleScans((current) => current + 8);
-              else void loadMoreScans();
-            }}
-            disabled={loadingMoreScans}
-            className="mx-auto mt-3 block rounded-lg border border-border-strong px-4 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
-          >
-            {loadingMoreScans ? "Loading…" : `Load more scans (${Math.max(statusCounts.total - visibleScans, 0).toLocaleString()} remaining)`}
-          </button>
-        ) : null}
+
+        {!isNewGroup && (
+          <>
+            <GroupMembersCard
+              groupName={groupName}
+              members={filteredMembers}
+              loadedCount={members.length}
+              total={memberCount}
+              lastScan={memberLastScan}
+              error={memberError}
+              loading={memberLoading}
+              hasMore={memberHasMore}
+              busy={busy}
+              search={memberSearch}
+              onSearch={setMemberSearch}
+              filter={memberFilter}
+              onFilter={setMemberFilter}
+              skipRecent={skipRecent}
+              onSkipRecent={setSkipRecent}
+              selectedCount={selectedMemberCount}
+              allSelected={allMembersSelected}
+              isSelected={(value) => (selectAllMembers ? !excludedMembers.has(value) : selectedMembers.has(value))}
+              onToggle={toggleMember}
+              onToggleAll={toggleAllMembers}
+              onScanAll={() => void scanGroupMembers(true)}
+              onScanSelected={() => void scanGroupMembers(false)}
+              onLoadMore={() => void loadMoreMembers()}
+              onExport={exportMembers}
+              onDeleteGroup={groupId === consoleTargetId ? undefined : () => void deleteGroup()}
+            />
+            <GroupQueueCard
+              scans={scans}
+              counts={statusCounts}
+              pending={pending ?? 0}
+              loading={statusLoading}
+              busy={busy}
+              countError={statusError}
+              listError={scanListError}
+              onStop={() => void stopQueue()}
+              onRetryCounts={() => void refreshPending(groupId)}
+              onRetryList={() => void loadFor(groupId)}
+            />
+          </>
+        )}
       </div>
 
-      {/* Results */}
-      <div>
-        <h2 className="mb-2 text-sm font-semibold">Results</h2>
-        <ReconResults
-          subdomains={subs}
-          hosts={hosts}
-          findings={finds}
-          assignTargets={assignTargets}
-          onAssigned={() => loadResults(groupId)}
-          onLoadMore={resultsHasMore ? () => void loadMoreResults() : undefined}
-        />
+      {!isNewGroup && (
+        <>
+          <Card>
+            <CardHeader
+              icon="queue"
+              title="Scans"
+              sub={!statusCounts.total ? "In this group" : `${Math.min(visibleScans, scans.length).toLocaleString()} of ${statusCounts.total.toLocaleString()} in this group, newest first`}
+              action={failed !== null && failed > 0 && (
+                <button type="button" onClick={() => void reRunFailed()} disabled={busy} className="btn btn-sm" title="Queue failed scans again. Scans you stopped yourself are left out.">
+                  <Icon name="refresh" size={14} /> Run {failed.toLocaleString()} failed again
+                </button>
+              )}
+            />
+            {scanListError ? (
+              <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-danger/35 bg-danger/10 p-3 text-xs text-danger">
+                <span title={scanListError}>Could not load the scans.</span>
+                <button type="button" onClick={() => void loadFor(groupId)} className="btn btn-sm btn-danger">Retry</button>
+              </div>
+            ) : scans.length === 0 ? (
+              <Empty icon="scan" className="mt-4" title="No scans in this group yet">Scans you start above show up here.</Empty>
+            ) : (
+              <div className="mt-5 grid items-start gap-3 xl:grid-cols-2">
+                {scans.slice(0, visibleScans).map((s) => <ScanRow key={s.id} scan={s} />)}
+              </div>
+            )}
+            {statusCounts.total !== null && (visibleScans < scans.length || scans.length < statusCounts.total) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (visibleScans < scans.length) setVisibleScans((current) => current + 8);
+                  else void loadMoreScans();
+                }}
+                disabled={loadingMoreScans}
+                className="btn mx-auto mt-5 flex"
+              >
+                {loadingMoreScans ? "Loading…" : `Show more scans (${Math.max(statusCounts.total - visibleScans, 0).toLocaleString()} left)`}
+              </button>
+            ) : null}
+          </Card>
+
+          <ReconResults
+            subdomains={subs}
+            hosts={hosts}
+            findings={finds}
+            assignTargets={assignTargets}
+            onAssigned={() => loadResults(groupId)}
+            onLoadMore={resultsHasMore ? () => void loadMoreResults() : undefined}
+          />
+        </>
+      )}
+
+      {/* Sticks to the bottom of the screen, because the buttons that report here are spread over the page. */}
+      <div role="status" className="sticky bottom-24 z-30 mx-auto w-full max-w-2xl empty:hidden md:bottom-5">
+        {notice && (
+          <div className="card animate-slide-in flex items-start gap-3 rounded-2xl border-border-strong bg-surface-raised px-4 py-3 text-[13px]">
+            <Icon name={notice.kind === "ok" ? "check" : "findings"} size={17} strokeWidth={2} className={`mt-0.5 ${notice.kind === "ok" ? "text-success" : "text-danger"}`} />
+            <div className="flex max-h-48 min-w-0 flex-1 flex-col gap-1.5 overflow-y-auto break-words">
+              {notice.text.split(" · ").map((line, i) => <span key={i}>{line}</span>)}
+              {notice.kind === "err" && selectedMode === "full" && !isNewGroup && parsed.length > 0 && (
+                <button type="button" onClick={() => void addEnteredTargetToScopeAndRetry()} disabled={scopeActionBusy || busy} className="btn btn-sm mt-1 w-fit max-w-full">
+                  <span className="truncate">{scopeActionBusy ? "Adding to the allowlist…" : `Allow ${parsed[0]} and retry`}</span>
+                </button>
+              )}
+            </div>
+            <button type="button" onClick={() => setNotice(null)} aria-label="Close message" className="btn btn-icon btn-sm btn-ghost -mr-1.5 -mt-0.5"><Icon name="x" size={14} /></button>
+          </div>
+        )}
       </div>
     </div>
   );

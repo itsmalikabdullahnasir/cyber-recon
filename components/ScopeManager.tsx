@@ -3,21 +3,17 @@
 import { useEffect, useState } from "react";
 import type { ScopeEntry, ScopeKind } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
+import { Card, CardHeader } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 
-const KIND_HELP: Record<ScopeKind, string> = {
-  domain: "exact hostname, e.g. app.example.com",
-  wildcard: "all subdomains, e.g. *.example.com",
-  ip: "single IP, e.g. 203.0.113.10",
-  cidr: "network, e.g. 203.0.113.0/24",
+const KINDS: Record<ScopeKind, { label: string; help: string; example: string }> = {
+  domain: { label: "Domain", help: "One exact hostname", example: "app.example.com" },
+  wildcard: { label: "Wildcard", help: "All subdomains of a domain", example: "*.example.com" },
+  ip: { label: "IP", help: "One IP address", example: "203.0.113.10" },
+  cidr: { label: "Network", help: "A network in CIDR form", example: "203.0.113.0/24" },
 };
 
-const KIND_BADGE: Record<ScopeKind, string> = {
-  domain: "border-indigo-500/20 bg-indigo-500/10 text-indigo-400",
-  wildcard: "border-blue-500/20 bg-blue-500/10 text-blue-400",
-  ip: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
-  cidr: "border-cyan-500/20 bg-cyan-500/10 text-cyan-400",
-};
-
+/** The targets that active tests may touch. Used on the console and on each target page. */
 export function ScopeManager({
   targetId,
   entries,
@@ -60,7 +56,7 @@ export function ScopeManager({
     e.preventDefault();
     const v = value.trim().toLowerCase();
     if (!v) {
-      setError("Value is required");
+      setError("Enter a domain, IP or network first.");
       return;
     }
     setError(null);
@@ -85,103 +81,79 @@ export function ScopeManager({
     window.location.reload();
   }
 
-  return (
-    <div className="rounded-xl border border-border bg-surface p-4">
-      <div className="mb-3 flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-semibold">Authorized scope</h3>
-          <p className="text-xs text-muted-dim">
-            Active scans (nmap, nuclei) run only against entries listed here. Passive recon is always allowed.
-          </p>
-        </div>
-      </div>
+  const count = total ?? entries.length;
 
-      {(total ?? entries.length) > 10 || query ? (
-        <div className="mb-3 flex flex-wrap items-center gap-3">
+  return (
+    <Card className="flex flex-col">
+      <CardHeader
+        icon="shield"
+        title="Allowlist"
+        sub="Your authorized scope. Active tests (nmap, nuclei and similar) only run against these targets; passive scans can run on anything."
+      />
+
+      {count > 10 || query ? (
+        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <input
+            type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search scope…"
-            aria-label="Search scope entries"
-            className="min-w-[200px] flex-1 rounded-lg border border-border-strong bg-inset px-3 py-1.5 font-mono text-xs"
+            placeholder="Search the allowlist"
+            aria-label="Search the allowlist"
+            className="field field-sm min-w-0 flex-1 basis-44 font-mono"
           />
-          <span className="text-xs text-muted-dim">
+          <span className="text-xs text-muted">
             Showing {shown.length.toLocaleString()} of {(total ?? shown.length).toLocaleString()}
           </span>
         </div>
       ) : null}
 
       {query && shown.length === 0 ? (
-        <p className="mb-3 text-xs text-muted-dim">No scope entry matches &quot;{query}&quot;.</p>
+        <p className="mt-4 flex-1 text-[13px] text-muted">Nothing on the allowlist matches “{query}”.</p>
       ) : entries.length === 0 ? (
-        <p className="mb-3 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-xs text-amber-400">
-          No scope entries yet — active workflows will be refused until you add the authorized domains, IPs, or CIDRs here.
-        </p>
+        <div className="mt-4 flex-1">
+          <p className="rounded-2xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-warning">
+            The allowlist is empty, so active scans are refused. Add the domains, IPs or networks you are authorized to test.
+          </p>
+        </div>
       ) : (
-        <ul className="mb-3 flex max-h-80 flex-col gap-1.5 overflow-y-auto">
+        <ul className="mt-3 max-h-80 flex-1 divide-y divide-border overflow-y-auto">
           {shown.map((e) => (
-            <li
-              key={e.id}
-              className="flex items-center gap-2 rounded-lg border border-border bg-tint px-3 py-1.5 text-xs"
-            >
-              <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold uppercase ${KIND_BADGE[e.kind]}`}>
-                {e.kind}
+            <li key={e.id} className="flex items-center gap-3 py-1.5">
+              <span className="w-[68px] shrink-0 text-xs text-muted">{KINDS[e.kind].label}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block break-all font-mono text-[13px]">{e.value}</span>
+                {e.note && <span className="block text-xs text-muted">{e.note}</span>}
               </span>
-              <span className="font-mono">{e.value}</span>
-              {e.note && <span className="text-muted-dim">— {e.note}</span>}
-              <button
-                onClick={() => remove(e.id)}
-                className="ml-auto text-muted-dim transition-colors hover:text-danger"
-                aria-label="Remove scope entry"
-              >
-                ✕
+              <button type="button" onClick={() => remove(e.id)} aria-label={`Remove ${e.value}`} title="Remove" className="btn btn-icon btn-sm btn-ghost">
+                <Icon name="x" size={14} />
               </button>
             </li>
           ))}
         </ul>
       )}
 
-      <form onSubmit={add} className="flex flex-wrap items-end gap-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wide text-muted-dim">Kind</span>
-          <select
-            value={kind}
-            onChange={(e) => setKind(e.target.value as ScopeKind)}
-            className="rounded-lg border border-border-strong bg-inset px-2 py-1.5 text-xs"
-          >
-            <option value="domain">domain</option>
-            <option value="wildcard">wildcard</option>
-            <option value="ip">ip</option>
-            <option value="cidr">cidr</option>
-          </select>
-        </label>
-        <label className="flex flex-1 flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wide text-muted-dim">Value</span>
-          <input
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder={KIND_HELP[kind]}
-            className="w-full rounded-lg border border-border-strong bg-inset px-2 py-1.5 font-mono text-xs"
-          />
-        </label>
-        <label className="flex flex-1 flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wide text-muted-dim">Note (optional)</span>
-          <input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="authorization ref"
-            className="w-full rounded-lg border border-border-strong bg-inset px-2 py-1.5 text-xs"
-          />
-        </label>
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-lg border border-accent/30 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-50"
-        >
-          {busy ? "Adding…" : "Add"}
-        </button>
+      <form onSubmit={add} className="@container mt-4 border-t border-border pt-4">
+        <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-2.5 @2xl:grid-cols-[8rem_minmax(0,1fr)_minmax(0,1fr)]">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-muted">Type</span>
+            <select value={kind} onChange={(e) => setKind(e.target.value as ScopeKind)} className="field field-sm min-h-[38px]">
+              {(Object.keys(KINDS) as ScopeKind[]).map((id) => <option key={id} value={id}>{KINDS[id].label}</option>)}
+            </select>
+          </label>
+          <label className="flex min-w-0 flex-col gap-1.5">
+            <span className="truncate text-xs text-muted">{KINDS[kind].help}</span>
+            <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={KINDS[kind].example} className="field field-sm min-h-[38px] font-mono" />
+          </label>
+          <div className="col-span-2 flex items-end gap-2.5 @2xl:col-span-1">
+            <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="text-xs text-muted">Note (optional)</span>
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Authorization reference" className="field field-sm min-h-[38px]" />
+            </label>
+            <button type="submit" disabled={busy} className="btn"><Icon name="plus" size={14} /> {busy ? "Adding…" : "Add"}</button>
+          </div>
+        </div>
+        {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
       </form>
-      {error && <p className="mt-2 text-xs text-danger">{error}</p>}
-    </div>
+    </Card>
   );
 }

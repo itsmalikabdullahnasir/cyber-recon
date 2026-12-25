@@ -65,17 +65,17 @@ export default async function ConsolePage() {
     ]);
 
   return (
-        <ConsoleClient
-          consoleTargetId={id}
-          userEmail={user.email ?? ""}
-          groups={groups ?? []}
-          scopeEntries={scopeEntries ?? []}
-          initialScans={scans ?? []}
-          subdomains={subdomains ?? []}
-          hosts={hosts ?? []}
-          findings={findings ?? []}
-          members={members ?? []}
-          initialMemberCount={memberCount ?? 0}
-        />
+    <ConsoleClient
+      consoleTargetId={id}
+      userEmail={user.email ?? ""}
+      groups={groups ?? []}
+      scopeEntries={scopeEntries ?? []}
+      initialScans={scans ?? []}
+      subdomains={subdomains ?? []}
+      hosts={hosts ?? []}
+      findings={findings ?? []}
+      members={members ?? []}
+      initialMemberCount={memberCount ?? 0}
+    />
   );
 }

@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { Card } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -35,50 +37,26 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="relative flex flex-1 items-center justify-center overflow-hidden px-4">
-      <div className="absolute right-4 top-4 z-10">
+    <main className="relative flex flex-1 items-center justify-center px-4 py-16">
+      <div className="absolute right-4 top-4">
         <ThemeToggle />
       </div>
 
-      <div className="grid w-full max-w-4xl overflow-hidden rounded-3xl border border-border-strong bg-surface/60 shadow-2xl shadow-black/40 backdrop-blur-xl md:grid-cols-2">
-        {/* Left: brand hero */}
-        <div className="relative hidden flex-col justify-between overflow-hidden p-8 md:flex">
-          <div className="pointer-events-none absolute inset-0 grid-bg opacity-50" />
-          <div className="relative">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-2xl">
-              🛡️
-            </span>
-            <h1 className="mt-5 text-2xl font-bold leading-tight">
-              Cyber<span className="gradient-text">Recon</span>
-            </h1>
-            <p className="mt-2 text-xs leading-relaxed text-muted">
-              Your private pentest recon workspace. Subdomains, ports, tech-stack CVEs and active scans —
-              orchestrated on your own VM, streamed back live.
-            </p>
-          </div>
-          <div className="relative mt-8 flex flex-col gap-2">
-            {["Automated recon pipeline", "Live scan telemetry", "Scope-gated active testing"].map((f) => (
-              <div key={f} className="flex items-center gap-2 text-xs text-muted">
-                <span className="text-accent">◆</span> {f}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Right: form */}
-        <div className="flex flex-col justify-center p-8">
-          <div className="mb-6">
-            <h2 className="text-lg font-bold tracking-tight">Sign in</h2>
-            <p className="mt-1 text-xs text-muted-dim">Welcome back, operator.</p>
+      <div className="w-full max-w-[400px]">
+        <Card glow className="sm:p-8">
+          <div className="flex flex-col items-center text-center">
+            <span className="btn-accent flex h-14 w-14 items-center justify-center rounded-[18px]"><Icon name="shield" size={28} /></span>
+            <h1 className="numeral mt-5 text-[34px]">Cyber Recon</h1>
+            <p className="mt-2.5 text-sm text-muted">Sign in to your private recon workspace</p>
           </div>
 
-          <form onSubmit={handleLogin} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="login-email" className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Email</label>
+          <form onSubmit={handleLogin} className="mt-7 flex flex-col gap-4">
+            <div>
+              <label htmlFor="login-email" className="mb-1.5 block text-xs text-muted">Email</label>
               <input
                 id="login-email"
                 type="email"
-                placeholder="operator@recon.local"
+                placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="username"
@@ -89,12 +67,11 @@ export default function LoginPage() {
                 className="field"
               />
             </div>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="login-password" className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Password</label>
+            <div>
+              <label htmlFor="login-password" className="mb-1.5 block text-xs text-muted">Password</label>
               <input
                 id="login-password"
                 type="password"
-                placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
@@ -106,19 +83,14 @@ export default function LoginPage() {
               />
             </div>
 
-            {error && (
-              <div id="login-error" role="alert" className="rounded-xl border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">
-                {error}
-              </div>
-            )}
+            {error && <p id="login-error" role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">{error}</p>}
 
-            <button type="submit" disabled={loading} className="btn btn-accent mt-1">
-              {loading ? "Authenticating…" : "Sign in →"}
+            <button type="submit" disabled={loading} className="btn btn-accent mt-1 min-h-11">
+              {loading ? "Signing in…" : "Sign in"}
             </button>
           </form>
-
-          <p className="mt-6 text-center text-[11px] text-muted-dim/60">Authorized personnel only</p>
-        </div>
+        </Card>
+        <p className="mt-5 text-center text-xs text-muted">Authorized personnel only</p>
       </div>
     </main>
   );

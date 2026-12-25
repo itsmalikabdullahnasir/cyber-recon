@@ -45,19 +45,19 @@ export default async function TargetDetailPage({
 
   return (
     <div className="flex flex-col gap-4">
-        <ScopeBanner scope={target.scope} />
+      <ScopeBanner scope={target.scope} />
 
-        <TargetDetailClient
-          target={target}
-          stats={(stats as TargetStats[] | null)?.[0] ?? null}
-          hosts={hosts ?? []}
-          findings={findings ?? []}
-          subdomains={subdomains ?? []}
-          subdomainCount={subdomainCount ?? 0}
-          scopeEntries={scopeEntries ?? []}
-          scans={scans ?? []}
-          screenshots={screenshots ?? []}
-        />
+      <TargetDetailClient
+        target={target}
+        stats={(stats as TargetStats[] | null)?.[0] ?? null}
+        hosts={hosts ?? []}
+        findings={findings ?? []}
+        subdomains={subdomains ?? []}
+        subdomainCount={subdomainCount ?? 0}
+        scopeEntries={scopeEntries ?? []}
+        scans={scans ?? []}
+        screenshots={screenshots ?? []}
+      />
     </div>
   );
 }

@@ -1,8 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import Link from "next/link";
+import { ScanStatusIcon } from "@/components/dashboard/RecentScans";
 import { LocalTime, useHydrated } from "@/components/LocalTime";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
+import { STAGE_LABELS, STAGE_ORDER } from "@/lib/stages";
+import { createClient } from "@/lib/supabase/client";
 
 type ScanLog = {
   id?: string;
@@ -28,6 +33,7 @@ type ScanHistory = {
   mode: string;
   stage?: string | null;
   error?: string | null;
+  requested_by_email?: string | null;
   stages?: Record<string, StageInfo>;
   logs?: ScanLog[];
   retry_count?: number;
@@ -84,13 +90,69 @@ function downloadReport(scan: ScanHistory, format: "json" | "csv") {
   URL.revokeObjectURL(url);
 }
 
+const STATUS: Record<string, { label: string; badge: string; dot: string }> = {
+  queued: { label: "Waiting", badge: "border-accent/45 bg-accent/12 text-accent", dot: "bg-accent" },
+  running: { label: "Running", badge: "border-warning/40 bg-warning/10 text-warning", dot: "pulse-dot bg-warning text-warning" },
+  done: { label: "Finished", badge: "border-success/40 bg-success/10 text-success", dot: "bg-success" },
+  failed: { label: "Failed", badge: "border-danger/45 bg-danger/12 text-danger", dot: "bg-danger" },
+  cancelled: { label: "Cancelled", badge: "", dot: "bg-muted" },
+};
+
+const MODE_LABELS: Record<string, string> = { full: "Full scan", passive: "Passive scan", enrich: "Enrichment" };
+const LEVEL_TEXT = { info: "text-muted", warning: "text-warning", error: "text-danger" };
+
+const stageLabel = (id: string) => STAGE_LABELS[id] ?? id;
+
+function formatSeconds(total: number) {
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+}
+
+/** Stages in the order they run. The database returns them in no useful order. */
+function orderedStages(stages: Record<string, StageInfo>) {
+  const place = (id: string) => (STAGE_ORDER.includes(id) ? STAGE_ORDER.indexOf(id) : STAGE_ORDER.length);
+  return Object.entries(stages).sort(([a], [b]) => place(a) - place(b));
+}
+
+/** The one number worth showing for a stage; every tool reports its own. */
+function stageCount(stage: StageInfo) {
+  const units = { found: "found", findings: "findings", count: "found", live: "live", scanned: "scanned", done: "done" };
+  for (const [key, unit] of Object.entries(units)) {
+    const value = stage[key];
+    if (typeof value === "number") return `${value.toLocaleString()} ${value === 1 && unit === "findings" ? "finding" : unit}`;
+  }
+  return null;
+}
+
+/** Every way to cancel a scan writes exactly this. Real errors can say "cancel" too, like a database timeout. */
+const wasCancelled = (scan: ScanHistory) => scan.status === "failed" && scan.error === "cancelled by user";
+
+/** What went wrong in plain words. The worker's own message is shown under it. */
+function explainFailure(scan: ScanHistory, stages: [string, StageInfo][]) {
+  const error = scan.error ?? "";
+  if (wasCancelled(scan)) {
+    return { title: "This scan was cancelled", text: "It stopped before every stage had run, so its results may be incomplete." };
+  }
+  // When a scan dies the worker leaves its stage marked "running". Several stages
+  // can run side by side, so only name one when there is no doubt.
+  const open = scan.status === "failed" ? stages.filter(([, stage]) => stage.status === "failed" || stage.status === "running") : [];
+  const at = open.length === 1 ? open[0][0] : null;
+  return {
+    title: at ? `This scan failed at “${stageLabel(at)}”` : scan.status === "failed" ? "This scan failed" : "This scan reported an error",
+    text: /time(d)?[ -]?out/i.test(error)
+      ? "A tool or the target took too long to answer. Later stages may not have run."
+      : "The worker could not get past this step, so later stages may not have run.",
+  };
+}
+
 export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, unknown> }) {
   const [scan, setScan] = useState<ScanHistory>(initialScan as unknown as ScanHistory);
   const [logs, setLogs] = useState<ScanLog[]>(((initialScan.logs as ScanLog[]) ?? []));
   const [now, setNow] = useState(() => Date.now());
   const [actionBusy, setActionBusy] = useState(false);
   const hydrated = useHydrated();
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Clock tick for heartbeat timing
   useEffect(() => {
@@ -155,9 +217,9 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
     setActionBusy(true);
     setActionMessage(null);
     const { error } = await createClient().rpc("cancel_scan", { p_scan_id: scan.id });
-    if (error) setActionMessage(`Cancel failed: ${error.message}`);
+    if (error) setActionMessage({ ok: false, text: `Could not cancel the scan: ${error.message}` });
     else {
-      setActionMessage("Scan cancelled successfully.");
+      setActionMessage({ ok: true, text: "Scan cancelled." });
       setScan((prev) => ({ ...prev, status: "failed", error: "cancelled by user" }));
     }
     setActionBusy(false);
@@ -167,9 +229,9 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
     setActionBusy(true);
     setActionMessage(null);
     const { error } = await createClient().rpc("retry_scan", { p_scan_id: scan.id });
-    if (error) setActionMessage(`Retry failed: ${error.message}`);
+    if (error) setActionMessage({ ok: false, text: `Could not retry the scan: ${error.message}` });
     else {
-      setActionMessage("Scan re-queued for execution.");
+      setActionMessage({ ok: true, text: "The scan is back in the queue." });
       setScan((prev) => ({
         ...prev,
         status: "queued",
@@ -180,246 +242,210 @@ export function ScanHistoryClient({ scan: initialScan }: { scan: Record<string, 
     setActionBusy(false);
   };
 
-  const stages = Object.entries(scan.stages ?? {});
+  const stages = orderedStages(scan.stages ?? {});
+  const active = scan.status === "running" || scan.status === "queued";
+  const cancelled = wasCancelled(scan);
+  const status = STATUS[cancelled ? "cancelled" : scan.status] ?? { label: scan.status, badge: "", dot: "bg-muted" };
+  const retries = scan.retry_count ?? 0;
+  const maxRetries = scan.max_retries ?? 3;
+  const canRetry = scan.status === "failed" && retries < maxRetries;
+  const failure = scan.error || scan.status === "failed" ? explainFailure(scan, stages) : null;
+
+  // A running scan's time keeps moving, so it is only shown in the browser.
+  const started = scan.started_at ? new Date(scan.started_at).getTime() : null;
+  const ended = scan.finished_at ? new Date(scan.finished_at).getTime() : scan.status === "running" && hydrated ? now : null;
+  const seconds = scan.duration_seconds ?? (started !== null && ended !== null ? Math.max(0, Math.round((ended - started) / 1000)) : null);
 
   return (
-    <section className="flex flex-col gap-6">
-      {/* Header and Controls */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span
-              className={`inline-block h-2.5 w-2.5 rounded-full ${
-                scan.status === "running"
-                  ? "bg-amber-400 animate-pulse"
-                  : scan.status === "done"
-                    ? "bg-emerald-400"
-                    : scan.status === "failed"
-                      ? "bg-rose-400"
-                      : "bg-blue-400"
-              }`}
-            />
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
-              Scan Execution Details
-            </p>
-          </div>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight">{scan.input}</h1>
-          <p className="mt-1 text-xs text-muted">
-            Mode: <strong className="text-foreground capitalize">{scan.mode}</strong> · Status:{" "}
-            <strong className="text-foreground capitalize">{scan.status}</strong> · Stage:{" "}
-            <span className="font-mono text-accent">{scan.stage ?? "waiting"}</span>
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {scan.status === "running" || scan.status === "queued" ? (
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={() => void cancelThisScan()}
-              className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
-            >
-              Cancel Scan
-            </button>
-          ) : null}
-
-          {scan.status === "failed" && (scan.retry_count ?? 0) < (scan.max_retries ?? 3) ? (
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={() => void retryThisScan()}
-              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
-            >
-              Retry Scan ({scan.retry_count ?? 0}/{scan.max_retries ?? 3})
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => downloadReport(scan, "json")}
-            className="rounded-md border border-border-strong px-3 py-1.5 text-xs text-muted hover:text-foreground"
-          >
-            Download JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => downloadReport(scan, "csv")}
-            className="rounded-md border border-accent/20 bg-accent/5 px-3 py-1.5 text-xs text-accent hover:bg-accent/15"
-          >
-            Download CSV Report
-          </button>
-        </div>
-      </div>
-
-      {actionMessage && (
-        <div className="rounded-lg border border-border-strong bg-surface px-3 py-2 text-xs text-muted-dim">
-          {actionMessage}
-        </div>
-      )}
-
-      {/* Heartbeat Warning Alert */}
-      {isStalled && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
-          <p className="font-bold uppercase tracking-wider text-rose-300">
-            ⚠ Worker Heartbeat Timeout Detected ({heartbeatAge}s ago)
-          </p>
-          <p className="mt-1">
-            The worker executing this scan has not reported a heartbeat for over 90 seconds. The VM worker process
-            may have encountered an Out-Of-Memory (OOM) kill or reboot. You can cancel and retry this scan using the controls above.
-          </p>
-        </div>
-      )}
-
-      {/* Stat Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        <div className="rounded-xl border border-border bg-surface p-3">
-          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Hosts Found</p>
-          <p className="mt-1 text-xl font-bold">{scan.hosts_discovered ?? 0}</p>
-        </div>
-        <div className="rounded-xl border border-border bg-surface p-3">
-          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Findings Created</p>
-          <p className="mt-1 text-xl font-bold text-rose-300">{scan.findings_created ?? 0}</p>
-        </div>
-        <div className="rounded-xl border border-border bg-surface p-3">
-          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Findings Updated</p>
-          <p className="mt-1 text-xl font-bold text-amber-300">{scan.findings_updated ?? 0}</p>
-        </div>
-        <div className="rounded-xl border border-border bg-surface p-3">
-          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Duration</p>
-          <p className="mt-1 text-xl font-bold">
-            {scan.duration_seconds ? (scan.duration_seconds < 60 ? `${scan.duration_seconds}s` : `${Math.floor(scan.duration_seconds / 60)}m ${scan.duration_seconds % 60}s`) : "—"}
-          </p>
-        </div>
-        <div className="rounded-xl border border-border bg-surface p-3">
-          <p className="text-[11px] uppercase tracking-widest text-muted-dim">Retries</p>
-          <p className="mt-1 text-xl font-bold">
-            {scan.retry_count ?? 0} / {scan.max_retries ?? 3}
-          </p>
-        </div>
-      </div>
-
-      {/* Per-Stage Progress and Timeline */}
-      <div className="rounded-xl border border-border bg-surface p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-          <div>
-            <h2 className="text-sm font-semibold">Stage Execution &amp; Duration Timeline</h2>
-            <p className="text-xs text-muted-dim">Telemetry captured per tool module execution</p>
-          </div>
-          <span className="text-xs text-muted-dim">
-            Heartbeat:{" "}
-            {scan.worker_heartbeat_at
-              ? <><LocalTime value={scan.worker_heartbeat_at} show="time" />{heartbeatAge !== null && hydrated ? ` (${heartbeatAge}s ago)` : ""}</>
-              : "not recorded"}
-          </span>
-        </div>
-
-        <div className="mt-4 space-y-2">
-          {stages.length ? (
-            stages.map(([name, stage]) => {
-              const isDone = stage.status === "done";
-              const isFailed = stage.status === "failed";
-              const isRunning = stage.status === "running";
-              return (
-                <div
-                  key={name}
-                  className="flex flex-wrap items-center justify-between rounded-lg border border-border bg-inset p-2.5 text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        isDone
-                          ? "bg-emerald-400"
-                          : isFailed
-                            ? "bg-rose-400"
-                            : isRunning
-                              ? "bg-amber-400 animate-pulse"
-                              : "bg-tint-strong"
-                      }`}
-                    />
-                    <span className="font-mono font-medium capitalize">{name}</span>
-                  </div>
-                  <div className="flex items-center gap-4 text-muted-dim">
-                    <span
-                      className={`font-semibold capitalize ${
-                        isDone
-                          ? "text-emerald-300"
-                          : isFailed
-                            ? "text-rose-300"
-                            : isRunning
-                              ? "text-amber-300"
-                              : "text-muted"
-                      }`}
-                    >
-                      {stage.status ?? "unknown"}
-                    </span>
-                    <span>{stage.at ? <LocalTime value={stage.at} show="time" /> : "—"}</span>
-                    {stage.duration !== undefined && <span>{stage.duration}s</span>}
-                  </div>
-                </div>
-              );
-            })
-          ) : (
-            <p className="text-xs text-muted-dim">No stage telemetry recorded yet.</p>
-          )}
-        </div>
-      </div>
-
-      {/* Live Log Streaming Section */}
-      <div className="rounded-xl border border-border bg-surface p-5">
-        <div className="flex items-center justify-between border-b border-border pb-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <h2 className="text-sm font-semibold">Live Worker Log Stream</h2>
-            </div>
-            <p className="text-xs text-muted-dim">
-              Real-time audit log stream from the scanning engine
-            </p>
-          </div>
-          <span className="font-mono text-xs text-muted-dim">{logs.length} entries</span>
-        </div>
-
-        <div className="mt-4 max-h-96 space-y-2 overflow-y-auto font-mono text-xs">
-          {logs.length ? (
-            logs.map((log, index) => (
-              <div
-                key={log.id ?? `${log.created_at}-${index}`}
-                className="flex items-start gap-3 rounded border border-border bg-inset p-2 leading-relaxed"
-              >
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[11px] uppercase font-bold tracking-wider ${
-                    log.level === "error"
-                      ? "bg-rose-500/20 text-rose-300"
-                      : log.level === "warning"
-                        ? "bg-amber-500/20 text-amber-300"
-                        : "bg-tint-strong text-muted"
-                  }`}
-                >
-                  {log.level ?? "info"}
-                </span>
-                {log.stage && (
-                  <span className="rounded bg-accent/10 px-1 py-0.5 text-[11px] font-semibold text-accent">
-                    [{log.stage}]
+    <div className="flex flex-col gap-4">
+      <Card glow>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-4">
+            <span className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-[20px] border border-border-strong bg-tint-strong text-accent sm:flex">
+              <Icon name="scan" size={28} strokeWidth={1.4} />
+            </span>
+            <div className="min-w-0">
+              <h1 className="break-all font-mono text-xl font-medium leading-tight sm:text-2xl">{scan.input}</h1>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className={`badge ${status.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />{status.label}</span>
+                <span className="badge">{MODE_LABELS[scan.mode] ?? scan.mode}</span>
+                {scan.status === "running" && (
+                  <span className="text-xs text-muted">
+                    {scan.stage ? <>Now at <span className="text-foreground">{stageLabel(scan.stage)}</span></> : "Starting"}
                   </span>
                 )}
-                <span className="flex-1 break-all text-foreground">{log.message}</span>
-                <span className="text-[11px] text-muted-dim shrink-0">
-                  <LocalTime value={log.created_at} show="time" />
-                </span>
               </div>
-            ))
-          ) : (
-            <p className="text-xs text-muted-dim">No log records streamed yet.</p>
-          )}
-        </div>
-      </div>
+              <p className="mt-2.5 text-xs text-muted">
+                {scan.requested_by_email ? `Requested by ${scan.requested_by_email}, ` : "Requested "}<LocalTime value={scan.created_at} />
+                {!active && scan.finished_at && <> · {cancelled ? "stopped" : scan.status === "failed" ? "failed" : "finished"} <LocalTime value={scan.finished_at} /></>}
+              </p>
+            </div>
+          </div>
 
-      {scan.error && (
-        <div className="rounded-xl border border-rose-500/25 bg-rose-500/5 p-4 text-xs text-rose-300">
-          <p className="font-bold">Error Details:</p>
-          <p className="mt-1 font-mono">{scan.error}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => downloadReport(scan, "json")} className="btn"><Icon name="download" size={15} /> JSON</button>
+            <button type="button" onClick={() => downloadReport(scan, "csv")} className="btn"><Icon name="download" size={15} /> CSV summary</button>
+            {active && (
+              <button type="button" disabled={actionBusy} onClick={() => void cancelThisScan()} className="btn btn-danger">
+                <Icon name="stop" size={15} /> Cancel scan
+              </button>
+            )}
+            {canRetry && (
+              <button type="button" disabled={actionBusy} onClick={() => void retryThisScan()} className="btn btn-accent">
+                <Icon name="refresh" size={15} /> Retry scan ({retries}/{maxRetries})
+              </button>
+            )}
+          </div>
         </div>
+
+        {actionMessage && (
+          <p role="status" className={`mt-4 text-sm ${actionMessage.ok ? "text-success" : "text-danger"}`}>{actionMessage.text}</p>
+        )}
+
+        <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-5 border-t border-border pt-5 sm:grid-cols-5">
+          <Stat label={scan.status === "running" ? "Running for" : "Duration"} value={seconds === null ? "—" : formatSeconds(seconds)} />
+          <Stat label="Hosts found" value={(scan.hosts_discovered ?? 0).toLocaleString()} />
+          <Stat label="New findings" value={(scan.findings_created ?? 0).toLocaleString()} />
+          <Stat label="Updated findings" value={(scan.findings_updated ?? 0).toLocaleString()} />
+          <Stat label="Retries used" value={`${retries} of ${maxRetries}`} />
+        </dl>
+      </Card>
+
+      {failure && (
+        <Card className={cancelled ? "" : "border-danger/40"} ariaLabel="Why this scan stopped">
+          <CardHeader
+            icon="findings"
+            title={failure.title}
+            sub={failure.text}
+            action={scan.status === "failed" && !canRetry ? <Link href="/console" className="btn btn-sm">Start a new scan</Link> : undefined}
+          />
+          {scan.error && !cancelled && (
+            <p className="tile mt-4 max-h-60 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-xs text-danger">{scan.error}</p>
+          )}
+          {scan.status === "failed" && (
+            <p className="mt-3 text-xs text-muted">
+              {canRetry ? "Retry runs every stage again from the start." : `All ${maxRetries} retries are used, so this scan cannot run again.`}
+            </p>
+          )}
+        </Card>
       )}
-    </section>
+
+      {isStalled && hydrated && (
+        <Card className="border-warning/40" ariaLabel="Worker not answering">
+          <CardHeader
+            icon="clock"
+            title={`The worker has been silent for ${formatSeconds(heartbeatAge ?? 0)}`}
+            sub="It should report every 15 seconds. The server may have run out of memory or restarted. Cancel this scan, then retry it."
+          />
+        </Card>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <Card>
+          <CardHeader
+            icon="pipeline"
+            title="Stages"
+            sub={
+              scan.worker_heartbeat_at
+                ? <>Worker last seen <LocalTime value={scan.worker_heartbeat_at} show="time" />{heartbeatAge !== null && hydrated ? ` (${formatSeconds(heartbeatAge)} ago)` : ""}</>
+                : "No worker signal recorded"
+            }
+            action={stages.length > 0 ? <span className="text-xs text-muted">{stages.length} {active ? "so far" : "stages"}</span> : undefined}
+          />
+          {stages.length ? (
+            <ol className="mt-4">
+              {stages.map(([id, stage], index) => <StageRow key={id} id={id} stage={stage} ended={!active} last={index === stages.length - 1} />)}
+            </ol>
+          ) : (
+            <Empty icon="pipeline" className="mt-4" title={active ? "No stages yet" : "No stages recorded"}>Each stage shows up here as soon as the worker starts it.</Empty>
+          )}
+        </Card>
+
+        <Card className="flex flex-col">
+          <CardHeader
+            icon="terminal"
+            title="Log"
+            sub="Newest first"
+            action={
+              <span className="flex items-center gap-2 text-xs text-muted">
+                {active && <span className="pulse-dot h-1.5 w-1.5 rounded-full bg-success text-success" />}
+                {active && "Live · "}{logs.length.toLocaleString()} {logs.length === 1 ? "line" : "lines"}
+              </span>
+            }
+          />
+          {logs.length ? (
+            // On wide screens the list is as tall as the stages beside it and scrolls inside.
+            <ol className="tile mt-4 max-h-96 divide-y divide-border overflow-y-auto font-mono text-xs leading-relaxed lg:h-0 lg:max-h-none lg:min-h-96 lg:grow" tabIndex={0} aria-label="Log lines">
+              {logs.map((log, index) => (
+                <li key={log.id ?? `${log.created_at}-${index}`} className="flex flex-wrap items-baseline gap-x-3 px-3 py-2 sm:flex-nowrap">
+                  <span className="w-[84px] shrink-0 text-[11px] text-muted-dim"><LocalTime value={log.created_at} show="time" /></span>
+                  <span className={`w-14 shrink-0 ${LEVEL_TEXT[log.level ?? "info"] ?? "text-muted"}`}>{log.level ?? "info"}</span>
+                  {log.stage && <span className="shrink-0 text-accent xl:w-36">{log.stage}</span>}
+                  <span className="min-w-0 basis-full break-words [overflow-wrap:anywhere] sm:flex-1 sm:basis-0">{log.message}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <Empty icon="terminal" className="mt-4 flex-1" title={active ? "No log lines yet" : "No log lines"}>The worker writes a line each time a stage starts or ends.</Empty>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col-reverse justify-end gap-1.5">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="numeral text-[26px]">{value}</dd>
+    </div>
+  );
+}
+
+function StageIcon({ status }: { status?: string }) {
+  if (status === "done" || status === "failed" || status === "running") return <ScanStatusIcon status={status} />;
+  if (status === "stopped") return <ScanStatusIcon status="failed" />;
+  if (status === "refused") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-warning/20 text-warning"><Icon name="lock" size={12} strokeWidth={2.2} /></span>;
+  if (status === "skipped") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-tint-strong text-muted"><Icon name="minus" size={12} strokeWidth={2.2} /></span>;
+  return <ScanStatusIcon status="queued" />;
+}
+
+const STAGE_STATUS: Record<string, { label: string; className: string }> = {
+  done: { label: "Done", className: "text-muted" },
+  running: { label: "Running", className: "text-warning" },
+  failed: { label: "Failed", className: "text-danger" },
+  stopped: { label: "Did not finish", className: "text-danger" },
+  skipped: { label: "Skipped", className: "text-muted-dim" },
+  refused: { label: "Not allowed", className: "text-warning" },
+};
+
+function StageRow({ id, stage, ended, last }: { id: string; stage: StageInfo; ended: boolean; last: boolean }) {
+  // A stage still marked "running" after the scan ended never finished.
+  const state = ended && stage.status === "running" ? "stopped" : stage.status;
+  const status = STAGE_STATUS[state ?? ""] ?? { label: state ?? "Unknown", className: "text-muted" };
+  const count = stageCount(stage);
+  const problem = [stage.error, stage.warning].find((note) => typeof note === "string") as string | undefined;
+  const reason = typeof stage.detail === "string" ? stage.detail : undefined;
+  return (
+    <li className="relative flex gap-3 pb-3.5 last:pb-0">
+      {!last && <span aria-hidden className="absolute bottom-0.5 left-[10.5px] top-[25px] w-px bg-border-strong" />}
+      <StageIcon status={state} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="min-w-0 text-[13px] font-medium leading-[22px]" title={id}>{stageLabel(id)}</p>
+          <p className="shrink-0 text-xs tabular-nums text-muted-dim">
+            {stage.duration !== undefined && <span className="text-muted">{stage.duration}s · </span>}
+            {stage.at ? <LocalTime value={stage.at} show="time" /> : "—"}
+          </p>
+        </div>
+        <p className="text-xs text-muted">
+          <span className={status.className}>{status.label}</span>
+          {count && ` · ${count}`}
+          {reason && ` · ${reason}`}
+        </p>
+        {problem && <p className={`mt-0.5 break-words text-xs ${stage.status === "failed" ? "text-danger" : "text-warning"}`}>{problem}</p>}
+      </div>
+    </li>
   );
 }

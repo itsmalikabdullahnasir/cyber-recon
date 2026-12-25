@@ -1,194 +1,114 @@
 "use client";
 
-import { useState } from "react";
+import { LookupPanel, postJson } from "@/components/tools/LookupPanel";
+import { Answer, CheckList, Details, Facts, Note, Raw, Verdict } from "@/components/tools/results";
 
-function useInfra() {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function query(service: string, target: string) {
-    setLoading(true); setError(null);
-    try {
-      const res = await fetch("/api/infra", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ service, target }),
-      });
-      const data = await res.json();
-      if (!res.ok) { setError(data.error); setLoading(false); return null; }
-      setLoading(false);
-      return data.data;
-    } catch { setError("Network error"); setLoading(false); return null; }
-  }
-  return { query, loading, error };
-}
+type PanelProps = { defaultTarget?: string };
+
+const infra = <T,>(service: string) => async (target: string): Promise<T | null> =>
+  (await postJson("/api/infra", { service, target })).data;
 
 /* ─── BGP / ASN LOOKUP ─── */
-export function BgpPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useInfra();
+type BgpAnswer = {
+  ip?: string; hostname?: string; city?: string; region?: string; country?: string;
+  loc?: string; org?: string; postal?: string; timezone?: string;
+};
 
-  async function run() {
-    if (!target.trim()) return;
-    const data = await query("bgp", target.trim());
-    if (data) setResult(data);
-  }
-
+export function BgpPanel({ defaultTarget }: PanelProps) {
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">🌍 BGP / ASN Lookup</h3>
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="IP address" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 animate-fade-in">
-          {[
-            ["IP", result.ip],
-            ["Hostname", result.hostname],
-            ["City", result.city],
-            ["Region", result.region],
-            ["Country", result.country],
-            ["Coordinates", result.loc],
-            ["Org / ASN", result.org],
-            ["Postal", result.postal],
-            ["Timezone", result.timezone],
-          ].filter(([, v]) => v).map(([label, value]) => (
-            <div key={label} className="rounded-md bg-inset px-3 py-2">
-              <p className="text-[11px] uppercase text-muted-dim">{label}</p>
-              <p className="text-xs font-medium break-all">{value}</p>
-            </div>
-          ))}
-        </div>
+    <LookupPanel
+      icon="pipeline" title="BGP and ASN" about="The network an IP address belongs to, and where it is"
+      kind="ip" defaultTarget={defaultTarget} request={infra<BgpAnswer>("bgp")}
+    >
+      {(data) => (
+        <Facts
+          rows={[
+            ["IP address", data.ip],
+            ["Hostname", data.hostname],
+            ["Organization / ASN", data.org],
+            ["City", data.city],
+            ["Region", data.region],
+            ["Country", data.country],
+            ["Coordinates", data.loc],
+            ["Postal code", data.postal],
+            ["Time zone", data.timezone],
+          ]}
+        />
       )}
-    </div>
+    </LookupPanel>
   );
 }
 
 /* ─── CDN DETECTION ─── */
-export function CdnPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useInfra();
+type CdnAnswer = {
+  server: string | null; poweredBy: string | null;
+  cdns?: { name: string; evidence: string }[]; headers?: { [name: string]: string };
+};
 
-  async function run() {
-    if (!target.trim()) return;
-    const data = await query("cdn", target.trim());
-    if (data) setResult(data);
-  }
-
+export function CdnPanel({ defaultTarget }: PanelProps) {
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">📡 CDN Detection</h3>
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">{loading ? "..." : "Detect"}</button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-2 animate-fade-in">
-          {result.server && <div className="text-xs text-muted-dim">Server: <span className="font-mono">{result.server}</span></div>}
-          {result.poweredBy && <div className="text-xs text-muted-dim">X-Powered-By: <span className="font-mono">{result.poweredBy}</span></div>}
-          {result.cdns?.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              {result.cdns.map((c: any, i: number) => (
-                <div key={i} className="flex items-center gap-2 rounded-lg border border-accent/10 bg-accent/5 px-3 py-2">
-                  <span className="h-2 w-2 rounded-full bg-accent" />
-                  <span className="text-sm font-medium">{c.name}</span>
-                  <span className="ml-auto text-[11px] text-muted-dim">{c.evidence}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="rounded-lg border border-border bg-inset px-3 py-2 text-xs text-muted">No CDN detected — direct server</div>
-          )}
-          {result.headers && (
-            <details className="rounded-lg border border-border bg-inset">
-              <summary className="cursor-pointer px-3 py-2 text-[11px] text-muted-dim">Raw headers</summary>
-              <pre className="max-h-32 overflow-auto px-3 pb-2 font-mono text-[11px] text-muted">
-                {JSON.stringify(result.headers, null, 2)}
-              </pre>
-            </details>
-          )}
-        </div>
+    <LookupPanel
+      icon="server" title="CDN detection" about="Whether a content network sits in front of the server"
+      kind="domain" defaultTarget={defaultTarget} request={infra<CdnAnswer>("cdn")}
+      verdict={({ cdns }) => <Verdict level="none">{cdns?.length ? "CDN found" : "No CDN detected"}</Verdict>}
+    >
+      {({ server, poweredBy, cdns = [], headers }) => (
+        <>
+          {cdns.length > 0
+            ? <CheckList checks={cdns.map((cdn) => ({ label: cdn.name, detail: `Seen in: ${cdn.evidence}`, level: "none", word: "CDN" }))} />
+            : <Note>No sign of a CDN, so this looks like a direct server.</Note>}
+          <Facts rows={[["Server", server], ["X-Powered-By", poweredBy]]} />
+          {headers && <Raw value={headers} label="Raw headers" />}
+        </>
       )}
-    </div>
+    </LookupPanel>
   );
 }
 
 /* ─── IP NETBLOCKS ─── */
-export function NetblocksPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useInfra();
-
-  async function run() {
-    if (!target.trim()) return;
-    const data = await query("netblocks", target.trim());
-    if (data) setResult(data);
-  }
-
+export function NetblocksPanel({ defaultTarget }: PanelProps) {
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">📦 IP Netblocks</h3>
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="IP address" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-2 animate-fade-in">
-          <pre className="max-h-48 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
-      )}
-    </div>
+    <LookupPanel
+      icon="grid" title="IP netblocks" about="The address ranges the IP is part of, and who holds them"
+      kind="ip" defaultTarget={defaultTarget} request={infra<object>("netblocks")}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── DOMAIN HISTORY ─── */
-export function HistoryPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useInfra();
+type HistoryAnswer = {
+  WhoisRecord?: {
+    registrarName?: string; createdDate?: string; expiresDate?: string; updatedDate?: string;
+    registrant?: { name?: string; organization?: string; country?: string }; nameServers?: unknown;
+  };
+};
 
-  async function run() {
-    if (!target.trim()) return;
-    const data = await query("history", target.trim());
-    if (data) setResult(data);
-  }
-
-  const whois = result?.WhoisRecord;
-
+export function HistoryPanel({ defaultTarget }: PanelProps) {
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">📜 Domain History</h3>
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {whois && (
-        <div className="flex flex-col gap-2 animate-fade-in">
-          {[
-            ["Registrar", whois.registrarName],
-            ["Created", whois.createdDate],
-            ["Expires", whois.expiresDate],
-            ["Updated", whois.updatedDate],
-            ["Registrant", whois.registrant?.name],
-            ["Organization", whois.registrant?.organization],
-            ["Country", whois.registrant?.country],
-            ["Name Servers", whois.nameServers?.join?.(", ")],
-          ].filter(([, v]) => v).map(([label, value]) => (
-            <div key={label} className="flex justify-between rounded-md bg-inset px-3 py-2 text-xs">
-              <span className="text-muted-dim">{label}</span>
-              <span className="text-right font-medium">{String(value).slice(0, 80)}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    <LookupPanel
+      icon="clock" title="Domain history" about="Registration dates, registrar and owner on record"
+      kind="domain" defaultTarget={defaultTarget} request={infra<HistoryAnswer>("history")}
+    >
+      {(data) => {
+        const record = data.WhoisRecord;
+        return (
+          <Details
+            raw={data}
+            rows={[
+              ["Registrar", record?.registrarName],
+              ["Created", record?.createdDate],
+              ["Expires", record?.expiresDate],
+              ["Updated", record?.updatedDate],
+              ["Registrant", record?.registrant?.name],
+              ["Organization", record?.registrant?.organization],
+              ["Country", record?.registrant?.country],
+              ["Name servers", record?.nameServers],
+            ]}
+          />
+        );
+      }}
+    </LookupPanel>
   );
 }

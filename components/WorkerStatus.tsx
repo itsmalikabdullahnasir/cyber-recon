@@ -10,7 +10,7 @@ export function WorkerStatus() {
     <Link
       href="/operations"
       title={state?.error ?? (state?.ok ? `Answered in ${state.latencyMs ?? "—"} ms · ${state.pending ?? 0} scans waiting or running` : label)}
-      className="btn hidden lg:inline-flex"
+      className="btn hidden md:inline-flex"
     >
       <span className={`h-2 w-2 rounded-full ${state?.ok ? "bg-success" : state === null ? "bg-muted-dim" : "bg-danger"}`} />
       {label}

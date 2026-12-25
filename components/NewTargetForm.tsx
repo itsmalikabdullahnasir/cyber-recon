@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { Scope, TargetStatus, Priority } from "@/lib/types";
@@ -10,8 +10,25 @@ import {
   METHODOLOGY_PRESETS,
 } from "@/lib/types";
 import Link from "next/link";
+import { Card, CardHeader } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
+import { categoryIcon } from "@/components/ui/category";
 
 const CATEGORIES = Object.keys(CATEGORY_ICONS);
+const LABEL = "flex min-w-0 flex-col gap-1.5 text-xs text-muted";
+
+/** A titled group of fields: heading and hint on the left, fields on the right. */
+function Group({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={title} className="grid gap-4 border-t border-border py-6 md:grid-cols-[200px_1fr] md:gap-8">
+      <div>
+        <h2 className="text-sm font-medium">{title}</h2>
+        <p className="mt-1 text-xs text-muted">{hint}</p>
+      </div>
+      <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">{children}</div>
+    </div>
+  );
+}
 
 export function NewTargetForm() {
   const [name, setName] = useState("");
@@ -62,185 +79,93 @@ export function NewTargetForm() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-8">
-      <div>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-xs text-muted hover:text-foreground"
-        >
-          ← Back to dashboard
-        </Link>
-        <h1 className="mt-3 text-xl font-bold tracking-tight">New target</h1>
-        <p className="mt-1 text-xs text-muted">
-          Add a new system to your recon workspace
-        </p>
-      </div>
+    <Card order={0} className="mx-auto w-full max-w-4xl sm:p-6">
+      <CardHeader icon="target" title="New target" as="h1" sub="Add a system to your workspace. Its hosts, scans and findings are kept together." />
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-        {/* Category selection */}
-        <div className="flex flex-col gap-2">
-          <label className="text-xs font-medium text-muted">Category</label>
-          <div className="flex flex-wrap gap-2">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategory(cat)}
-                className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-all ${
-                  category === cat
-                    ? "border-accent/30 bg-accent/10 text-accent"
-                    : "border-border bg-surface text-muted hover:border-border-strong hover:text-foreground"
-                }`}
-              >
-                <span>{CATEGORY_ICONS[cat]}</span>
-                {cat}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Basic info */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted">
-              Name <span className="text-red-400">*</span>
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Bahria University"
-              autoFocus
-              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted">Domain</label>
-            <input
-              type="text"
-              value={domain}
-              onChange={(e) => setDomain(e.target.value)}
-              placeholder="e.g. bahria.edu.pk"
-              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-muted">IP range</label>
-          <input
-            type="text"
-            value={ipRange}
-            onChange={(e) => setIpRange(e.target.value)}
-            placeholder="e.g. 192.0.2.0/24, 10.0.0.1-10.0.0.254"
-            className="rounded-lg border border-border bg-surface px-4 py-2.5 font-mono text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-muted">
-            Description / Scope notes
+      <form onSubmit={handleSubmit} className="mt-6">
+        <Group title="System" hint="What it is and where it lives">
+          <label className={LABEL}>
+            <span>Name <span className="text-danger">*</span></span>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Bahria University" aria-required="true" autoFocus className="field" />
           </label>
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="What is the scope of this engagement? What's in bounds?"
-            rows={3}
-            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
-          />
-        </div>
+          <label className={LABEL}>
+            Domain
+            <input type="text" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="e.g. bahria.edu.pk" className="field font-mono" />
+          </label>
+          <label className={`${LABEL} sm:col-span-2`}>
+            IP range
+            <input type="text" value={ipRange} onChange={(e) => setIpRange(e.target.value)} placeholder="e.g. 192.0.2.0/24, 10.0.0.1-10.0.0.254" className="field font-mono" />
+          </label>
+          <div className="flex flex-col gap-1.5 sm:col-span-2">
+            <span className="text-xs text-muted">Category</span>
+            <div className="-mx-1 flex flex-wrap gap-1.5" role="group" aria-label="Category">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={category === cat}
+                  data-active={category === cat}
+                  onClick={() => setCategory(cat)}
+                  className="seg-item inline-flex min-h-[34px] items-center gap-2"
+                >
+                  <Icon name={categoryIcon(cat)} size={15} />
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+        </Group>
 
-        {/* Status and scope */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted">Scope</label>
-            <select
-              value={scope}
-              onChange={(e) => setScope(e.target.value as Scope)}
-              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
-            >
+        <Group title="Scope" hint="What you are allowed to test">
+          <label className={LABEL}>
+            Scope
+            <select value={scope} onChange={(e) => setScope(e.target.value as Scope)} className="field">
               <option>In Scope</option>
               <option>Out of Scope</option>
             </select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted">Status</label>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as TargetStatus)}
-              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
-            >
+          </label>
+          <label className={`${LABEL} sm:col-span-2`}>
+            Scope notes
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What is in bounds for this engagement, and what is not?" rows={3} className="field" />
+          </label>
+        </Group>
+
+        <Group title="Engagement" hint="How the work is planned">
+          <label className={LABEL}>
+            Status
+            <select value={status} onChange={(e) => setStatus(e.target.value as TargetStatus)} className="field">
               {TARGET_STATUSES.map((value) => <option key={value}>{value}</option>)}
             </select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted">Priority</label>
-            <select
-              value={priority}
-              onChange={(e) => setPriority(e.target.value as Priority)}
-              className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
-            >
+          </label>
+          <label className={LABEL}>
+            Priority
+            <select value={priority} onChange={(e) => setPriority(e.target.value as Priority)} className="field">
               <option>None</option>
               <option>Low</option>
               <option>Medium</option>
               <option>High</option>
               <option>Critical</option>
             </select>
-          </div>
-        </div>
-
-        {/* Methodology */}
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-muted">
-            Methodology / Framework
           </label>
-          <select
-            value={methodology}
-            onChange={(e) => setMethodology(e.target.value)}
-            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none focus:border-accent/30"
-          >
-            <option value="">Select methodology...</option>
-            {METHODOLOGY_PRESETS.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </div>
+          <label className={LABEL}>
+            Methodology
+            <select value={methodology} onChange={(e) => setMethodology(e.target.value)} className="field">
+              <option value="">None chosen</option>
+              {METHODOLOGY_PRESETS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>
+          <label className={LABEL}>
+            Owner
+            <input type="text" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="e.g. You" className="field" />
+          </label>
+        </Group>
 
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-muted">Owner</label>
-          <input
-            type="text"
-            value={owner}
-            onChange={(e) => setOwner(e.target.value)}
-            placeholder="e.g. You"
-            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-sm outline-none transition-colors focus:border-accent/30 focus:bg-surface-hover"
-          />
-        </div>
-
-        {error && (
-          <div className="rounded-lg bg-red-500/10 px-4 py-2.5 text-xs text-red-400">
-            {error}
-          </div>
-        )}
-
-        <div className="flex gap-3">
-          <button
-            type="submit"
-            disabled={loading}
-            className="rounded-lg bg-accent px-6 py-2.5 text-sm font-medium text-black transition-colors hover:bg-accent-dim disabled:opacity-50"
-          >
-            {loading ? "Creating..." : "Create target"}
-          </button>
-          <Link
-            href="/"
-            className="rounded-lg border border-border px-6 py-2.5 text-sm text-muted transition-colors hover:border-border-strong hover:text-foreground"
-          >
-            Cancel
-          </Link>
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border pt-5">
+          {error && <p role="alert" className="mr-auto text-[13px] text-danger max-sm:w-full">{error}</p>}
+          <Link href="/" className="btn">Cancel</Link>
+          <button type="submit" disabled={loading} className="btn btn-accent">{loading ? "Creating…" : "Create target"}</button>
         </div>
       </form>
-    </div>
+    </Card>
   );
 }
