@@ -22,6 +22,8 @@ export type DashboardInitial = {
   scanActivity: ActivityPoint[];
   scanActivity24h: ActivityPoint[];
   targetStats: TargetStats[];
+  /** Set when the page could not load all of its data. */
+  error: string | null;
 };
 
 /** What the get_dashboard_data() database function returns. */

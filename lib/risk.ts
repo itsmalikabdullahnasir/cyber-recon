@@ -1,6 +1,22 @@
 import type { Host, Finding } from "@/lib/types";
 
-// Severity weights — higher severities dominate (Critical >> High > Medium > Low).
+/** Nobody has to act on a finding in one of these states. Everything else is open. */
+export const CLOSED_STATUSES = ["Fixed", "False Positive", "Accepted Risk"];
+export const OPEN_STATUSES = ["New", "Confirmed", "Reported"];
+export const isOpen = (finding: { status: string }) => !CLOSED_STATUSES.includes(finding.status);
+
+/**
+ * A CVE matched only by the version a server prints about itself. It may be
+ * patched or not reachable, so it is a hint until somebody confirms it.
+ */
+export function isVersionMatch(finding: { source?: string | null; status?: string; verification?: string | null }) {
+  return finding.source === "cve-local" && finding.verification !== "confirmed" && finding.status !== "Confirmed";
+}
+
+/** On CISA's list of vulnerabilities that attackers are known to use. */
+export const isKnownExploited = (finding: { tags?: string[] | null }) => Boolean(finding.tags?.includes("kev"));
+
+// Severity weights: higher severities dominate (Critical >> High > Medium > Low).
 export const SEV_WEIGHT: Record<string, number> = {
   Critical: 40,
   High: 20,
@@ -9,25 +25,23 @@ export const SEV_WEIGHT: Record<string, number> = {
   Info: 0,
 };
 
-// Single 0–100 risk score for a scan (or a whole group), weighted by FINDINGS
-// and combined with the worst host's machine-computed risk_score.
-//
-// Formula (documented so the number is explainable):
-//   findingScore = min(100, Σ SEV_WEIGHT[severity])   // Critical=40 … Info=0, capped
-//   hostScore    = max(host.risk_score ?? 0)           // worst host, already 0–100
-//   score        = round(0.5 * hostScore + 0.5 * findingScore)   // clamped 0–100
-//
-// A single Critical finding (40) + one High (20) → findingScore 60; two Criticals
-// saturate toward the cap. Hosts contribute the other half so a high-risk host with
-// no findings yet still registers.
+/** What one finding adds: closed ones nothing, unconfirmed version matches as Low. */
+function weight(finding: Finding) {
+  if (!isOpen(finding)) return 0;
+  const full = SEV_WEIGHT[finding.severity] ?? 0;
+  return isVersionMatch(finding) && !isKnownExploited(finding) ? Math.min(full, SEV_WEIGHT.Low) : full;
+}
+
+// Single 0-100 risk score for a scan (or a whole group):
+//   findingScore = min(100, sum of weights of the open findings)
+//   hostScore    = the worst host's own risk score, already 0-100
+//   score        = the higher of the two
+// Either part can reach the top alone: a dangling subdomain has no host, and
+// three critical findings on it must not read as "Medium".
 export function scanRiskScore(hosts: Host[], findings: Finding[]): number {
-  if (hosts.length === 0 && findings.length === 0) return 0;
-  const findingScore = Math.min(
-    100,
-    findings.reduce((sum, f) => sum + (SEV_WEIGHT[f.severity] ?? 0), 0),
-  );
-  const hostScore = hosts.reduce((max, h) => Math.max(max, h.risk_score ?? 0), 0);
-  return Math.max(0, Math.min(100, Math.round(0.5 * hostScore + 0.5 * findingScore)));
+  const findingScore = Math.min(100, findings.reduce((sum, finding) => sum + weight(finding), 0));
+  const hostScore = hosts.reduce((max, host) => Math.max(max, host.risk_score ?? 0), 0);
+  return Math.max(findingScore, Math.min(100, hostScore));
 }
 
 export type RiskTier = { label: string; dot: string; tile: string };

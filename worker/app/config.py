@@ -13,6 +13,16 @@ def _bool(name: str, default: bool) -> bool:
     return os.environ.get(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
 
 
+# Templates that try passwords. This platform never does that, so no .env value
+# can switch them back on.
+NEVER_TAGS = ("default-login", "brute-force", "bruteforce")
+
+
+def _exclude_tags() -> str:
+    tags = [t.strip() for t in os.environ.get("NUCLEI_EXCLUDE_TAGS", "dos,fuzz,intrusive").split(",") if t.strip()]
+    return ",".join(dict.fromkeys([*tags, *NEVER_TAGS]))
+
+
 def _required(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
@@ -31,6 +41,10 @@ class Settings:
     nvd_api_key: str = field(default_factory=lambda: os.environ.get("NVD_API_KEY", "").strip())
     # Optional Discord webhook for scan alerts (failures, high/critical findings). Empty = off.
     discord_webhook_url: str = field(default_factory=lambda: os.environ.get("DISCORD_WEBHOOK_URL", "").strip())
+
+    # Only the systemd unit sets RUN_POLLER=1. Any other copy of the worker (a
+    # smoke test, a laptop) serves the API but never touches the scan queue.
+    run_poller: bool = field(default_factory=lambda: _bool("RUN_POLLER", False))
 
     # Tool binaries. Full paths so the service never depends on ~/.bashrc.
     subfinder_bin: str = field(default_factory=lambda: os.environ.get("SUBFINDER_BIN", "/home/ubuntu/.pdtm/go/bin/subfinder"))
@@ -73,27 +87,49 @@ class Settings:
     enable_dns_zone: bool = field(default_factory=lambda: _bool("ENABLE_DNS_ZONE", True))
     enable_api_security: bool = field(default_factory=lambda: _bool("ENABLE_API_SECURITY", True))
     enable_open_redirect: bool = field(default_factory=lambda: _bool("ENABLE_OPEN_REDIRECT", True))
+    enable_js_surface: bool = field(default_factory=lambda: _bool("ENABLE_JS_SURFACE", True))
+    enable_tls_cert: bool = field(default_factory=lambda: _bool("ENABLE_TLS_CERT", True))
+    enable_crawler: bool = field(default_factory=lambda: _bool("ENABLE_CRAWLER", True))
+    enable_ipv6: bool = field(default_factory=lambda: _bool("ENABLE_IPV6", True))
+    enable_cloud_storage: bool = field(default_factory=lambda: _bool("ENABLE_CLOUD_STORAGE", True))
+    enable_service_exposure: bool = field(default_factory=lambda: _bool("ENABLE_SERVICE_EXPOSURE", True))
+    enable_validator: bool = field(default_factory=lambda: _bool("ENABLE_VALIDATOR", True))
+    enable_change_monitor: bool = field(default_factory=lambda: _bool("ENABLE_CHANGE_MONITOR", True))
 
-    # feroxbuster intensity (conservative defaults for the 1 GB box).
+    # feroxbuster intensity. Polite on purpose: other tools hit the same server.
     ferox_threads: int = field(default_factory=lambda: _int("FEROX_THREADS", 10))
-    ferox_rate_limit: int = field(default_factory=lambda: _int("FEROX_RATE_LIMIT", 50))
+    ferox_rate_limit: int = field(default_factory=lambda: _int("FEROX_RATE_LIMIT", 30))
     ferox_depth: int = field(default_factory=lambda: _int("FEROX_DEPTH", 1))
     ferox_max_results: int = field(default_factory=lambda: _int("FEROX_MAX_RESULTS", 200))
     ferox_status: str = field(default_factory=lambda: os.environ.get("FEROX_STATUS", "200,204,301,302,307,401,403,405,500"))
 
-    # Parallelism. MAX_TOOLS caps external programs across all running scans.
+    # Parallelism. MAX_TOOLS caps external programs across all running scans;
+    # nuclei and Chromium count as two.
     scan_concurrency: int = field(default_factory=lambda: max(1, _int("SCAN_CONCURRENCY", 2)))
     host_parallel: int = field(default_factory=lambda: max(1, _int("HOST_PARALLEL", 4)))
     parallel_stages: bool = field(default_factory=lambda: _bool("PARALLEL_STAGES", True))
-    max_tools: int = field(default_factory=lambda: max(1, _int("MAX_TOOLS", 6)))
-    nuclei_rate: int = field(default_factory=lambda: _int("NUCLEI_RATE", 50))
-    nuclei_concurrency: int = field(default_factory=lambda: _int("NUCLEI_CONCURRENCY", 25))
+    max_tools: int = field(default_factory=lambda: max(1, _int("MAX_TOOLS", 4)))
+    nuclei_rate: int = field(default_factory=lambda: _int("NUCLEI_RATE", 30))
+    nuclei_concurrency: int = field(default_factory=lambda: _int("NUCLEI_CONCURRENCY", 15))
 
     # Resource limits.
-    queue_max: int = field(default_factory=lambda: _int("QUEUE_MAX", 5))
     max_subdomains: int = field(default_factory=lambda: _int("MAX_SUBDOMAINS", 500))
     max_heavy_hosts: int = field(default_factory=lambda: _int("MAX_HEAVY_HOSTS", 20))
     cve_max_per_product: int = field(default_factory=lambda: _int("CVE_MAX_PER_PRODUCT", 10))
+
+    # Time budget of a whole scan, minutes. A tool gets the smaller of its own
+    # timeout and what is left; stages that no longer fit are skipped and say so.
+    passive_deadline_min: int = field(default_factory=lambda: _int("PASSIVE_DEADLINE_MIN", 20))
+    full_deadline_min: int = field(default_factory=lambda: _int("FULL_DEADLINE_MIN", 120))
+    # An address port-scanned less than this many hours ago is not scanned again. 0 = always scan.
+    nmap_fresh_hours: int = field(default_factory=lambda: _int("NMAP_FRESH_HOURS", 24))
+    # Disk: scan folders older than this go; no scan starts below MIN_FREE_GB;
+    # a tool that writes more than MAX_OUTPUT_MB is stopped.
+    results_keep_days: int = field(default_factory=lambda: _int("RESULTS_KEEP_DAYS", 14))
+    min_free_gb: float = field(default_factory=lambda: float(os.environ.get("MIN_FREE_GB", "2")))
+    max_output_mb: int = field(default_factory=lambda: _int("MAX_OUTPUT_MB", 200))
+    # Monitors add no scans while more than this many are waiting.
+    schedule_queue_cap: int = field(default_factory=lambda: _int("SCHEDULE_QUEUE_CAP", 200))
 
     # Per-command timeouts, seconds.
     subfinder_timeout: int = field(default_factory=lambda: _int("SUBFINDER_TIMEOUT", 600))
@@ -117,7 +153,7 @@ class Settings:
     httpx_asn: bool = field(default_factory=lambda: _bool("HTTPX_ASN", True))
     nmap_top_ports: int = field(default_factory=lambda: _int("NMAP_TOP_PORTS", 1000))
     nuclei_severity: str = field(default_factory=lambda: os.environ.get("NUCLEI_SEVERITY", "low,medium,high,critical"))
-    nuclei_exclude_tags: str = field(default_factory=lambda: os.environ.get("NUCLEI_EXCLUDE_TAGS", "dos,fuzz,intrusive"))
+    nuclei_exclude_tags: str = field(default_factory=_exclude_tags)
 
     def tool_env(self) -> dict[str, str]:
         """Minimal, explicit environment for child processes."""

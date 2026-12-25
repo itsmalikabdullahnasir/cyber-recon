@@ -32,6 +32,9 @@ begin
                     and r.qual = w.qual and r.roles = w.roles)
   loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
+    execute format('drop policy if exists %I on public.%I', p.policyname || ' (insert)', p.tablename);
+    execute format('drop policy if exists %I on public.%I', p.policyname || ' (update)', p.tablename);
+    execute format('drop policy if exists %I on public.%I', p.policyname || ' (delete)', p.tablename);
     execute format('create policy %I on public.%I for insert to %s with check (%s)',
                    p.policyname || ' (insert)', p.tablename, p.role_list, p.with_check);
     execute format('create policy %I on public.%I for update to %s using (%s) with check (%s)',
@@ -44,7 +47,14 @@ $$;
 
 -- 4. Pin the search path; keep the event-trigger helper off the public API.
 alter function public.recon_is_admin() set search_path = public;
-revoke execute on function public.rls_auto_enable() from public, anon, authenticated;
+do $$
+begin
+  -- Only the hosted project has this helper.
+  if to_regprocedure('public.rls_auto_enable()') is not null then
+    revoke execute on function public.rls_auto_enable() from public, anon, authenticated;
+  end if;
+end;
+$$;
 
 -- 5. Comments were readable by any signed-in user who knew a group id.
 create or replace function public.get_finding_comments(p_group_id text default null)

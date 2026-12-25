@@ -53,6 +53,20 @@ function isPublicV6(ip: string): boolean {
   return true;
 }
 
+/** False for private, loopback, link-local, metadata, documentation and other special ranges. */
+export function isPublicIp(ip: string): boolean {
+  return ip.includes(":") ? isPublicV6(ip) : !isPrivateV4(ip);
+}
+
+/** One spelling per address or name: "2606:4700:0:0::1" and "bücher.example" as the worker writes them. */
+function canonicalHost(host: string): string | null {
+  try {
+    return new URL(`http://${host}/`).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return null;
+  }
+}
+
 /** People paste addresses from the browser: keep only the host of a URL or host:port. */
 function stripUrl(raw: string): string {
   let v = raw.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/)[0].replace(/^[^@]*@/, "");
@@ -63,14 +77,17 @@ function stripUrl(raw: string): string {
 
 export function parseTarget(raw: string): { kind: TargetKind; value: string } | null {
   if (typeof raw !== "string") return null;
-  const value = stripUrl(raw).toLowerCase().replace(/\.$/, "");
+  // "203.0.113.0/24" is a network, not the address before the slash.
+  if (/^[^/]+\/\d{1,3}$/.test(raw.trim()) && ipBytes(raw.trim().split("/")[0])) return null;
+  let value = stripUrl(raw).toLowerCase().replace(/\.$/, "");
+  if (/[^\x00-\x7f]/.test(value)) value = canonicalHost(value) ?? "";
   if (!value || value.length > 253) return null;
 
   if (/^[0-9.]+$/.test(value)) {
     return isPrivateV4(value) ? null : { kind: "ip", value };
   }
   if (value.includes(":") && /^[0-9a-f:]+$/.test(value)) {
-    return isPublicV6(value) ? { kind: "ip", value } : null;
+    return isPublicV6(value) ? { kind: "ip", value: canonicalHost(`[${value}]`) ?? value } : null;
   }
 
   const labels = value.split(".");

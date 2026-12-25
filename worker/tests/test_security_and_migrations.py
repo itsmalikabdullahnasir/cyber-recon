@@ -1,145 +1,72 @@
-import os
+"""The migrations, read as text: order, safety of the functions, and that they
+offer what the worker calls. Behaviour in the database itself is not tested here."""
+
+import inspect
 import re
 from pathlib import Path
+
 import pytest
+from test_worker import FakeDB, _bare_pipeline
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "supabase" / "migrations"
+FILES = sorted(MIGRATIONS_DIR.glob("*.sql"))
+SQL = {f.name: f.read_text(encoding="utf-8") for f in FILES}
+FUNCTION = re.compile(r"create or replace function\s+(?:public\.)?(\w+)\s*\((.*?)\)\s*returns(.*?)\bas\s+(\$\w*\$)(.*?)\4", re.I | re.S)
 
 
-def test_migrations_naming_and_sequence():
-    """Ensure all migrations in supabase/migrations follow timestamp ordering with valid SQL."""
-    assert MIGRATIONS_DIR.exists(), f"Migrations dir {MIGRATIONS_DIR} not found"
-    files = sorted([f.name for f in MIGRATIONS_DIR.glob("*.sql")])
-    assert len(files) >= 20, f"Expected at least 20 migration files, found {len(files)}"
-
-    timestamps = []
-    for filename in files:
-        match = re.match(r"^(\d{14})_(.+)\.sql$", filename)
-        assert match is not None, f"Migration filename {filename} does not follow YYYYMMDDHHMMSS_name.sql format"
-        timestamps.append(match.group(1))
-
-    # Assert strictly non-decreasing timestamps
-    for i in range(1, len(timestamps)):
-        assert timestamps[i] >= timestamps[i - 1], (
-            f"Migration timestamp out of order: {files[i]} is earlier than {files[i - 1]}"
-        )
+def latest(name: str) -> tuple[str, str, str]:
+    """(arguments, options, body) of a function as the last migration defines it."""
+    found = [m for sql in SQL.values() for m in FUNCTION.finditer(sql) if m[1].lower() == name]
+    assert found, f"no migration creates {name}()"
+    return found[-1][2], found[-1][3], found[-1][5]
 
 
-def test_migrations_sql_search_path_and_security_definer():
-    """Ensure every SECURITY DEFINER function sets search_path = public to prevent search_path injection."""
-    for sql_file in MIGRATIONS_DIR.glob("*.sql"):
-        content = sql_file.read_text(encoding="utf-8")
-        if "security definer" in content.lower():
-            assert "search_path = public" in content.lower(), (
-                f"Migration {sql_file.name} defines a SECURITY DEFINER function without explicit 'set search_path = public'"
-            )
+def test_migration_names_are_valid_and_unique():
+    stamps = []
+    for f in FILES:
+        m = re.fullmatch(r"(\d{14})_\w+\.sql", f.name)
+        assert m, f"{f.name} does not follow YYYYMMDDHHMMSS_name.sql"
+        stamps.append(m[1])
+    assert len(stamps) >= 20 and len(set(stamps)) == len(stamps)
 
 
-def test_two_user_permission_isolation():
-    """Verify that User A and User B scan datasets cannot be read or cancelled across boundaries."""
-    from app.scope import Scope
-
-    user_a_id = "11111111-1111-1111-1111-111111111111"
-    user_b_id = "22222222-2222-2222-2222-222222222222"
-    admin_id = "99999999-9999-9999-9999-999999999999"
-
-    class MockRecordStore:
-        def __init__(self):
-            self.scans = [
-                {"id": "scan-a", "requested_by": user_a_id, "input": "target-a.com", "status": "queued"},
-                {"id": "scan-b", "requested_by": user_b_id, "input": "target-b.com", "status": "queued"},
-            ]
-
-        def can_access_scan(self, actor_id, actor_role, scan_id):
-            scan = next((s for s in self.scans if s["id"] == scan_id), None)
-            if not scan:
-                return False
-            if actor_role in ("admin", "analyst"):
-                return True
-            return scan["requested_by"] == actor_id
-
-        def cancel_scan(self, actor_id, actor_role, scan_id):
-            if not self.can_access_scan(actor_id, actor_role, scan_id):
-                raise PermissionError("Access denied to scan")
-            scan = next(s for s in self.scans if s["id"] == scan_id)
-            scan["status"] = "failed"
-            return True
-
-    store = MockRecordStore()
-
-    # User A can access own scan
-    assert store.can_access_scan(user_a_id, "operator", "scan-a") is True
-    # User A CANNOT access User B scan
-    assert store.can_access_scan(user_a_id, "operator", "scan-b") is False
-
-    # User B CANNOT cancel User A scan
-    with pytest.raises(PermissionError):
-        store.cancel_scan(user_b_id, "operator", "scan-a")
-
-    # Admin CAN access and cancel both
-    assert store.can_access_scan(admin_id, "admin", "scan-a") is True
-    assert store.can_access_scan(admin_id, "admin", "scan-b") is True
-    assert store.cancel_scan(admin_id, "admin", "scan-a") is True
-    assert store.scans[0]["status"] == "failed"
+def test_every_security_definer_function_pins_its_search_path():
+    """Otherwise a caller could put a function of the same name in front of ours."""
+    checked = 0
+    for name, sql in SQL.items():
+        for m in FUNCTION.finditer(sql):
+            if "security definer" in m[3].lower():
+                checked += 1
+                assert re.search(r"set search_path\s*(=|to)\s*'?public", m[3], re.I), f"{name}: {m[1]}()"
+    assert checked > 20
 
 
-def test_worker_failure_recovery_and_retry_limit():
-    """Verify worker recovers interrupted jobs and respects max_retries limit."""
-    from app import jobs
-
-    scans = [
-        {"id": "s1", "status": "running", "retry_count": 0, "max_retries": 3},
-        {"id": "s2", "status": "running", "retry_count": 3, "max_retries": 3},  # Exceeded
-    ]
-
-    # Simulate recovery logic
-    for scan in scans:
-        if scan["status"] == "running":
-            if scan["retry_count"] < scan["max_retries"]:
-                scan["status"] = "queued"
-                scan["retry_count"] += 1
-            else:
-                scan["status"] = "failed"
-                scan["error"] = "Max retries exceeded after worker interruption"
-
-    assert scans[0]["status"] == "queued"
-    assert scans[0]["retry_count"] == 1
-    assert scans[1]["status"] == "failed"
-    assert "Max retries exceeded" in scans[1]["error"]
+@pytest.mark.parametrize("name", ["cancel_scan", "requeue_scan"])
+def test_people_can_only_change_their_own_scans(name):
+    _, _, body = latest(name)
+    assert re.search(r"recon_is_admin\(\)\s+or\s+requested_by\s*=\s*auth\.uid\(\)", body)
 
 
-def test_finding_context_validation():
-    """Validate that finding records meet all completeness criteria."""
-    valid_finding = {
-        "title": "SQL Injection in /api/search",
-        "target_id": "target-123",
-        "host_id": "host-456",
-        "scan_id": "scan-789",
-        "affected_url": "https://example.com/api/search?q=1",
-        "severity": "Critical",
-    }
+WORKER_ONLY = ["claim_scan", "heartbeat_scan", "reap_expired_scans", "upsert_findings", "record_daily_metrics", "recon_prune"]
 
-    def validate_finding(f):
-        errors = []
-        if not f.get("title"):
-            errors.append("missing title")
-        if not f.get("target_id"):
-            errors.append("missing target_id")
-        if not f.get("host_id"):
-            errors.append("missing host_id")
-        if not f.get("scan_id"):
-            errors.append("missing scan_id")
-        if not f.get("affected_url"):
-            errors.append("missing affected_url")
-        return len(errors) == 0, errors
 
-    is_valid, errs = validate_finding(valid_finding)
-    assert is_valid is True
-    assert len(errs) == 0
+@pytest.mark.parametrize("name", WORKER_ONLY)
+def test_worker_functions_are_closed_to_the_browser(name):
+    everything = "\n".join(SQL.values())
+    revoked = [s for s in re.findall(r"revoke all on function.*?;", everything, re.S | re.I) if f"public.{name}(" in s]
+    assert revoked and all("anon" in s and "authenticated" in s for s in revoked)
+    granted = [s for s in re.findall(r"grant execute on function.*?;", everything, re.S | re.I) if f"public.{name}(" in s]
+    assert granted and all("service_role" in s and "authenticated" not in s for s in granted)
 
-    incomplete = valid_finding.copy()
-    incomplete["affected_url"] = ""
-    is_valid, errs = validate_finding(incomplete)
-    assert is_valid is False
-    assert "missing affected_url" in errs
 
+@pytest.mark.parametrize("name", ["claim_scan", "heartbeat_scan", "upsert_findings"])
+def test_the_worker_calls_the_functions_with_their_real_arguments(name):
+    in_sql = re.findall(r"\bp_\w+", latest(name)[0])
+    in_tests = [p for p in inspect.signature(getattr(FakeDB, f"_{name}")).parameters if p != "self"]
+    assert in_tests == in_sql  # and FakeDB refuses a call with any other argument
+
+
+def test_every_finding_column_the_worker_sends_is_stored(monkeypatch, tmp_path):
+    row = _bare_pipeline(monkeypatch, tmp_path)._row({"title": "T", "severity": "Low"}, "exposure", "exposure", "example.com", None)
+    stored = re.search(r"insert into public\.findings[^(]*\((.*?)\)", latest("upsert_findings")[2], re.S)[1]
+    assert set(row) <= {c.strip() for c in stored.split(",")}

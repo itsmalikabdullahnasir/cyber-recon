@@ -7,7 +7,8 @@ import { SeverityBadge } from "@/components/SeverityBadge";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
 import { SEVERITIES, SEVERITY_CHIP, riskWord } from "@/lib/severity";
-import { createClient } from "@/lib/supabase/client";
+import { downloadFile } from "@/lib/csv";
+import { deleteAssets, moveAssets, type Assets } from "@/components/findings/assetActions";
 import { SEVERITY_ORDER, type Finding, type Host, type Severity, type Subdomain, type Target } from "@/lib/types";
 
 type GroupLite = Pick<Target, "id" | "name">;
@@ -68,9 +69,9 @@ export function ReconResults({
   onAssigned?: () => void;
   onLoadMore?: () => void;
 }) {
-  const [assigning, setAssigning] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [bulkBusy, setBulkBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; failed?: boolean } | null>(null);
 
   const rowKey = (r: Row) => `${r.subId ?? ""}|${r.hostId ?? ""}|${r.subdomain}`;
 
@@ -83,82 +84,34 @@ export function ReconResults({
     });
   }
 
-  // Run a batched mutation, 100 ids at a time, and stop at the first Supabase
-  // error instead of pretending every write succeeded. Returns an error message
-  // or null.
-  async function runChunked(
-    ids: string[],
-    fn: (c: string[]) => PromiseLike<{ error: { message: string } | null }>,
-  ): Promise<string | null> {
-    for (let i = 0; i < ids.length; i += 100) {
-      const { error } = await fn(ids.slice(i, i + 100));
-      if (error) return error.message;
+  /** A name takes its host along only when nothing else uses that host, so hosts are sent for bare addresses only. */
+  const assetsOf = (list: Row[]): Assets => ({
+    subdomains: list.flatMap((row) => row.subId ?? []),
+    hosts: list.flatMap((row) => (!row.subId && row.hostId) || []),
+  });
+
+  async function change(list: Row[], work: (assets: Assets) => Promise<string>) {
+    if (!list.length) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const text = await work(assetsOf(list));
+      setMessage({ text });
+      setSelected(new Set());
+      onAssigned?.();
+    } catch (error) {
+      setMessage({ text: error instanceof Error ? error.message : "Something went wrong. Try again.", failed: true });
     }
-    return null;
+    setBusy(false);
   }
 
-  async function assign(row: Row, targetId: string) {
-    if (!targetId) return;
-    setAssigning(row.subId ?? row.hostId ?? "");
-    const supabase = createClient();
-    let err: { message: string } | null = null;
-    if (row.subId) {
-      ({ error: err } = await supabase.from("subdomains").update({ target_id: targetId }).eq("id", row.subId));
-      if (!err) ({ error: err } = await supabase.from("findings").update({ target_id: targetId }).eq("subdomain_id", row.subId));
-    }
-    if (!err && row.hostId) {
-      ({ error: err } = await supabase.from("hosts").update({ target_id: targetId }).eq("id", row.hostId));
-      if (!err) ({ error: err } = await supabase.from("findings").update({ target_id: targetId }).eq("host_id", row.hostId));
-    }
-    setAssigning(null);
-    if (err) { alert(`Move failed: ${err.message}`); return; }
-    onAssigned?.();
-  }
+  const move = (list: Row[], targetId: string) => {
+    if (targetId) void change(list, (assets) => moveAssets(assets, targetId));
+  };
 
-  async function bulkAssign(targetId: string, selectedRows: Row[]) {
-    if (!targetId || selectedRows.length === 0) return;
-    setBulkBusy(true);
-    const supabase = createClient();
-    const subIds = selectedRows.map((r) => r.subId).filter((x): x is string => !!x);
-    const hostIds = selectedRows.map((r) => r.hostId).filter((x): x is string => !!x);
-    let err: string | null = null;
-    if (subIds.length) {
-      err ??= await runChunked(subIds, (c) => supabase.from("subdomains").update({ target_id: targetId }).in("id", c));
-      err ??= await runChunked(subIds, (c) => supabase.from("findings").update({ target_id: targetId }).in("subdomain_id", c));
-    }
-    if (hostIds.length) {
-      err ??= await runChunked(hostIds, (c) => supabase.from("hosts").update({ target_id: targetId }).in("id", c));
-      err ??= await runChunked(hostIds, (c) => supabase.from("findings").update({ target_id: targetId }).in("host_id", c));
-    }
-    setBulkBusy(false);
-    setSelected(new Set());
-    if (err) { alert(`Move failed: ${err}`); return; }
-    onAssigned?.();
-  }
-
-  async function deleteRows(selectedRows: Row[]) {
-    if (selectedRows.length === 0) return;
-    // Hosts and subdomains are shared across everyone who can see this target,
-    // so be explicit that this is a destructive, shared delete — not a per-view
-    // hide.
-    if (!confirm(
-      `Delete ${selectedRows.length} result(s)? This permanently removes the subdomain, its host and their findings for everyone who can see this target.`,
-    )) return;
-    setBulkBusy(true);
-    const supabase = createClient();
-    const subIds = selectedRows.map((r) => r.subId).filter((x): x is string => !!x);
-    const hostIds = selectedRows.map((r) => r.hostId).filter((x): x is string => !!x);
-    // Findings first (so nothing is orphaned), then the hosts/subdomains.
-    // Stop at the first error so a half-finished delete is reported, not hidden.
-    let err: string | null = null;
-    if (subIds.length) err ??= await runChunked(subIds, (c) => supabase.from("findings").delete().in("subdomain_id", c));
-    if (hostIds.length) err ??= await runChunked(hostIds, (c) => supabase.from("findings").delete().in("host_id", c));
-    if (subIds.length) err ??= await runChunked(subIds, (c) => supabase.from("subdomains").delete().in("id", c));
-    if (hostIds.length) err ??= await runChunked(hostIds, (c) => supabase.from("hosts").delete().in("id", c));
-    setBulkBusy(false);
-    setSelected(new Set());
-    if (err) { alert(`Delete failed: ${err}`); return; }
-    onAssigned?.();
+  function remove(list: Row[]) {
+    const names = `${list.slice(0, 3).map((row) => row.subdomain).join(", ")}${list.length > 3 ? ` and ${list.length - 3} more` : ""}`;
+    if (confirm(`Delete ${names}? Their findings go too, for everyone on the team.`)) void change(list, deleteAssets);
   }
 
   const [onlyLive, setOnlyLive] = useState(true);
@@ -220,7 +173,7 @@ export function ReconResults({
     // Hosts discovered from a bare-IP scan have no subdomain row.
     const covered = new Set(built.map((r) => r.ip));
     for (const h of hosts) {
-      if (h.scan_id && !covered.has(h.ip)) {
+      if (!covered.has(h.ip)) {
         const list = findingsByIp.get(h.ip) ?? [];
         built.push({
           subId: null,
@@ -259,11 +212,16 @@ export function ReconResults({
   const filtered = useMemo(() => matching.filter((x) => hasRisk(x, risk)), [matching, risk]);
 
   const shown = filtered.slice(0, limit);
+  /** Rows a filter hides must not stay selected, or a delete would take them along unseen. */
+  const narrow = () => {
+    setLimit(50);
+    setSelected(new Set());
+  };
   const hasAssign = !!(assignTargets && assignTargets.length > 0);
 
   function exportJson() {
     // Matches the requested shape: [{subdomain, ip, cloudflare, ports, tech, cves}]
-    const data = shown.map((r) => ({
+    const data = filtered.map((r) => ({
       subdomain: r.subdomain,
       ip: r.ip,
       cloudflare: r.cloudflare,
@@ -275,17 +233,11 @@ export function ReconResults({
       cves: r.cves.map((c) => c.id),
       cve_detail: r.cves,
     }));
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "recon-results.json";
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadFile("recon-results.json", JSON.stringify(data, null, 2), "application/json");
   }
 
-  async function copyJson() {
-    const data = shown.map((r) => ({
+  function copyJson() {
+    const data = filtered.map((r) => ({
       subdomain: r.subdomain,
       ip: r.ip,
       cloudflare: r.cloudflare,
@@ -293,9 +245,10 @@ export function ReconResults({
       tech: r.tech,
       cves: r.cves.map((c) => c.id),
     }));
-    await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    void navigator.clipboard.writeText(JSON.stringify(data, null, 2)).then(
+      () => { setCopied(true); setTimeout(() => setCopied(false), 1500); },
+      () => setMessage({ text: "The browser blocked copying. Use Export instead.", failed: true }),
+    );
   }
 
   if (rows.length === 0) {
@@ -318,7 +271,7 @@ export function ReconResults({
         action={
           <>
             <button type="button" onClick={copyJson} className="btn btn-sm"><Icon name={copied ? "check" : "copy"} size={14} /> {copied ? "Copied" : "Copy JSON"}</button>
-            <button type="button" onClick={exportJson} className="btn btn-sm"><Icon name="download" size={14} /> Export JSON</button>
+            <button type="button" onClick={exportJson} className="btn btn-sm"><Icon name="download" size={14} /> Export {filtered.length.toLocaleString()} as JSON</button>
           </>
         }
       />
@@ -331,7 +284,7 @@ export function ReconResults({
               type="button"
               aria-pressed={risk === tab.id}
               data-active={risk === tab.id}
-              onClick={() => { setRisk(tab.id); setLimit(50); }}
+              onClick={() => { setRisk(tab.id); narrow(); }}
               className="seg-item"
             >
               {tab.label} <span className="ml-1 text-xs tabular-nums opacity-75">{matching.filter((r) => hasRisk(r, tab.id)).length.toLocaleString()}</span>
@@ -340,7 +293,7 @@ export function ReconResults({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex min-h-[30px] cursor-pointer items-center gap-2 text-[13px] text-muted">
-            <input type="checkbox" checked={onlyLive} onChange={(e) => setOnlyLive(e.target.checked)} />
+            <input type="checkbox" checked={onlyLive} onChange={(e) => { setOnlyLive(e.target.checked); narrow(); }} />
             Live only
           </label>
           <div className="relative w-56">
@@ -349,7 +302,7 @@ export function ReconResults({
               type="search"
               aria-label="Search results by IP or subdomain"
               value={query}
-              onChange={(e) => { setQuery(e.target.value); setLimit(50); }}
+              onChange={(e) => { setQuery(e.target.value); narrow(); }}
               placeholder="IP or subdomain"
               className="field field-sm pl-8"
             />
@@ -362,24 +315,23 @@ export function ReconResults({
           <span className="mr-1 text-[13px] font-medium text-accent">{selected.size} selected</span>
           <select
             defaultValue=""
-            disabled={bulkBusy}
+            disabled={busy}
             aria-label="Move the selected results to a group"
             onChange={(e) => {
-              const rows = shown.filter((r) => selected.has(rowKey(r)));
-              bulkAssign(e.target.value, rows);
+              move(shown.filter((r) => selected.has(rowKey(r))), e.target.value);
               e.target.value = "";
             }}
             className="field field-sm w-auto max-w-full"
           >
-            <option value="">{bulkBusy ? "Moving…" : "Move to group…"}</option>
+            <option value="">{busy ? "Working" : "Move to group"}</option>
             {assignTargets!.map((g) => (
               <option key={g.id} value={g.id}>{g.name}</option>
             ))}
           </select>
           <button
             type="button"
-            onClick={() => deleteRows(shown.filter((r) => selected.has(rowKey(r))))}
-            disabled={bulkBusy}
+            onClick={() => remove(shown.filter((r) => selected.has(rowKey(r))))}
+            disabled={busy}
             className="btn btn-sm btn-danger"
           >
             <Icon name="trash" size={14} /> Delete selected
@@ -388,8 +340,10 @@ export function ReconResults({
         </div>
       )}
 
+      {message && <p role={message.failed ? "alert" : "status"} className={`mt-4 text-[13px] ${message.failed ? "text-danger" : "text-success"}`}>{message.text}</p>}
+
       {shown.length === 0 ? (
-        <p className="py-10 text-center text-sm text-muted">Nothing here matches these filters.</p>
+        <p className="py-10 text-center text-sm text-muted">{onLoadMore ? "None of the rows loaded so far match. Load more to keep looking." : "Nothing here matches these filters."}</p>
       ) : (
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[980px] text-left text-[13px]">
@@ -464,12 +418,12 @@ export function ReconResults({
                       <td className="py-2.5" onClick={(e) => e.stopPropagation()}>
                         <select
                           defaultValue=""
-                          disabled={assigning === (r.subId ?? r.hostId ?? "")}
+                          disabled={busy}
                           aria-label={`Move ${r.subdomain} to a group`}
-                          onChange={(e) => { assign(r, e.target.value); e.target.value = ""; }}
+                          onChange={(e) => { move([r], e.target.value); e.target.value = ""; }}
                           className="field field-sm w-28"
                         >
-                          <option value="">Move to…</option>
+                          <option value="">Move to</option>
                           {assignTargets!.map((g) => (
                             <option key={g.id} value={g.id}>{g.name}</option>
                           ))}
@@ -502,7 +456,7 @@ export function ReconResults({
   );
 }
 
-const None = () => <span className="text-muted-dim">—</span>;
+const None = () => <span className="text-muted-dim">None</span>;
 
 /** The first few items in a table cell; the popup lists them all. */
 function Few<T>({ items, max, render }: { items: T[]; max: number; render: (item: T) => ReactNode }) {
@@ -578,10 +532,10 @@ function HostCardModal({ row, onClose }: { row: Row; onClose: () => void }) {
 
       <div className="max-h-[70vh] space-y-5 overflow-y-auto p-5">
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Detail label="Operating system">{row.host?.os_guess ?? "—"}</Detail>
-          <Detail label="Hostname"><span className="break-all font-mono">{row.host?.hostname ?? "—"}</span></Detail>
-          <Detail label="Network (ASN)">{row.host?.asn ?? "—"}</Detail>
-          <Detail label="Last scanned">{row.host?.last_scanned ? <LocalTime value={row.host.last_scanned} show="date" /> : "—"}</Detail>
+          <Detail label="Operating system">{row.host?.os_guess ?? "Unknown"}</Detail>
+          <Detail label="Hostname"><span className="break-all font-mono">{row.host?.hostname ?? "Unknown"}</span></Detail>
+          <Detail label="Network (ASN)">{row.host?.asn ?? "Unknown"}</Detail>
+          <Detail label="Last scanned">{row.host?.last_scanned ? <LocalTime value={row.host.last_scanned} show="date" /> : "Unknown"}</Detail>
         </dl>
 
         <Section title={`Open ports (${row.ports.length})`}>

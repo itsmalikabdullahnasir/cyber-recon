@@ -4,11 +4,12 @@ import { SeverityBadge } from "@/components/SeverityBadge";
 import { Card, CardHeader, Empty, ViewAll } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
 import { SEVERITY_CHIP } from "@/lib/severity";
-import { SEVERITY_ORDER, type Finding } from "@/lib/types";
+import type { AttentionFinding } from "@/lib/attention";
+import { SEVERITY_ORDER } from "@/lib/types";
 
 /** The same problem on several hosts is one row here. */
-function worst(findings: Finding[]) {
-  const groups = new Map<string, { finding: Finding; count: number }>();
+function worst(findings: AttentionFinding[]) {
+  const groups = new Map<string, { finding: AttentionFinding; count: number }>();
   for (const finding of findings) {
     const id = `${finding.severity} ${finding.title}`;
     const group = groups.get(id);
@@ -22,16 +23,16 @@ function worst(findings: Finding[]) {
     SEVERITY_ORDER[b.finding.severity] - SEVERITY_ORDER[a.finding.severity] || b.finding.created_at.localeCompare(a.finding.created_at));
 }
 
-const icon = (finding: Finding): IconName =>
+const icon = (finding: AttentionFinding): IconName =>
   finding.cve_id ? "shield" : /tls|ssl|certificate/i.test(finding.title) ? "lock" : /file|director|path|\.env/i.test(finding.title) ? "file" : /cors|header|cookie/i.test(finding.title) ? "globe" : "findings";
 
-export function TopFindings({ findings, nameById, order, className = "" }: { findings: Finding[]; nameById: Map<string, string>; order: number; className?: string }) {
+export function TopFindings({ findings, nameById, order, className = "" }: { findings: AttentionFinding[]; nameById: Map<string, string>; order: number; className?: string }) {
   const rows = worst(findings).slice(0, 5);
   return (
     <Card order={order} className={`flex flex-col ${className}`}>
-      <CardHeader icon="findings" title="Look at these first" sub="Worst of the latest 200 findings" action={<ViewAll href="/findings" />} />
+      <CardHeader icon="findings" title="Look at these first" sub="The worst open problems across all targets" action={<ViewAll href="/findings" />} />
       {rows.length === 0 ? (
-        <Empty icon="shield" className="mt-4 flex-1" title="No findings yet">Finished scans list what they found here.</Empty>
+        <Empty icon="shield" className="mt-4 flex-1" title="Nothing serious is open">New critical and high findings show up here.</Empty>
       ) : (
         <ul className="mt-3 divide-y divide-border">
           {rows.map(({ finding, count }) => (

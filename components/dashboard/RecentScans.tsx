@@ -11,10 +11,9 @@ import type { Scan } from "@/lib/types";
 import type { ScanSummary } from "@/lib/useDashboard";
 
 const TABS = [
-  { id: "all", label: "All", match: () => true },
-  { id: "active", label: "Active", match: (scan: Scan) => scan.status === "running" || scan.status === "queued" },
   { id: "done", label: "Finished", match: (scan: Scan) => scan.status === "done" },
   { id: "failed", label: "Failed", match: (scan: Scan) => scan.status === "failed" },
+  { id: "all", label: "All", match: () => true },
 ];
 
 export function ScanStatusIcon({ status }: { status: Scan["status"] }) {
@@ -27,7 +26,7 @@ export function ScanStatusIcon({ status }: { status: Scan["status"] }) {
 export function RecentScans({ scans, summaryById, riskById, nameById, order, className = "" }: {
   scans: Scan[]; summaryById: Map<string, ScanSummary>; riskById: Map<string, number>; nameById: Map<string, string>; order: number; className?: string;
 }) {
-  const [tab, setTab] = useState("all");
+  const [tab, setTab] = useState("done");
   const match = TABS.find((item) => item.id === tab)!.match;
   const rows = scans.filter(match).slice(0, 6);
 
@@ -37,10 +36,7 @@ export function RecentScans({ scans, summaryById, riskById, nameById, order, cla
         icon="queue"
         title="Recent scans"
         action={
-          <>
-            <Link href="/scans" className="btn btn-sm">View all</Link>
-            <Link href="/console" className="btn btn-sm btn-accent"><Icon name="plus" size={14} strokeWidth={2.2} /> New scan</Link>
-          </>
+          <Link href="/scans" className="btn btn-sm">View all</Link>
         }
       />
       <div className="seg mt-4" role="group" aria-label="Filter recent scans">

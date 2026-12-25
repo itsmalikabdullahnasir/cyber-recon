@@ -14,4 +14,5 @@ create table if not exists public.web_screenshots (
 create index if not exists web_screenshots_target_captured_idx on public.web_screenshots(target_id, captured_at desc);
 create index if not exists web_screenshots_hostname_captured_idx on public.web_screenshots(target_id, hostname, captured_at desc);
 alter table public.web_screenshots enable row level security;
+drop policy if exists "auth read screenshot metadata" on public.web_screenshots;
 create policy "auth read screenshot metadata" on public.web_screenshots for select using (auth.role() = 'authenticated');

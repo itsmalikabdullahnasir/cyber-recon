@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { requireMember } from "@/app/api/_lib/requireMember";
 
 // Node runtime: we call the worker over HTTPS with a server-only secret.
 export const runtime = "nodejs";
@@ -18,11 +18,8 @@ export async function GET() {
     return NextResponse.json({ error: "Worker is not configured" }, { status: 503 });
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const refused = await requireMember();
+  if (refused) return refused;
 
   try {
     const res = await fetch(`${workerUrl.replace(/\/$/, "")}/modules`, {

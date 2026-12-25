@@ -14,18 +14,20 @@ EnvironmentFile=/home/ubuntu/recon-worker/.env
 Environment=PATH=/home/ubuntu/.pdtm/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HOME=/home/ubuntu
 Environment=PYTHONUNBUFFERED=1
+# Only this service runs scans. A copy started by hand has no poller, so it cannot
+# take scans away from this one.
+Environment=RUN_POLLER=1
 # Bound to localhost only: Caddy terminates HTTPS on :443 and proxies here.
-ExecStart=/home/ubuntu/recon-worker/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-server-header
+ExecStart=/home/ubuntu/recon-worker/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-server-header --no-access-log
 Restart=on-failure
 RestartSec=5
 
-# Keep the box responsive: tools are killed before the OS starts thrashing.
-MemoryHigh=8G
-MemoryMax=10G
+# Memory limits: see recon-worker.service.d/limits.conf.
 CPUWeight=50
-# Kill nmap/nuclei children too when the service stops.
-KillMode=control-group
-TimeoutStopSec=20
+# On stop only the worker gets the signal. It stops its tools and puts its scans
+# back in the queue (up to 25 s); after that everything left is killed.
+KillMode=mixed
+TimeoutStopSec=45
 
 # Hardening. NoNewPrivileges is deliberately NOT set: it would block nmap's
 # file capabilities (setcap cap_net_raw,cap_net_admin), which --privileged needs.

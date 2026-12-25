@@ -1,12 +1,14 @@
 """Recon worker API.
 
 POST /scan   (X-Worker-Secret required)  -> 202 accepted; the DB poller runs it
-GET  /health (no secret)                 -> {"ok": true, "pending": N}
+GET  /health (no secret)                 -> {"ok": true, "pending": N, "db_ok": true, "version": "..."}
 GET  /queue  (X-Worker-Secret required)  -> {"pending": N, "current": <id|null>}
 
-Scans are queued in the database (status 'queued') and drained in order by
-SCAN_CONCURRENCY background pollers, so a backlog of thousands is fine and survives
-restarts. This endpoint just validates and confirms the row is queued.
+Scans are queued in the database (status 'queued') and drained in order by a
+background dispatcher, so a backlog of thousands is fine and survives restarts.
+POST /scan just validates, confirms the row is queued and wakes the dispatcher.
+It only runs with RUN_POLLER=1, which the systemd unit sets: a copy started by
+hand to try something must not take scans away from the real one.
 """
 
 import hmac
@@ -22,26 +24,34 @@ from pydantic import BaseModel, Field
 
 from .config import get_settings
 from .diagnostics import bundle, snapshot
-from .jobs import Poller, pending_count, recover_stale
+from .jobs import Poller
 from .modules.registry import registry_json
+from .scheduler import VERSION, Housekeeper
 from .supa import Supabase
 from .validation import InvalidTarget, parse_target
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per database call, with ids in the URL
 log = logging.getLogger("worker")
 
 poller: Poller | None = None
+housekeeper: Housekeeper | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global poller
+    global poller, housekeeper
     s = get_settings()  # fail fast if env is missing
     s.results_dir.mkdir(parents=True, exist_ok=True)
-    recover_stale()
-    poller = Poller()
-    poller.start()
+    if s.run_poller:
+        poller = Poller()
+        poller.start()
+    else:
+        log.warning("RUN_POLLER is not set: this process answers requests but runs no scans")
+    housekeeper = Housekeeper(poller)
+    housekeeper.start()
     yield
+    housekeeper.stop()
     if poller:
         poller.stop()
 
@@ -63,12 +73,14 @@ class ScanRequest(BaseModel):
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "pending": pending_count()}
+    state = housekeeper.snapshot() if housekeeper else {"pending": None, "db_ok": None}
+    return {"ok": True, **state, "version": VERSION, "polling": poller is not None}
 
 
 @app.get("/queue", dependencies=[Depends(require_secret)])
 def queue() -> dict:
-    return {"pending": pending_count(), "current": poller.current if poller else None}
+    return {"pending": housekeeper.snapshot()["pending"] if housekeeper else None,
+            "current": poller.current if poller else None, "running": poller.running if poller else []}
 
 
 @app.get("/diagnostics", dependencies=[Depends(require_secret)])
@@ -132,6 +144,8 @@ def scan(req: ScanRequest) -> dict:
     if row_target != normalized or row["mode"] != req.mode:
         raise HTTPException(status_code=400, detail="request does not match the scan row")
 
-    # The scan is already queued in the DB; the poller will run it in order.
+    # The scan is already queued in the DB; the dispatcher will run it in order.
+    if poller:
+        poller.wake()
     log.info("accepted scan %s (%s %s)", row["id"], row["mode"], normalized)
     return {"status": "accepted", "scan_id": str(req.scan_id)}

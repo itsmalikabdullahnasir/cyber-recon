@@ -78,12 +78,11 @@ export function NetblocksPanel({ defaultTarget }: PanelProps) {
 }
 
 /* ─── DOMAIN HISTORY ─── */
-type HistoryAnswer = {
-  WhoisRecord?: {
-    registrarName?: string; createdDate?: string; expiresDate?: string; updatedDate?: string;
-    registrant?: { name?: string; organization?: string; country?: string }; nameServers?: unknown;
-  };
+type WhoisFields = {
+  registrarName?: string; createdDate?: string; expiresDate?: string; updatedDate?: string;
+  registrant?: { name?: string; organization?: string; country?: string }; nameServers?: { hostNames?: string[] };
 };
+type HistoryAnswer = { WhoisRecord?: WhoisFields & { registryData?: WhoisFields } };
 
 export function HistoryPanel({ defaultTarget }: PanelProps) {
   return (
@@ -92,19 +91,21 @@ export function HistoryPanel({ defaultTarget }: PanelProps) {
       kind="domain" defaultTarget={defaultTarget} request={infra<HistoryAnswer>("history")}
     >
       {(data) => {
-        const record = data.WhoisRecord;
+        // Many domains have their dates only in the registry's part of the answer.
+        const { registryData, ...own } = data.WhoisRecord ?? {};
+        const record: WhoisFields = { ...registryData, ...own };
         return (
           <Details
             raw={data}
             rows={[
-              ["Registrar", record?.registrarName],
-              ["Created", record?.createdDate],
-              ["Expires", record?.expiresDate],
-              ["Updated", record?.updatedDate],
-              ["Registrant", record?.registrant?.name],
-              ["Organization", record?.registrant?.organization],
-              ["Country", record?.registrant?.country],
-              ["Name servers", record?.nameServers],
+              ["Registrar", record.registrarName],
+              ["Created", record.createdDate],
+              ["Expires", record.expiresDate],
+              ["Updated", record.updatedDate],
+              ["Registrant", record.registrant?.name],
+              ["Organization", record.registrant?.organization],
+              ["Country", record.registrant?.country],
+              ["Name servers", record.nameServers?.hostNames],
             ]}
           />
         );

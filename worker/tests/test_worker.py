@@ -1,6 +1,11 @@
-import json
+import copy
+import fnmatch
 import os
+import re
+import threading
 import uuid
+from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,8 +15,12 @@ os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "service-key")
 
 from app import cve_db  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.modules.registry import BUILTIN_PROFILES  # noqa: E402
 from app.runners import http_probe, nmap, nuclei  # noqa: E402
+from app.runners.base import Result  # noqa: E402
 from app.scope import Scope  # noqa: E402
+from app.supa import DbError, RpcMissing, now_iso  # noqa: E402
 from app.validation import InvalidTarget, parse_target  # noqa: E402
 
 
@@ -152,6 +161,7 @@ def cvedb(tmp_path, monkeypatch):
     with conn:
         cve_db._store(conn, NVD_ITEM)
         cve_db._store(conn, SSH_ITEM)
+        conn.execute("insert or replace into meta values ('last_sync', '2026-12-01T00:00:00+00:00')")
     conn.close()
     return path
 
@@ -204,83 +214,147 @@ def test_kev_sync_and_load(cvedb, monkeypatch):
 
 
 def test_kev_cves_are_flagged_and_noise_deprioritised(monkeypatch, tmp_path, cvedb):
-    p = _bare_pipeline(monkeypatch, tmp_path, cve_max_per_product=10)
+    p = _bare_pipeline(monkeypatch, tmp_path)
     conn = cve_db.connect(cvedb)
     with conn:
         conn.execute("insert into kev values ('CVE-2021-23017')")  # nginx CVE is known-exploited
     conn.close()
     p.hosts = {"1.1.1.1": {"id": "h1", "target_id": p.target_id, "ip": "1.1.1.1"}}
-    rows = p._cve_rows([
+    kev_row, noise_row = p._cve_rows([
         ("nginx", "1.18.0", None, "nginx", "1.1.1.1", None),
         ("openssh", "8.2p1", "openbsd", "openssh", "1.1.1.1", None),
     ])
-    by_cve = {r["cve_id"]: r for r in rows}
-    kev_row, noise_row = by_cve["CVE-2021-23017"], by_cve["CVE-2020-15778"]
+    assert kev_row["cve_id"] == "CVE-2021-23017"
     assert kev_row["finding_priority"] == "Critical" and "kev" in kev_row["tags"]
     assert kev_row["title"].startswith("\U0001f525 KEV ") and "CISA KEV" in kev_row["evidence"]
+    # The rest are one finding per product and version, listing its CVEs.
+    assert noise_row["cve_id"] is None and "CVE-2020-15778" in noise_row["evidence"]
     assert noise_row["finding_priority"] == "Low" and "unconfirmed" in noise_row["tags"]
-    assert not noise_row["title"].startswith("\U0001f525")
+    assert noise_row["severity"] == "Medium"  # the CVE is High, but a version number is no proof
 
 
 # --- full pipeline with fake tools + fake Supabase ------------------------------
 class FakeDB:
-    def __init__(self, scope_rows, target_scope="In Scope"):
-        scope_rows = [{"target_id": "t1", **r} for r in scope_rows]
-        self.tables = {"targets": [{"id": "t1", "scope": target_scope}], "scope_entries": scope_rows,
-                       "subdomains": [], "hosts": [], "findings": [], "notifications": [], "activities": [],
-                       "scans": [], "scan_logs": [], "host_history": []}
+    """The database in memory, with the functions the migrations add. Put a name in
+    `missing` to act like a database from before that migration."""
 
-    @staticmethod
-    def _match(row, filters):
+    def __init__(self, scope_rows=(), target_scope="In Scope"):
+        scope_rows = [{"target_id": "t1", "effect": "allow", **r} for r in scope_rows]
+        self.tables = defaultdict(list, {"targets": [{"id": "t1", "scope": target_scope}], "scope_entries": scope_rows})
+        self.missing: set[str] = set()
+        self.rpcs: list[str] = []
+        self.broken: set[str] = set()  # tables that answer with an error
+        self.lock = threading.RLock()
+
+    def close(self):
+        pass
+
+    @classmethod
+    def _match(cls, row, filters):
         for k, v in filters.items():
+            if k == "or":
+                parts = re.findall(r'(\w+)\.(\w+)\."([^"]*)"', v)
+                if not any(cls._match(row, {c: f"{op}.{val}"}) for c, op, val in parts):
+                    return False
+                continue
             op, _, val = v.partition(".")
-            if op == "eq" and str(row.get(k)) != val:
-                return False
-            if op == "is" and row.get(k) is not None:
-                return False
-            if op == "in" and str(row.get(k)) not in val.strip("()").split(","):
+            have = row.get(k)
+            text = {True: "true", False: "false"}.get(have, str(have)) if isinstance(have, bool) else str(have)
+            wanted = [x.strip('"') for x in val.strip("()").split(",")]
+            ok = {"eq": lambda: text == val, "neq": lambda: text != val, "is": lambda: have is None,
+                  "in": lambda: text in wanted, "like": lambda: have is not None and fnmatch.fnmatchcase(text, val),
+                  "lt": lambda: have is not None and text < val, "lte": lambda: have is not None and text <= val}[op]()
+            if not ok:
                 return False
         return True
 
+    def _table(self, name):
+        if name in self.broken:
+            raise DbError(f"{name} is broken")
+        return self.tables[name]
+
     def select(self, table, filters, columns="*"):
-        ctrl = {k: filters[k] for k in ("order", "limit", "offset", "select") if k in filters}
-        flt = {k: v for k, v in filters.items() if k not in ("order", "limit", "offset", "select")}
-        rows = [dict(r) for r in self.tables[table] if self._match(r, flt)]
-        if "order" in ctrl:
-            key, _, direction = ctrl["order"].partition(".")
-            rows.sort(key=lambda r: r.get(key) or "", reverse=direction == "desc")
-        if "limit" in ctrl:
-            rows = rows[: int(ctrl["limit"])]
-        return rows
+        ctrl = ("order", "limit", "offset", "select")
+        with self.lock:
+            rows = [copy.deepcopy(r) for r in self._table(table) if self._match(r, {k: v for k, v in filters.items() if k not in ctrl})]
+        for part in reversed(filters.get("order", "").split(",") if "order" in filters else []):
+            key, _, direction = part.partition(".")
+            rows.sort(key=lambda r: (r.get(key) or 0) if key == "priority" else str(r.get(key) or ""), reverse=direction.startswith("desc"))
+        return rows[: int(filters["limit"])] if "limit" in filters else rows
 
     def select_all(self, table, filters, columns="*"):
         return self.select(table, filters, columns)
 
+    def count(self, table, filters):
+        return len(self.select(table, filters))
+
     def insert(self, table, rows, on_conflict=None, ignore_duplicates=False):
         out = []
-        for r in rows if isinstance(rows, list) else [rows]:
-            if on_conflict:
-                # Support composite conflict targets like "target_id,ip" the way
-                # PostgREST does: match on the tuple of all named columns.
-                cols = [c.strip() for c in on_conflict.split(",")]
-                key = tuple(r.get(c) for c in cols)
-                existing = [x for x in self.tables[table] if tuple(x.get(c) for c in cols) == key]
-                if existing:
-                    if not ignore_duplicates:
-                        existing[0].update(r)
-                        out.append(dict(existing[0]))
+        with self.lock:
+            have = self._table(table)
+            for r in copy.deepcopy(rows if isinstance(rows, list) else [rows]):
+                # Like PostgREST: match on the tuple of all named columns.
+                cols = [c.strip() for c in (on_conflict or "").split(",") if c]
+                same = [x for x in have if cols and all(x.get(c) == r.get(c) for c in cols)]
+                if same and ignore_duplicates:
                     continue
-            r = {"id": str(uuid.uuid4()), **r}
-            self.tables[table].append(r)
-            out.append(dict(r))
+                row = same[0] if same else {"id": str(uuid.uuid4())}
+                row.update(r)
+                if not same:
+                    have.append(row)
+                out.append(copy.deepcopy(row))
         return out
 
-    def update(self, table, filters, values):
+    def update(self, table, filters, values, columns="*", retry=True):
+        with self.lock:
+            hit = [r for r in self._table(table) if self._match(r, filters)]
+            for r in hit:
+                r.update(copy.deepcopy(values))
+            return copy.deepcopy(hit)
+
+    # -- database functions
+    def rpc(self, name, args=None, retry=True):
+        self.rpcs.append(name)
+        if name in self.missing:
+            raise RpcMissing(name)
+        with self.lock:
+            return copy.deepcopy(getattr(self, f"_{name}")(**(args or {})))
+
+    def _claim_scan(self, p_worker, p_modes, p_busy_inputs, p_lease_seconds):
+        busy = {r["input"].lower() for r in self.tables["scans"] if r["status"] == "running"} | set(p_busy_inputs or [])
+        rows = [r for r in self.tables["scans"] if r["status"] == "queued" and r["input"].lower() not in busy
+                and (not p_modes or r.get("mode") in p_modes)]
+        rows.sort(key=lambda r: (-(r.get("priority") or 0), r.get("created_at") or ""))
+        for r in rows[:1]:
+            r.update(status="running", claimed_by=p_worker, started_at=now_iso(), worker_heartbeat_at=now_iso())
+        return rows[:1]
+
+    def _heartbeat_scan(self, p_scan, p_worker, p_lease_seconds):
+        row = next((r for r in self.tables["scans"] if r["id"] == p_scan), None)
+        return row and row["status"]
+
+    def _reap_expired_scans(self):
+        return 0
+
+    def _record_daily_metrics(self):
+        return 1
+
+    def _recon_prune(self):
+        return {"more": False}
+
+    def _upsert_findings(self, p_rows):
         out = []
-        for r in self.tables[table]:
-            if self._match(r, filters):
-                r.update(values)
-                out.append(dict(r))
+        for r in p_rows:
+            old = next((f for f in self.tables["findings"] if f.get("dedupe_key") == r["dedupe_key"]), None)
+            outcome = "seen" if old else "new"
+            if old:
+                if old["status"] == "Fixed":
+                    old["status"], outcome = "New", "reopened"
+                old.update({k: v for k, v in r.items() if v is not None and k != "verification"}, not_seen_count=0)
+            else:
+                old = {"id": str(uuid.uuid4()), "status": "New", "not_seen_count": 0, **r}
+                self.tables["findings"].append(old)
+            out.append({"id": old["id"], "dedupe_key": r["dedupe_key"], "outcome": outcome, "severity": old["severity"]})
         return out
 
     def notify(self, email, title, message, target_id):
@@ -290,7 +364,16 @@ class FakeDB:
         self.tables["activities"].append({"action": action})
 
     def discord(self, content):
-        self.tables.setdefault("discord", []).append(content)
+        self.tables["discord"].append(content)
+
+
+def settings(results_dir, **changes):
+    """The real defaults, so a test never runs with a setting that does not exist."""
+    return replace(Settings(), results_dir=results_dir, **changes)
+
+
+PUBLIC = {"example.com": ["93.184.216.34"], "www.example.com": ["93.184.216.34"], "cdn.example.com": ["104.16.1.1"],
+          "other.example.com": ["8.8.4.4"]}
 
 
 @pytest.fixture
@@ -300,60 +383,58 @@ def fake_tools(monkeypatch, tmp_path, cvedb):
         api_discovery, api_security, ctlogs, dns_zone, dnsx, email_dns, exposure,
         feroxbuster, nikto, open_redirect, subdomain_takeover, subfinder, testssl,
         wafw00f, wayback, web_headers, well_known, whatweb,
+        cloud_storage, crawler, dnsutil, ipv6, js_surface, origin, service_exposure, tls_cert, validator, webutil,
     )
 
-    calls = {"nmap": [], "nuclei": [], "ferox": [], "testssl": [], "nikto": [], "whatweb": []}
-    monkeypatch.setattr(pipeline, "get_settings", lambda: type("S", (), {
-        "results_dir": tmp_path, "max_heavy_hosts": 20, "max_subdomains": 500,
-        "cve_max_per_product": 10, "nmap_require_ip_scope": False,
-        "enable_whatweb": True, "enable_wafw00f": True, "enable_testssl": True,
-        "enable_feroxbuster": True, "enable_nikto": False,
-        "enable_ctlogs": True, "enable_well_known": True, "enable_dns_zone": True,
-        "enable_api_security": True, "enable_open_redirect": True,
-    })())
+    calls = {"nmap": [], "nuclei": [], "ferox": [], "testssl": [], "nikto": [], "whatweb": [], "wafw00f": [], "dns_zone": []}
+    monkeypatch.setattr(pipeline, "get_settings", lambda: settings(tmp_path))
+    monkeypatch.setattr(dnsutil, "zone_apex", lambda name: "example.com" if name.endswith("example.com") else None)
+    calls["dns"] = dict(PUBLIC)
+    monkeypatch.setattr(webutil, "public_addresses", lambda name: calls["dns"].get(name, [name] if name[0].isdigit() else []))
 
     # The lightweight Python modules do real HTTP/DNS; stub them so the full-scan
     # test stays offline and deterministic (their logic is covered in test_modules
     # and test_new_modules).
-    monkeypatch.setattr(web_headers, "check", lambda url: [])
-    monkeypatch.setattr(exposure, "check", lambda url: [])
-    monkeypatch.setattr(api_discovery, "check", lambda url: [])
-    monkeypatch.setattr(email_dns, "check", lambda domain: [])
-    monkeypatch.setattr(wayback, "check", lambda domain, limit=5000: None)
-    monkeypatch.setattr(subdomain_takeover, "check", lambda name: None)
-    # Newer keyless modules: keep the full-scan path offline.
-    monkeypatch.setattr(ctlogs, "fetch", lambda domain, limit=2000: [])
-    monkeypatch.setattr(well_known, "check", lambda url: [])
-    monkeypatch.setattr(dns_zone, "check", lambda domain: [])
-    monkeypatch.setattr(api_security, "check", lambda url: [])
-    monkeypatch.setattr(open_redirect, "check", lambda url: [])
+    for module in (web_headers, exposure, api_discovery, email_dns, subdomain_takeover, well_known, api_security, open_redirect):
+        monkeypatch.setattr(module, "check", lambda what: [])
+    for module in (wayback, js_surface, tls_cert, crawler, validator):
+        monkeypatch.setattr(module, "check", lambda what, ctx=None: None)
+    monkeypatch.setattr(dns_zone, "check", lambda domain, ctx=None: calls["dns_zone"].append(domain))
+    monkeypatch.setattr(ctlogs, "fetch", lambda domain, limit=2000: Result())
+    monkeypatch.setattr(ipv6, "has_route", lambda: False)
+    monkeypatch.setattr(ipv6, "run", lambda ctx: Result())
+    monkeypatch.setattr(cloud_storage, "run", lambda ctx, refs=None: Result())
+    monkeypatch.setattr(service_exposure, "run", lambda ctx: Result())
+    monkeypatch.setattr(origin, "run", lambda domain, w: {})
 
     monkeypatch.setattr(whatweb, "run", lambda url, w, n: (calls["whatweb"].append(url) or [("PHP", "7.4.3")]))
-    monkeypatch.setattr(wafw00f, "run", lambda url, w, n: "ModSecurity" if "other" not in url else None)
+    monkeypatch.setattr(wafw00f, "run", lambda url, w, n: calls["wafw00f"].append(url) or "ModSecurity")
     monkeypatch.setattr(testssl, "run", lambda host, w, n: (calls["testssl"].append(host) or
-                        [{"id": "BREACH", "severity": "LOW", "finding": "potentially vulnerable", "cve": None}]))
+                        [{"id": "BREACH", "key": "BREACH", "severity": "LOW", "finding": "potentially vulnerable", "cve": None}]))
     monkeypatch.setattr(feroxbuster, "run", lambda url, w, n: (calls["ferox"].append(url) or
-                        [{"path": "/admin", "url": url + "/admin", "status": 403, "length": 12}]))
+                        [{"path": "/admin", "url": url + "/admin", "status": 403, "length": 12, "key": "/admin"},
+                         {"path": "/about", "url": url + "/about", "status": 200, "length": 12, "key": "/about"}]))
     monkeypatch.setattr(nikto, "run", lambda url, w, n: calls["nikto"].append(url) or [])
     monkeypatch.setattr(subfinder, "run", lambda d, w: [{"name": n, "sources": ["crtsh"]} for n in
                                                          ["example.com", "www.example.com", "cdn.example.com", "dead.example.com", "other.example.com"]])
-    monkeypatch.setattr(dnsx, "run", lambda names, w: {
+    monkeypatch.setattr(dnsx, "run", lambda names, w, label="dnsx": dnsx.Resolved({
         "example.com": {"ips": ["93.184.216.34"], "cdn_name": None},
         "www.example.com": {"ips": ["93.184.216.34"], "cdn_name": None},
         "cdn.example.com": {"ips": ["104.16.1.1"], "cdn_name": "cloudflare"},
         "other.example.com": {"ips": ["8.8.4.4"], "cdn_name": None},
-    })
+    }))
 
     def probe(names, w):
         base = {"scheme": "https", "status_code": 200, "title": "t", "webserver": "nginx", "asn": "AS1 Test",
                 "is_cdn": False, "cdn_name": None}
-        return {
+        found = {
             "example.com": {**base, "url": "https://example.com", "tech": ["Nginx:1.18.0"], "ips": ["93.184.216.34"]},
             "www.example.com": {**base, "url": "https://www.example.com", "tech": ["Nginx:1.18.0"], "ips": ["93.184.216.34"]},
             "cdn.example.com": {**base, "url": "https://cdn.example.com", "tech": ["Cloudflare"], "ips": ["104.16.1.1"],
                                 "is_cdn": True, "cdn_name": "cloudflare"},
             "other.example.com": {**base, "url": "https://other.example.com", "tech": [], "ips": ["8.8.4.4"]},
-        }, None
+        }
+        return {n: p for n, p in found.items() if n in names}, None
 
     monkeypatch.setattr(http_probe, "run", probe)
 
@@ -365,7 +446,7 @@ def fake_tools(monkeypatch, tmp_path, cvedb):
 
     monkeypatch.setattr(nmap, "run", fake_nmap)
 
-    def fake_nuclei(urls, w):
+    def fake_nuclei(urls, w, ctx=None, budget=None):
         calls["nuclei"].extend(urls)
         return [nuclei.parse_result({"template-id": "tls-weak", "host": "https://example.com",
                                      "matched-at": "example.com:443", "ip": "93.184.216.34",
@@ -375,8 +456,9 @@ def fake_tools(monkeypatch, tmp_path, cvedb):
     return calls
 
 
-def _scan(mode="full"):
-    return {"id": "s1", "target_id": "t1", "mode": mode, "input": "example.com", "requested_by_email": "me@x.io", "stages": {}}
+def _scan(mode="full", **more):
+    return {"id": "s1", "target_id": "t1", "mode": mode, "input": "example.com", "requested_by": "u1",
+            "requested_by_email": "me@example.com", "status": "running", "stages": {}, "failed_stages": 0, "started_at": "2026-12-01T00:00:00+00:00", **more}
 
 
 @pytest.mark.parametrize("parallel", [False, True])
@@ -384,14 +466,14 @@ def test_full_pipeline_respects_scope_and_cdn(fake_tools, monkeypatch, parallel)
     from app import pipeline
     from app.pipeline import Pipeline
 
-    settings = pipeline.get_settings()
-    settings.parallel_stages, settings.host_parallel = parallel, 4 if parallel else 1
-    monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
+    s = replace(pipeline.get_settings(), parallel_stages=parallel, host_parallel=4 if parallel else 1, nmap_fresh_hours=0)
+    monkeypatch.setattr(pipeline, "get_settings", lambda: s)
 
     db = FakeDB([{"kind": "domain", "value": "example.com"}, {"kind": "domain", "value": "www.example.com"},
                  {"kind": "domain", "value": "cdn.example.com"}])
-    db.tables["scans"].append(_scan())
-    Pipeline(db, _scan()).run()
+    everything = {"pipeline": [{"id": m, "enabled": True} for m in BUILTIN_PROFILES["full_all"]["modules"]]}
+    db.tables["scans"].append(_scan(**everything))
+    Pipeline(db, _scan(**everything)).run()
 
     scan = db.tables["scans"][0]
     assert scan["status"] == "done", scan
@@ -407,18 +489,20 @@ def test_full_pipeline_respects_scope_and_cdn(fake_tools, monkeypatch, parallel)
     host = next(h for h in db.tables["hosts"] if h["ip"] == "93.184.216.34")
     assert [p["port"] for p in host["ports"]] == [22, 80]
     assert host.get("risk_score") is not None and host["risk_score"] > 0  # scored from CVEs + ports
-    cves = {f["cve_id"] for f in db.tables["findings"] if f["source"] == "cve-local"}
-    assert cves == {"CVE-2021-23017", "CVE-2020-15778"}
+    cves = [f["evidence"] for f in db.tables["findings"] if f["source"] == "cve-local"]
+    # nginx runs once on this server, however many names it has: found by its site, not again by its port.
+    assert len(cves) == 2 and "CVE-2021-23017" in cves[0] and "CVE-2020-15778" in cves[1]
     assert any(f["source"] == "nuclei" for f in db.tables["findings"])
     titles = [n["title"] for n in db.tables["notifications"]]
     # Only a completion notification fires — the per-scan "started" notification
     # was removed because it flooded users (the running scan row already signals
     # the start). See Pipeline.run().
-    assert titles == ["✅ Scan complete — example.com"]
+    assert titles == ["✅ Scan complete: example.com"]
 
-    # New tool stages. whatweb/wafw00f are passive (run on all 4 probed hosts),
-    # while feroxbuster is active and only hits the in-scope hosts.
-    assert len(fake_tools["whatweb"]) == 4
+    # whatweb is passive and looks at all 4 live hosts. wafw00f sends attack-like
+    # requests, so it only goes to the allowlisted ones (a CDN edge included).
+    assert len(fake_tools["whatweb"]) == 4 and scan["stages"]["fingerprint"]["waf"] == 3
+    assert sorted(fake_tools["wafw00f"]) == ["https://cdn.example.com", "https://example.com", "https://www.example.com"]
     assert host["waf"] == "ModSecurity"
     assert "PHP:7.4.3" in host["tech"]
     # Active web tools run on in-scope, NON-CDN hosts only: example.com + www
@@ -429,14 +513,16 @@ def test_full_pipeline_respects_scope_and_cdn(fake_tools, monkeypatch, parallel)
     assert host["dirs"][0]["path"] == "/admin"
     assert any(f["source"] == "testssl" for f in db.tables["findings"])
     dir_findings = [f for f in db.tables["findings"] if f["source"] == "feroxbuster"]
-    assert dir_findings and dir_findings[0]["severity"] == "Low"
-    assert scan["stages"]["nikto"]["status"] == "skipped"  # disabled by default
+    # /about is only an address worth listing, /admin is a finding.
+    assert {f["title"] for f in dir_findings} == {"Admin page is reachable from the internet: /admin"}
+    assert dir_findings[0]["severity"] == "Low"
+    assert scan["stages"]["nikto"]["status"] == "skipped"  # turned off on the server by default
 
     # Re-run: findings are not duplicated, and a user's status change survives.
     db.tables["findings"][0]["status"] = "False Positive"
     count = len(db.tables["findings"])
-    db.tables["scans"][0].update(status="queued")
-    Pipeline(db, _scan()).run()
+    db.tables["scans"][0].update(_scan())
+    Pipeline(db, _scan(**everything)).run()
     assert len(db.tables["findings"]) == count
     assert db.tables["findings"][0]["status"] == "False Positive"
 
@@ -451,7 +537,7 @@ def test_active_stages_refused_without_scope(fake_tools):
     assert scan["status"] == "done"
     assert scan["stages"]["nmap"]["status"] == "refused"
     assert scan["stages"]["nuclei"]["status"] == "refused"
-    assert fake_tools["nmap"] == [] and fake_tools["nuclei"] == []
+    assert not any(fake_tools[t] for t in ("nmap", "nuclei", "ferox", "testssl", "wafw00f", "dns_zone"))
     assert db.tables["subdomains"]  # passive stages still ran
 
 
@@ -462,7 +548,7 @@ def test_out_of_scope_target_refused(fake_tools):
     db.tables["scans"].append(_scan())
     Pipeline(db, _scan()).run()
     assert db.tables["scans"][0]["stages"]["nmap"]["status"] == "refused"
-    assert fake_tools["nmap"] == []
+    assert not any(fake_tools[t] for t in ("nmap", "nuclei", "ferox", "testssl", "wafw00f", "dns_zone"))
 
 
 def test_passive_mode_never_runs_active(fake_tools):
@@ -471,80 +557,33 @@ def test_passive_mode_never_runs_active(fake_tools):
     db = FakeDB([{"kind": "domain", "value": "example.com"}])
     db.tables["scans"].append(_scan("passive"))
     Pipeline(db, _scan("passive")).run()
-    assert fake_tools["nmap"] == [] and fake_tools["nuclei"] == []
-    assert db.tables["scans"][0]["stages"]["nmap"]["status"] == "skipped"
+    assert not any(fake_tools[t] for t in ("nmap", "nuclei", "ferox", "testssl", "wafw00f", "dns_zone"))
+    assert "nmap" not in db.tables["scans"][0]["stages"]
+    assert db.tables["scans"][0]["status"] == "done"
 
 
-# --- persistent queue (poller) -------------------------------------------------
-def test_poller_claims_oldest_and_counts(monkeypatch):
-    from app import jobs
-
-    db = FakeDB([])
-    for i, ts in enumerate(["2026-01-01", "2026-01-02", "2026-01-03"]):
-        db.tables["scans"].append({
-            "id": f"s{i}", "target_id": "t1", "mode": "passive", "input": "example.com" if i == 0 else f"d{i}.example",
-            "status": "queued", "created_at": ts, "stages": {},
-        })
-    wrapper = type("D", (), {"select": db.select, "update": db.update, "close": lambda s=None: None})()
-    monkeypatch.setattr(jobs, "Supabase", lambda: wrapper)
-
-    assert jobs.pending_count() == 3
-    p = jobs.Poller()
-    claimed = p._claim_next()
-    assert claimed["id"] == "s0" and claimed["status"] == "running"  # oldest first
-    # s0 now running, s1/s2 still queued -> 3 pending (queued+running)
-    assert jobs.pending_count() == 3
-    # Claiming again skips the running one and takes the next oldest queued.
-    assert p._claim_next()["id"] == "s1"
-
-    # recover_stale automatically re-queues interrupted scans and leaves
-    # already queued work intact.
-    jobs.recover_stale()
-    statuses = {r["id"]: r["status"] for r in db.tables["scans"]}
-    assert statuses["s0"] == "queued" and statuses["s1"] == "queued" and statuses["s2"] == "queued"
+# --- findings of a database without upsert_findings (a rollback) ----------------
+def _finding(p, title, **kw):
+    return p._row({"title": title, "severity": "Low", "evidence": title, **kw}, "testssl", "tls", "a.example", "https://a.example")
 
 
-def _finding(**kw):
-    return {"target_id": "t1", "host_id": "h1", "affected_url": "https://a.example", "cve_id": None,
-            "severity": "Low", "status": "New", "source": "testssl", **kw}
-
-
-def test_findings_saved_with_an_older_identity_are_updated_not_copied(monkeypatch, tmp_path):
-    """Older rows carry fingerprints from several formulas; match on the details."""
+def test_findings_can_still_be_saved_the_old_way(monkeypatch, tmp_path):
     p = _bare_pipeline(monkeypatch, tmp_path)
-    p.db.tables["hosts"] = [{"id": "h1", "target_id": "t1", "ip": "93.184.216.34"},
-                            {"id": "h2", "target_id": "t1", "ip": "93.184.216.34"}]
+    p.db.missing = {"upsert_findings"}
+    p.db.tables["hosts"] = [{"id": "h1", "target_id": "t1", "ip": "93.184.216.34"}]
     p._upsert_hosts({"93.184.216.34": {"status": "Live"}})
+    old = {"target_id": "t1", "host_id": "h1", "affected_url": "https://a.example", "cve_id": None}
     p.db.tables["findings"] = [
-        {"id": "f1", "fingerprint": "old1", "occurrence_count": 3,
-         **_finding(title="CVE-1: nginx 1", cve_id="CVE-1", status="False Positive", host_id="h2")},
-        {"id": "f2", "fingerprint": "old2", **_finding(title="TLS: not offered", evidence="testssl.sh HSTS: not offered")},
-        {"id": "f3", "fingerprint": "old3", **_finding(title="Possible origin IP", host_id=None)},
+        {"id": "f1", "fingerprint": "old1", "title": "A", "status": "Fixed", "finding_notes": "patched", "occurrence_count": 3, **old},
+        {"id": "f2", "fingerprint": "old2", "title": "B", "status": "False Positive", **old},
+        {"id": "f3", "fingerprint": "old3", "title": "D", "status": "Fixed", **old},
     ]
-    new = p._save_findings([
-        _finding(title="CVE-1: nginx 1", cve_id="CVE-1"),
-        _finding(title="TLS HSTS: not offered", evidence="testssl.sh HSTS: not offered"),
-        _finding(title="TLS OCSP_stapling: not offered", evidence="testssl.sh OCSP_stapling: not offered"),
-        _finding(title="Possible origin IP", host_id=None),
-    ])
-    rows = {r["id"]: r for r in p.db.tables["findings"]}
-    assert new == 1 and len(rows) == 4
-    assert rows["f1"]["occurrence_count"] == 4 and rows["f1"]["status"] == "False Positive"
-    assert rows["f2"]["title"] == "TLS HSTS: not offered"
-
-
-def test_a_fixed_finding_that_is_seen_again_is_reopened(monkeypatch, tmp_path):
-    p = _bare_pipeline(monkeypatch, tmp_path)
-    p.db.tables["findings"] = [
-        {"id": "f1", "fingerprint": "a", **_finding(title="A", status="Fixed"), "finding_notes": "patched"},
-        {"id": "f2", "fingerprint": "b", **_finding(title="B", status="False Positive")},
-        {"id": "f3", "fingerprint": "c", **_finding(title="C", status="Confirmed")},
-        {"id": "f4", "fingerprint": "d", **_finding(title="D", status="Fixed")},
-    ]
-    p._save_findings([_finding(title="A"), _finding(title="B"), _finding(title="C")])
-    rows = {r["id"]: r for r in p.db.tables["findings"]}
-    assert [rows[i]["status"] for i in ("f1", "f2", "f3", "f4")] == ["New", "False Positive", "Confirmed", "Fixed"]
-    assert rows["f1"]["finding_notes"] == "patched" and p.findings_reopened == 1
+    p._save_findings([_finding(p, t, ip="93.184.216.34") for t in "ABC"])
+    rows = {r["title"]: r for r in p.db.tables["findings"]}
+    assert [rows[t]["status"] for t in "ABCD"] == ["New", "False Positive", "New", "Fixed"]
+    assert rows["A"]["finding_notes"] == "patched" and rows["A"]["occurrence_count"] == 4
+    assert (p.findings_new, p.findings_updated, p.findings_reopened) == (1, 2, 1)
+    assert "dedupe_key" not in rows["C"] and rows["C"]["fingerprint"]
 
 
 def test_tls_titles_name_the_check():
@@ -553,40 +592,26 @@ def test_tls_titles_name_the_check():
     assert title({"id": "OCSP_stapling", "finding": "not offered"}) == "TLS OCSP_stapling: not offered"
 
 
-def test_same_domain_is_not_scanned_twice_at_once(monkeypatch):
-    from app import jobs
-    db = FakeDB([])
-    for sid, name in (("s0", "example.com"), ("s1", "Example.com"), ("s2", "other.example")):
-        db.tables["scans"].append({"id": sid, "input": name, "status": "queued", "created_at": sid})
-    wrapper = type("D", (), {"select": db.select, "update": db.update, "close": lambda s=None: None})()
-    monkeypatch.setattr(jobs, "Supabase", lambda: wrapper)
-    p = jobs.Poller()
-    assert p._claim_next()["id"] == "s0"
-    assert p._claim_next()["id"] == "s2"  # s1 waits for s0
-    assert p._claim_next() is None
-    p._inputs.pop("s0")
-    assert p._claim_next()["id"] == "s1"
-
-
 # --- API -----------------------------------------------------------------------
-def test_api_secret_and_validation(monkeypatch):
+def test_api_secret_and_validation(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
-    from app import main
+    from app import config, main, scheduler
 
-    monkeypatch.setattr(main, "recover_stale", lambda: None)
-    monkeypatch.setattr(main.get_settings(), "results_dir", Path(os.environ.get("TMPDIR", "/tmp")), raising=False) \
-        if False else None
     sid = str(uuid.uuid4())
     db = FakeDB([])
     db.tables["scans"].append({"id": sid, "target_id": "t1", "mode": "passive", "input": "example.com",
                                "status": "queued", "stages": {}})
-    monkeypatch.setattr(main, "Supabase", lambda: type("D", (), {"select": db.select, "close": lambda self=None: None})())
+    monkeypatch.setattr(main, "Supabase", lambda: db)
+    monkeypatch.setattr(scheduler, "Supabase", lambda: db)
+    woken = []
     # Don't start a real polling thread in the test.
-    monkeypatch.setattr(main, "Poller", lambda: type("P", (), {"start": lambda s: None, "stop": lambda s: None, "current": None})())
-    monkeypatch.setattr(main, "pending_count", lambda: 0)
-    monkeypatch.setenv("RESULTS_DIR", "/tmp/recon-test")
-    main.get_settings.__globals__["_settings"] = None
+    monkeypatch.setattr(main, "Poller", lambda: type("P", (), {
+        "start": lambda s: None, "stop": lambda s: None, "wake": lambda s: woken.append(1), "current": None, "running": []})())
+    monkeypatch.setattr(scheduler.Housekeeper, "start", lambda self: self.tick())
+    monkeypatch.setenv("RESULTS_DIR", str(tmp_path))
+    monkeypatch.setenv("RUN_POLLER", "1")
+    monkeypatch.setattr(config, "_settings", None)
 
     with TestClient(main.app) as client:
         body = {"target": "example.com", "scan_id": sid, "mode": "passive"}
@@ -598,7 +623,14 @@ def test_api_secret_and_validation(monkeypatch):
         assert client.post("/scan", json=mismatch, headers={"X-Worker-Secret": "test-secret"}).status_code == 400
         r = client.post("/scan", json=body, headers={"X-Worker-Secret": "test-secret"})
         assert r.status_code == 202 and r.json()["status"] == "accepted"
-        assert client.get("/health").json() == {"ok": True, "pending": 0}
+        assert woken  # no need to wait for the next poll
+        reads = len(db.rpcs)
+        health = client.get("/health").json()
+        assert health == {"ok": True, "pending": 1, "db_ok": True, "version": scheduler.VERSION, "polling": True}
+        assert len(db.rpcs) == reads and "secret" not in str(health)
+        db.broken = {"scans"}
+        main.housekeeper.tick()
+        assert client.get("/health").json()["db_ok"] is False
         assert client.get("/docs").status_code == 404
 
 
@@ -638,9 +670,9 @@ def test_findings_belong_to_the_user_who_requested_the_scan(fake_tools):
 
 
 # --- parallel engine ------------------------------------------------------------
-def _bare_pipeline(monkeypatch, tmp_path, **settings):
+def _bare_pipeline(monkeypatch, tmp_path, **changes):
     from app import pipeline
-    monkeypatch.setattr(pipeline, "get_settings", lambda: type("S", (), {"results_dir": tmp_path, **settings})())
+    monkeypatch.setattr(pipeline, "get_settings", lambda: settings(tmp_path, **changes))
     db = FakeDB([])
     db.tables["scans"].append({**_scan(), "status": "running"})
     return pipeline.Pipeline(db, _scan())
@@ -697,10 +729,11 @@ def test_stop_kills_the_running_tool(monkeypatch, tmp_path):
 
 def test_scan_stopped_in_last_stage_is_not_marked_done(monkeypatch, tmp_path):
     p = _bare_pipeline(monkeypatch, tmp_path)
-    monkeypatch.setattr(p, "_run", lambda: p.db.tables["scans"][0].update(status="failed"))
+    monkeypatch.setattr(p, "_run", lambda: p.db.tables["scans"][0].update(status="failed", error="cancelled by user"))
     p.run()
     assert p.db.tables["scans"][0]["status"] == "failed"
     assert p.db.tables["scans"][0]["error"] == "cancelled by user"
+    assert p.db.tables["notifications"][0]["title"].startswith("⏹️ Scan stopped")
 
 
 def test_silent_tools_are_not_killed_as_waf(monkeypatch, tmp_path):

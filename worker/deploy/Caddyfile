@@ -39,6 +39,17 @@
 
 	header -Server
 	log {
-		output file /var/log/caddy/recon-worker.log
+		output file /var/log/caddy/recon-worker.log {
+			roll_size 20MiB
+			roll_keep 5
+			roll_keep_for 336h
+		}
+		# Without this filter the shared secret ends up in the log file.
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Worker-Secret delete
+			}
+		}
 	}
 }

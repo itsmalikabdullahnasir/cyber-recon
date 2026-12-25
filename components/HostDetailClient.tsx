@@ -1,172 +1,106 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, type ChangeEvent, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { ScanStatusIcon } from "@/components/dashboard/RecentScans";
+import { FindingDetail } from "@/components/findings/FindingDetail";
+import { StatusBadge, titleOf, TrustBadges, useTeamMembers } from "@/components/findings/parts";
+import type { FindingRow } from "@/components/findings/types";
+import { AddFinding } from "@/components/FindingsTab";
 import { LikelihoodBadge } from "@/components/LikelihoodBadge";
 import { LocalTime } from "@/components/LocalTime";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { StatusDot } from "@/components/StatusDot";
+import { CertificateText } from "@/components/SubdomainsTab";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
+import { isOpen } from "@/lib/risk";
 import { SEVERITIES, riskWord } from "@/lib/severity";
 import { createClient } from "@/lib/supabase/client";
-import {
-  SEVERITY_ORDER,
-  type Finding,
-  type FindingStatus,
-  type Host,
-  type HostStatus,
-  type Likelihood,
-  type Scan,
-  type Severity,
-  type Target,
-} from "@/lib/types";
+import { ipBytes } from "@/lib/target";
+import { SEVERITY_ORDER, type Host, type HostStatus, type Scan, type Subdomain, type Target } from "@/lib/types";
 
-type HostHistoryItem = {
-  id: string;
-  ip: string;
-  status: string | null;
-  open_ports: string | null;
-  services: string | null;
-  tech?: string[] | null;
-  risk_score: number | null;
-  captured_at: string;
+export type HostHistoryItem = {
+  id: string; ip: string; status: string | null; open_ports: string | null; services: string | null;
+  tech?: string[] | null; risk_score: number | null; captured_at: string;
 };
-
-type Subdomain = {
-  id: string;
-  subdomain: string;
-  ips?: string[] | null;
-  status?: string | null;
-};
-
-/** The fields people can edit, as they were last saved. */
-type HostValues = {
-  ip: string;
-  status: HostStatus;
-  ports: string;
-  services: string;
-  osGuess: string;
-  exploitability: Likelihood;
-  notes: string;
-  checkedBy: string;
-};
+export type HostName = Pick<Subdomain, "id" | "name" | "status" | "cnames" | "ipv6" | "cert" | "http_title">;
 
 const HOST_STATUSES: HostStatus[] = ["Live", "Down", "Filtered"];
-const FINDING_STATUSES: FindingStatus[] = ["New", "Confirmed", "Reported", "Fixed", "False Positive"];
 const LOWEST_FIRST = [...SEVERITIES].reverse();
 const MODE_LABELS: Record<Scan["mode"], string> = { full: "Full scan", passive: "Passive scan", enrich: "Enrichment" };
 const SCAN_STATUS: Record<Scan["status"], string> = { queued: "waiting", running: "running", done: "finished", failed: "failed" };
 
-export function HostDetailClient({
-  host,
-  target,
-  findings: initialFindings,
-  history = [],
-  subdomains = [],
-  scans = [],
-}: {
-  host: Host;
-  target?: Target;
-  findings: Finding[];
-  history?: HostHistoryItem[];
-  subdomains?: Subdomain[];
-  scans?: Scan[];
+export function HostDetailClient({ host, target, findings, history, names, scans }: {
+  host: Host; target: Pick<Target, "id" | "name" | "domain">; findings: FindingRow[]; history: HostHistoryItem[]; names: HostName[]; scans: Scan[];
 }) {
-  const [values, setValues] = useState<HostValues>({
-    ip: host.ip,
-    status: host.status,
-    ports: host.open_ports ?? "",
-    services: host.services ?? "",
-    osGuess: host.os_guess ?? "",
-    exploitability: host.exploitability,
-    notes: host.notes ?? "",
-    checkedBy: host.checked_by ?? "",
-  });
   const [editing, setEditing] = useState(false);
-
-  // The lazy initializer runs once for this mounted host view, keeping render
-  // pure while the asset-age labels remain stable during form edits.
   const [now] = useState(Date.now);
-
-  const createdAtMs = host.created_at ? new Date(host.created_at).getTime() : 0;
-  const lastScannedMs = host.last_scanned ? new Date(host.last_scanned).getTime() : 0;
-  const isNewAsset = createdAtMs > 0 && now - createdAtMs < 7 * 86400000;
-  const isDisappeared =
-    host.status === "Filtered" ||
-    (lastScannedMs > 0 && now - lastScannedMs > 14 * 86400000);
-
-  // Associated subdomains matching this IP or host
-  const associatedDomains = useMemo(() => {
-    return subdomains.filter((s) => (s.ips ?? []).includes(host.ip) || s.subdomain === host.hostname);
-  }, [subdomains, host.ip, host.hostname]);
+  const days = (value: string | null) => (value ? Math.floor((now - new Date(value).getTime()) / 86_400_000) : null);
+  const lastSeen = days(host.last_scanned);
+  const ipv6 = [...new Set([...(host.ipv6 ?? []), ...names.flatMap((name) => name.ipv6 ?? [])])];
+  const score = host.risk_score ?? null;
 
   return (
     <div className="flex flex-col gap-4">
       <Card glow>
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
-          <div className="flex min-w-0 items-start gap-4">
-            <span className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-[20px] border border-border-strong bg-tint-strong text-accent sm:flex">
-              <Icon name="server" size={28} strokeWidth={1.4} />
-            </span>
-            <div className="min-w-0">
-              <h1 className="break-all font-mono text-xl font-medium leading-tight sm:text-2xl">{values.ip}</h1>
-              {host.hostname && <p className="mt-1 break-all font-mono text-[13px] text-muted">{host.hostname}</p>}
-              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                <span className="badge"><StatusDot status={values.status} /><span className="ml-0.5 text-foreground">{values.status}</span></span>
-                {isNewAsset && <span className="badge border-success/40 bg-success/10 text-success">Found in the last 7 days</span>}
-                {isDisappeared && <span className="badge border-warning/40 bg-warning/10 text-warning">May be gone</span>}
-              </div>
-              <p className="mt-2.5 text-xs text-muted">
-                Target {target?.name ?? "not set"} · {host.last_scanned ? <>last scanned <LocalTime value={host.last_scanned} show="date" /></> : "never scanned"}
-              </p>
+          <div className="min-w-0">
+            <h1 className="break-all font-mono text-xl font-medium leading-tight sm:text-2xl">{host.ip}</h1>
+            {host.hostname && <p className="mt-1 break-all font-mono text-[13px] text-muted">{host.hostname}</p>}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <span className="badge"><StatusDot status={host.status} /><span className="ml-0.5 text-foreground">{host.status}</span></span>
+              {(days(host.created_at) ?? 99) < 7 && <span className="badge border-success/40 bg-success/10 text-success">Found in the last 7 days</span>}
+              {lastSeen !== null && lastSeen > 14 && <span className="badge border-warning/40 bg-warning/10 text-warning">Not scanned for {lastSeen} days</span>}
             </div>
+            <p className="mt-2.5 text-xs text-muted">
+              Part of <Link href={`/targets/${target.id}`} className="text-accent hover:underline">{target.name}</Link>
+              {" · "}{host.last_scanned ? <>last scanned <LocalTime value={host.last_scanned} show="date" /></> : "never scanned"}
+            </p>
           </div>
-
           <div className="flex items-start gap-6">
             <div>
               <div className="flex items-center gap-2.5">
-                <span className="numeral text-[40px]">{host.risk_score ?? "—"}</span>
-                {host.risk_score !== null && host.risk_score !== undefined && <SeverityBadge value={riskWord(host.risk_score)} />}
+                {score === null ? <span className="text-[13px] text-muted">No risk score yet</span> : <><span className="numeral text-[40px]">{score}</span><SeverityBadge value={riskWord(score)} /></>}
               </div>
-              <p className="mt-1.5 text-xs text-muted">{host.risk_score === null || host.risk_score === undefined ? "No risk score yet" : "Risk out of 100"}</p>
+              {score !== null && <p className="mt-1.5 text-xs text-muted">Risk out of 100</p>}
             </div>
-            <button type="button" aria-expanded={editing} aria-controls="edit-host" onClick={() => setEditing((open) => !open)} className="btn">
-              <Icon name={editing ? "x" : "edit"} size={15} /> {editing ? "Close editor" : "Edit host"}
+            <button type="button" aria-expanded={editing} aria-controls="edit-host" onClick={() => setEditing(!editing)} className="btn min-h-10">
+              <Icon name={editing ? "x" : "edit"} size={15} /> {editing ? "Close" : "Edit"}
             </button>
           </div>
         </div>
 
         <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 border-t border-border pt-5 sm:grid-cols-3 lg:grid-cols-6">
-          <Fact label="Operating system">{values.osGuess || "Unknown"}</Fact>
-          <Fact label="Exploitability"><LikelihoodBadge value={values.exploitability} /></Fact>
+          <Fact label="Operating system">{host.os_guess || "Unknown"}</Fact>
+          <Fact label="Rated by a person"><LikelihoodBadge value={host.exploitability} /></Fact>
           <Fact label="CDN">{host.cdn_name ?? (host.is_cdn ? "Yes" : "None")}</Fact>
-          <Fact label="Web firewall (WAF)">{host.waf ?? "None found"}</Fact>
-          <Fact label="Network (ASN)">{host.asn ?? "Unknown"}</Fact>
-          <Fact label="Checked by">{values.checkedBy || "Nobody yet"}</Fact>
-          <Fact label="Technology" className="col-span-full">
-            {host.tech?.length ? (
-              <span className="flex flex-wrap gap-1.5">
-                {host.tech.map((name) => <span key={name} className="badge font-mono text-foreground">{name}</span>)}
-              </span>
-            ) : "None found"}
-          </Fact>
-          {values.notes && <Fact label="Notes" className="col-span-full">{values.notes}</Fact>}
+          <Fact label="Web firewall">{host.waf ?? "None found"}</Fact>
+          <Fact label="Network">{host.asn ?? "Unknown"}</Fact>
+          <Fact label="Checked by">{host.checked_by || "Nobody yet"}</Fact>
+          {ipv6.length > 0 && <Fact label="IPv6 addresses" className="col-span-full"><span className="font-mono">{ipv6.join(", ")}</span></Fact>}
+          {!!host.origin_ips?.length && <Fact label="Possible real server" className="col-span-full"><span className="font-mono">{host.origin_ips.join(", ")}</span></Fact>}
+          {!!host.tech?.length && (
+            <Fact label="Software" className="col-span-full">
+              <span className="flex flex-wrap gap-1.5">{host.tech.map((name) => <span key={name} className="badge font-mono text-foreground">{name}</span>)}</span>
+            </Fact>
+          )}
+          {host.notes && <Fact label="Notes" className="col-span-full"><span className="whitespace-pre-line">{host.notes}</span></Fact>}
         </dl>
       </Card>
 
-      {editing && <EditHost hostId={host.id} initial={values} onSaved={setValues} onClose={() => setEditing(false)} />}
+      {editing && <EditHost host={host} onClose={() => setEditing(false)} />}
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-4">
-          <OpenPorts ports={host.ports ?? []} listed={values.ports} services={values.services} />
-          <HostFindings host={host} initial={initialFindings} />
+          <HostFindings host={host} findings={findings} />
+          <OpenPorts host={host} listed={host.open_ports ?? ""} services={host.services ?? ""} />
           <ChangeHistory history={history} />
         </div>
         <div className="flex min-w-0 flex-col gap-4">
-          <Names target={target} ip={values.ip} hostname={host.hostname} domains={associatedDomains} />
-          <TargetScans scans={scans} targetName={target?.name} />
+          <Names names={names} targetId={target.id} />
+          <TargetScans scans={scans} targetName={target.name} />
         </div>
       </div>
     </div>
@@ -191,89 +125,82 @@ function Labelled({ label, children, className = "" }: { label: string; children
   );
 }
 
-function EditHost({ hostId, initial, onSaved, onClose }: {
-  hostId: string; initial: HostValues; onSaved: (values: HostValues) => void; onClose: () => void;
-}) {
-  const [values, setValues] = useState(initial);
-  const [saved, setSaved] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+/** The fields people can edit, by their column in the database. */
+const fieldsOf = (host: Host) => ({
+  ip: host.ip, status: host.status as string, open_ports: host.open_ports ?? "", services: host.services ?? "",
+  os_guess: host.os_guess ?? "", exploitability: host.exploitability as string, notes: host.notes ?? "", checked_by: host.checked_by ?? "",
+});
+type Fields = ReturnType<typeof fieldsOf>;
 
-  const bind = (key: keyof HostValues) => ({
+function EditHost({ host, onClose }: { host: Host; onClose: () => void }) {
+  const router = useRouter();
+  const [start] = useState(() => fieldsOf(host));
+  const [values, setValues] = useState(start);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const changed = (Object.keys(start) as (keyof Fields)[]).filter((key) => values[key] !== start[key]);
+
+  const bind = (key: keyof Fields) => ({
     value: values[key],
-    onChange: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((prev) => ({ ...prev, [key]: e.target.value })),
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setValues((current) => ({ ...current, [key]: event.target.value })),
   });
 
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
-    setLoading(true);
-    setSaveError(null);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from("hosts")
-        .update({
-          ip: values.ip,
-          status: values.status,
-          open_ports: values.ports || null,
-          services: values.services || null,
-          os_guess: values.osGuess || null,
-          exploitability: values.exploitability,
-          notes: values.notes || null,
-          checked_by: values.checkedBy || null,
-        })
-        .eq("id", hostId);
-      // Don't claim success when the write failed (e.g. an invalid enum value or
-      // an RLS denial): surface the error instead of flashing "saved".
-      if (error) {
-        setSaveError(error.message);
-        return;
-      }
-      onSaved(values);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-    } finally {
-      // Always clear the spinner, even if the request threw — otherwise the Save
-      // button stays stuck on "Saving…" and disabled forever.
-      setLoading(false);
-    }
+  // Only what was changed is sent: a scan may have updated the other fields since the page was opened.
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!ipBytes(values.ip.trim())) return setError("Write an IP address, like 203.0.113.10.");
+    setBusy(true);
+    setError(null);
+    const { data, error: saveError } = await createClient().from("hosts")
+      .update(Object.fromEntries(changed.map((key) => [key, values[key].trim() || null]))).eq("id", host.id).select("id");
+    setBusy(false);
+    if (saveError) return setError(saveError.code === "23505" ? "This target already has a host with that address." : `Could not save: ${saveError.message}`);
+    if (!data?.length) return setError("Nothing was saved. Your role may not allow it, or somebody deleted this host.");
+    router.refresh();
+    onClose();
+  }
+
+  async function remove() {
+    if (!confirm(`Delete the host ${host.ip}? It goes for everyone on the team. A later scan can find it again.`)) return;
+    setBusy(true);
+    setError(null);
+    const { data, error: deleteError } = await createClient().rpc("delete_host", { p_host_id: host.id });
+    const answer = data as { deleted?: boolean; reason?: string | null } | null;
+    if (!deleteError && answer?.deleted) return router.push(`/targets/${host.target_id}?tab=assets&show=hosts`);
+    setBusy(false);
+    setError(`The host was not deleted: ${deleteError?.message ?? answer?.reason ?? "your role may not allow it."}`);
   }
 
   return (
-    <Card id="edit-host">
+    <Card id="edit-host" className="animate-fade-in">
       <CardHeader icon="edit" title="Edit host" sub="The next port scan can overwrite ports, services, operating system and status." />
-      <form onSubmit={handleSave} className="mt-5">
+      <form onSubmit={(event) => void save(event)} className="mt-5">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Labelled label="IP address"><input type="text" {...bind("ip")} className="field font-mono" /></Labelled>
-          <Labelled label="Status">
-            <select {...bind("status")} className="field">{HOST_STATUSES.map((option) => <option key={option}>{option}</option>)}</select>
-          </Labelled>
-          <Labelled label="Exploitability">
-            <select {...bind("exploitability")} className="field">{LOWEST_FIRST.map((option) => <option key={option}>{option}</option>)}</select>
-          </Labelled>
-          <Labelled label="Open ports"><input type="text" {...bind("ports")} placeholder="80/tcp, 443/tcp" className="field font-mono" /></Labelled>
-          <Labelled label="Services"><input type="text" {...bind("services")} placeholder="nginx, OpenSSH" className="field" /></Labelled>
-          <Labelled label="Operating system"><input type="text" {...bind("osGuess")} placeholder="Linux 5.x" className="field" /></Labelled>
-          <Labelled label="Notes" className="sm:col-span-2"><input type="text" {...bind("notes")} placeholder="Exposure, owner or what you tested" className="field" /></Labelled>
-          <Labelled label="Checked by"><input type="text" {...bind("checkedBy")} placeholder="Your name" className="field" /></Labelled>
+          <Labelled label="IP address"><input {...bind("ip")} className="field font-mono" /></Labelled>
+          <Labelled label="Status"><select {...bind("status")} className="field">{HOST_STATUSES.map((option) => <option key={option}>{option}</option>)}</select></Labelled>
+          <Labelled label="How risky do you think it is?"><select {...bind("exploitability")} className="field">{LOWEST_FIRST.map((option) => <option key={option}>{option}</option>)}</select></Labelled>
+          <Labelled label="Open ports"><input {...bind("open_ports")} placeholder="80/tcp, 443/tcp" className="field font-mono" /></Labelled>
+          <Labelled label="Services"><input {...bind("services")} placeholder="nginx, OpenSSH" className="field" /></Labelled>
+          <Labelled label="Operating system"><input {...bind("os_guess")} placeholder="Linux 5.x" className="field" /></Labelled>
+          <Labelled label="Notes" className="sm:col-span-2"><textarea {...bind("notes")} rows={2} placeholder="Exposure, owner or what you tested" className="field" /></Labelled>
+          <Labelled label="Checked by"><input {...bind("checked_by")} placeholder="Your name" className="field" /></Labelled>
         </div>
-        <div className="mt-5 flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={loading} className="btn btn-accent">{loading ? "Saving…" : "Save changes"}</button>
-          <button type="button" onClick={onClose} className="btn">Close</button>
-          <span role="status" className="text-sm">
-            {saved && <span className="text-success">Saved</span>}
-            {saveError && <span className="text-danger">Could not save: {saveError}</span>}
-          </span>
+        {error && <p role="alert" className="mt-4 text-[13px] text-danger">{error}</p>}
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <button type="submit" disabled={busy || !changed.length} className="btn btn-accent min-h-10">{busy ? "Saving" : "Save changes"}</button>
+          <button type="button" onClick={onClose} className="btn min-h-10">Cancel</button>
+          <button type="button" onClick={() => void remove()} disabled={busy} className="btn btn-ghost min-h-10 hover:text-danger sm:ml-auto"><Icon name="trash" size={14} /> Delete host</button>
         </div>
       </form>
     </Card>
   );
 }
 
-function OpenPorts({ ports, listed, services }: { ports: NonNullable<Host["ports"]>; listed: string; services: string }) {
+function OpenPorts({ host, listed, services }: { host: Host; listed: string; services: string }) {
+  const ports = host.ports ?? [];
   return (
     <Card>
-      <CardHeader icon="lock" title="Open ports" sub="What the last port scan found" action={ports.length > 0 ? <span className="text-xs text-muted">{ports.length} open</span> : undefined} />
+      <CardHeader icon="lock" title="Open ports" sub={host.ports_scanned_at ? <>Scanned <LocalTime value={host.ports_scanned_at} /></> : "What the last port scan found"} action={ports.length > 0 ? <span className="text-xs text-muted">{ports.length} open</span> : undefined} />
       {ports.length > 0 ? (
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[440px] text-left text-[13px]">
@@ -290,15 +217,17 @@ function OpenPorts({ ports, listed, services }: { ports: NonNullable<Host["ports
                 <tr key={`${port.port}-${port.protocol}-${index}`}>
                   <td className="py-2.5 pr-4 font-mono font-medium">{port.port}<span className="text-muted-dim">/{port.protocol}</span></td>
                   <td className="py-2.5 pr-4">{port.service ?? <span className="text-muted-dim">Unknown</span>}</td>
-                  <td className="py-2.5 pr-4 text-muted">{[port.product, port.version].filter(Boolean).join(" ") || "—"}</td>
-                  <td className="py-2.5 text-muted">{port.extrainfo ?? "—"}</td>
+                  <td className="py-2.5 pr-4 text-muted">{[port.product, port.version].filter(Boolean).join(" ")}</td>
+                  <td className="py-2.5 text-muted">{port.extrainfo}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       ) : !listed && (
-        <Empty icon="lock" className="mt-4" title="No open ports recorded">A full scan checks ports. Hosts behind a CDN are skipped.</Empty>
+        <Empty icon="lock" className="mt-4" title="No open ports recorded">
+          {host.is_cdn ? "This address belongs to a CDN, so its ports say nothing about the target and are not scanned." : host.ports_scanned_at ? "The last port scan found nothing open." : "Only a full scan checks ports. Start one from the target page."}
+        </Empty>
       )}
       {(listed || services) && (
         <p className="mt-3 line-clamp-3 break-words border-t border-border pt-3 text-xs text-muted">
@@ -309,144 +238,43 @@ function OpenPorts({ ports, listed, services }: { ports: NonNullable<Host["ports
   );
 }
 
-function HostFindings({ host, initial }: { host: Host; initial: Finding[] }) {
-  const [findingsList, setFindingsList] = useState<Finding[]>(initial);
-  const [fTitle, setFTitle] = useState("");
-  const [fType, setFType] = useState("");
-  const [fSeverity, setFSeverity] = useState<Severity>("Info");
-  const [fStatus, setFStatus] = useState<FindingStatus>("New");
-  const [fEvidence, setFEvidence] = useState("");
-  const [fRemediation, setFRemediation] = useState("");
-  const [fError, setFError] = useState<string | null>(null);
-  const [fLoading, setFLoading] = useState(false);
-  const [fAdding, setFAdding] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-
-  async function handleAddFinding(e: React.FormEvent) {
-    e.preventDefault();
-    if (!fTitle.trim()) {
-      setFError("Give the finding a title.");
-      return;
-    }
-    setFError(null);
-    setFLoading(true);
-
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from("findings")
-      .insert({
-        target_id: host.target_id,
-        host_id: host.id,
-        title: fTitle.trim(),
-        type: fType.trim() || null,
-        severity: fSeverity,
-        status: fStatus,
-        evidence: fEvidence.trim() || null,
-        remediation: fRemediation.trim() || null,
-      })
-      .select()
-      .single();
-
-    if (error) {
-      setFError(`Could not add the finding: ${error.message}`);
-      setFLoading(false);
-      return;
-    }
-
-    if (data) {
-      setFindingsList((prev) => [data as Finding, ...prev]);
-    }
-    setFTitle("");
-    setFType("");
-    setFSeverity("Info");
-    setFStatus("New");
-    setFEvidence("");
-    setFRemediation("");
-    setFLoading(false);
-    setFAdding(false);
-  }
-
-  async function handleDeleteFinding(id: string) {
-    if (!confirm("Delete this finding? It is removed for everyone who can see this target.")) return;
-    setDeletingId(id);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("findings").delete().eq("id", id);
-      // Only drop it from the list when the server actually deleted it;
-      // otherwise the row reappears on reload and the UI lied.
-      if (!error) setFindingsList((prev) => prev.filter((f) => f.id !== id));
-    } finally {
-      setDeletingId(null);
-    }
-  }
-
-  // SEVERITY_ORDER is ascending (Info=0 … Critical=4), so subtracting b from a
-  // sorts highest-severity first — the order a security view wants.
-  const sortedFindings = [...findingsList].sort(
-    (a, b) => (SEVERITY_ORDER[b.severity] ?? -1) - (SEVERITY_ORDER[a.severity] ?? -1),
-  );
+function HostFindings({ host, findings }: { host: Host; findings: FindingRow[] }) {
+  const router = useRouter();
+  const members = useTeamMembers();
+  const [adding, setAdding] = useState(false);
+  const [all, setAll] = useState(false);
+  const [opened, setOpened] = useState<FindingRow | null>(null);
+  const sorted = [...findings].sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)) || SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]);
+  const shown = all ? sorted : sorted.slice(0, 10);
+  const open = findings.filter(isOpen).length;
+  if (adding) return <AddFinding targetId={host.target_id} hostId={host.id} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); router.refresh(); }} />;
 
   return (
     <Card>
       <CardHeader
         icon="findings"
         title="Findings"
-        sub={findingsList.length ? `${findingsList.length} on this host, worst first` : undefined}
-        action={!fAdding && (
-          <button type="button" onClick={() => setFAdding(true)} className="btn btn-sm"><Icon name="plus" size={14} strokeWidth={2.2} /> Add finding</button>
-        )}
+        sub={findings.length ? `${open} open, ${findings.length - open} closed` : undefined}
+        action={<button type="button" onClick={() => setAdding(true)} className="btn btn-sm min-h-10"><Icon name="plus" size={14} strokeWidth={2.2} /> Add a finding</button>}
       />
-
-      {fAdding && (
-        <form onSubmit={handleAddFinding} className="tile mt-4 flex flex-col gap-3 p-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Labelled label="Title"><input type="text" value={fTitle} onChange={(e) => setFTitle(e.target.value)} autoFocus className="field" /></Labelled>
-            <Labelled label="Type"><input type="text" value={fType} onChange={(e) => setFType(e.target.value)} placeholder="XSS, SQL injection, port, header" className="field" /></Labelled>
-            <Labelled label="Severity">
-              <select value={fSeverity} onChange={(e) => setFSeverity(e.target.value as Severity)} className="field">{LOWEST_FIRST.map((option) => <option key={option}>{option}</option>)}</select>
-            </Labelled>
-            <Labelled label="Status">
-              <select value={fStatus} onChange={(e) => setFStatus(e.target.value as FindingStatus)} className="field">{FINDING_STATUSES.map((option) => <option key={option}>{option}</option>)}</select>
-            </Labelled>
-          </div>
-          <Labelled label="Evidence"><textarea value={fEvidence} onChange={(e) => setFEvidence(e.target.value)} placeholder="Request, response or steps to reproduce" rows={2} className="field font-mono" /></Labelled>
-          <Labelled label="How to fix it"><textarea value={fRemediation} onChange={(e) => setFRemediation(e.target.value)} rows={2} className="field" /></Labelled>
-          {fError && <p role="alert" className="text-sm text-danger">{fError}</p>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={fLoading} className="btn btn-accent">{fLoading ? "Adding…" : "Add finding"}</button>
-            <button type="button" onClick={() => setFAdding(false)} className="btn">Cancel</button>
-          </div>
-        </form>
-      )}
-
-      {sortedFindings.length > 0 ? (
+      {shown.length > 0 ? (
         <ul className="mt-3 divide-y divide-border">
-          {sortedFindings.map((f) => (
-            <li key={f.id} className="flex items-start gap-3 py-3">
-              <div className="min-w-0 flex-1">
-                <p className="break-words text-sm font-medium">{f.title}</p>
-                <p className="mt-0.5 text-xs text-muted">
-                  {[f.status, f.type, f.found_by && `found by ${f.found_by}`].filter(Boolean).join(" · ")}
-                </p>
-                {f.evidence && <p className="mt-1.5 line-clamp-2 break-words font-mono text-xs text-muted-dim">{f.evidence}</p>}
-              </div>
-              <SeverityBadge value={f.severity} className="mt-0.5" />
-              <button
-                type="button"
-                onClick={() => void handleDeleteFinding(f.id)}
-                disabled={deletingId === f.id}
-                aria-label={`Delete finding: ${f.title}`}
-                title="Delete finding"
-                className="btn btn-icon btn-sm btn-ghost -mt-0.5 hover:text-danger"
-              >
-                <Icon name="trash" size={15} />
+          {shown.map((finding) => (
+            <li key={finding.id}>
+              <button type="button" onClick={() => setOpened(finding)} className={`-mx-2 flex w-[calc(100%+1rem)] flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl px-2 py-3 text-left transition-colors hover:bg-tint ${isOpen(finding) ? "" : "opacity-65"}`}>
+                <span className="min-w-0 flex-1 basis-60 break-words text-sm font-medium">{titleOf(finding)}</span>
+                <TrustBadges finding={finding} />
+                {finding.status !== "New" && <StatusBadge value={finding.status} />}
+                <SeverityBadge value={finding.severity} />
               </button>
             </li>
           ))}
         </ul>
-      ) : !fAdding && (
+      ) : (
         <Empty icon="shield" className="mt-4" title="No findings on this host">Scans add what they find. You can also add one by hand.</Empty>
       )}
+      {shown.length < sorted.length && <button type="button" onClick={() => setAll(true)} className="btn btn-sm mt-3 min-h-10">Show all {sorted.length}</button>}
+      {opened && <FindingDetail key={opened.id} finding={opened} members={members} onClose={() => setOpened(null)} onUpdated={() => router.refresh()} />}
     </Card>
   );
 }
@@ -487,7 +315,7 @@ function ChangeHistory({ history }: { history: HostHistoryItem[] }) {
                     <td className="py-2.5 pr-4 font-mono text-xs">{snapshot.open_ports || <span className="font-sans text-muted-dim">None</span>}</td>
                     <td className="whitespace-nowrap py-2.5 text-right">
                       {change !== 0 && <span className="mr-2 text-xs text-muted-dim" title="Change since the snapshot before">{change > 0 ? `+${change}` : change}</span>}
-                      <span className="font-medium">{snapshot.risk_score ?? "—"}</span>
+                      <span className="font-medium">{snapshot.risk_score ?? "None"}</span>
                     </td>
                   </tr>
                 );
@@ -497,53 +325,33 @@ function ChangeHistory({ history }: { history: HostHistoryItem[] }) {
         </div>
       ) : (
         <Empty icon="clock" className="mt-4" title="No snapshots yet">
-          If this stays empty after a new scan, apply migration 20261108001700 to turn snapshots on.
+          The first one is saved when a scan sees a change on this host.
         </Empty>
       )}
     </Card>
   );
 }
 
-/** Which names lead to this address: target domain, then this host, then subdomains. */
-function Names({ target, ip, hostname, domains }: { target?: Target; ip: string; hostname: string | null; domains: Subdomain[] }) {
-  const step = "relative flex gap-3 pb-4 last:pb-0";
-  const line = <span aria-hidden className="absolute bottom-0 left-[15.5px] top-8 w-px bg-border-strong" />;
-  const dot = "flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border-strong bg-inset text-accent";
+/** The names of the target that lead to this address, with their certificates. */
+function Names({ names, targetId }: { names: HostName[]; targetId: string }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? names : names.slice(0, 8);
   return (
     <Card>
-      <CardHeader icon="link" title="Names for this address" />
-      <ol className="mt-4">
-        <li className={step}>
-          {line}
-          <span className={dot}><Icon name="target" size={15} /></span>
-          <div className="min-w-0">
-            <p className="text-xs text-muted">Target</p>
-            <p className="break-all font-mono text-[13px]">{target?.domain ?? target?.name ?? "Not set"}</p>
-          </div>
-        </li>
-        <li className={step}>
-          {line}
-          <span className={dot}><Icon name="server" size={15} /></span>
-          <div className="min-w-0">
-            <p className="text-xs text-muted">This host</p>
-            <p className="break-all font-mono text-[13px]">{ip}</p>
-            {hostname && <p className="break-all font-mono text-xs text-muted">{hostname}</p>}
-          </div>
-        </li>
-        <li className={step}>
-          <span className={dot}><Icon name="globe" size={15} /></span>
-          <div className="min-w-0">
-            <p className="text-xs text-muted">Subdomains ({domains.length})</p>
-            {domains.length ? (
-              <ul className="mt-0.5 space-y-0.5">
-                {domains.map((domain) => <li key={domain.id} className="break-all font-mono text-[13px]">{domain.subdomain}</li>)}
-              </ul>
-            ) : (
-              <p className="text-[13px]">No subdomain is linked to this address.</p>
-            )}
-          </div>
-        </li>
-      </ol>
+      <CardHeader icon="globe" title="Names for this address" sub={names.length ? `${names.length} ${names.length === 1 ? "name points" : "names point"} here` : undefined} />
+      {names.length ? (
+        <ul className="mt-2 divide-y divide-border">
+          {shown.map((name) => (
+            <li key={name.id} className="py-2.5">
+              <Link href={`/targets/${targetId}?tab=assets&q=${encodeURIComponent(name.name)}`} className="break-all font-mono text-[13px] hover:text-accent hover:underline">{name.name}</Link>
+              {name.http_title && <p className="mt-0.5 break-words text-xs text-muted">{name.http_title}</p>}
+              {!!name.cnames?.length && <p className="mt-0.5 break-all text-xs text-muted">Points to {name.cnames.join(", ")}</p>}
+              {name.cert && <p className="mt-0.5 flex items-start gap-1.5 text-xs text-muted"><Icon name="lock" size={12} className="mt-0.5" /><span className="min-w-0 break-words"><CertificateText cert={name.cert} /></span></p>}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="mt-4 text-[13px] text-muted">No name of this target points to this address.</p>}
+      {shown.length < names.length && <button type="button" onClick={() => setAll(true)} className="btn btn-sm mt-3 min-h-10">Show all {names.length}</button>}
     </Card>
   );
 }

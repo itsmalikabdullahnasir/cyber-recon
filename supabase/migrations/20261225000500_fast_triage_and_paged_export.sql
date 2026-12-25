@@ -108,7 +108,7 @@ revoke execute on function public.get_finding_comments(text) from public, anon;
 
 -- 3. The export is read in pages. Long texts are only looked up for the page's rows.
 drop function if exists public.get_findings_export(text, text, boolean, text, text, text, text);
-create function public.get_findings_export(
+create or replace function public.get_findings_export(
   p_search text default null, p_severity text default null, p_unresolved_only boolean default true,
   p_status text default null, p_priority text default null, p_recurrence text default null, p_assignee text default null,
   p_offset integer default 0, p_limit integer default 5000)

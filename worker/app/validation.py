@@ -3,8 +3,8 @@
 import ipaddress
 import re
 
-_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
-_TLD = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
+_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)\Z")
+_TLD = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})\Z")
 
 
 class InvalidTarget(ValueError):
@@ -39,6 +39,9 @@ _CLOUDFLARE_NETS = [
 ]
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
 def is_cloudflare_ip(value: str) -> bool:
     try:
         ip = ipaddress.ip_address(value.strip())
@@ -60,6 +63,12 @@ def normalize_public_ip(value: str) -> str | None:
         return None
     if not ip.is_global or ip.is_multicast:
         return None
+    # IPv6 can carry an IPv4 address (mapped, 6to4, NAT64): judge that one too.
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour or (
+            ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if ip in _NAT64 else None)
+        if inner and (not inner.is_global or inner.is_multicast):
+            return None
     return str(ip)
 
 

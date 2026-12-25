@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { requireMember } from "@/app/api/_lib/requireMember";
+
+export const runtime = "nodejs";
+export const maxDuration = 25;
 
 const API_KEY = process.env.WHOISXML_API_KEY;
 // Separate vendors need their own keys. Never send the WhoisXML key to a host
@@ -7,7 +10,10 @@ const API_KEY = process.env.WHOISXML_API_KEY;
 const SCREENSHOT_API_TOKEN = process.env.SCREENSHOT_API_TOKEN;
 
 async function fetchJSON(url: string) {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) }).catch((error: Error) => {
+    // Never pass the message on: it can hold the address, and with it the key.
+    throw new Error(error.name === "TimeoutError" ? "The lookup service did not answer in time. Try again in a moment." : "The lookup service could not be reached. Try again later.");
+  });
   const text = await res.text();
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
@@ -18,16 +24,11 @@ async function fetchJSON(url: string) {
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-  }
+  const refused = await requireMember({ write: true });
+  if (refused) return refused;
 
   try {
-    const { service, target: rawTarget } = await request.json();
+    const { service, target: rawTarget } = await request.json().catch(() => ({}));
     if (!service || !rawTarget) {
       return NextResponse.json({ error: "service and target required" }, { status: 400 });
     }
@@ -144,7 +145,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ data, service, target: rawTarget.trim() });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Request failed";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const message = error instanceof Error ? error.message : "The lookup failed. Try again later.";
+    return NextResponse.json({ error: message }, { status: 502 });
   }
 }

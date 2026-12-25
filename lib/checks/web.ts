@@ -1,3 +1,4 @@
+import net from "node:net";
 import tls from "node:tls";
 
 type Headers = Record<string, string>;
@@ -5,14 +6,20 @@ type Headers = Record<string, string>;
 /** An origin no real site would list, so seeing it echoed back means "any site is allowed". */
 export const PROBE_ORIGIN = "https://cors-check.example";
 
+/** True when a CSP really limits who may frame the page: "*" and bare schemes allow everyone. */
+function limitsFraming(csp: string) {
+  const sources = csp.match(/(?:^|[;,])\s*frame-ancestors\s+([^;,]+)/i)?.[1].trim().toLowerCase().split(/\s+/);
+  return !!sources && !sources.some((source) => ["*", "http:", "https:"].includes(source));
+}
+
 export function checkSecurityHeaders(headers: Headers) {
   const csp = headers["content-security-policy"] ?? "";
   return [
-    { name: "Strict-Transport-Security", good: !!headers["strict-transport-security"], desc: "Forces HTTPS" },
+    { name: "Strict-Transport-Security", good: parseHsts(headers["strict-transport-security"]).hsts, desc: "Forces HTTPS" },
     { name: "Content-Security-Policy", good: !!csp, desc: "Limits what scripts can run" },
     { name: "X-Content-Type-Options", good: headers["x-content-type-options"]?.trim().toLowerCase() === "nosniff", desc: "Stops MIME sniffing" },
     // frame-ancestors is the modern replacement for X-Frame-Options.
-    { name: "Clickjacking protection", good: !!headers["x-frame-options"] || /frame-ancestors/i.test(csp), desc: "X-Frame-Options or frame-ancestors" },
+    { name: "Clickjacking protection", good: /^(deny|sameorigin)$/i.test(headers["x-frame-options"]?.trim() ?? "") || limitsFraming(csp), desc: "X-Frame-Options or frame-ancestors" },
     { name: "Referrer-Policy", good: !!headers["referrer-policy"], desc: "Limits leaked URLs" },
     { name: "Permissions-Policy", good: !!headers["permissions-policy"], desc: "Limits camera, location, etc." },
   ];
@@ -80,9 +87,11 @@ export function analyzeCookies(setCookies: string[]) {
 
 export function parseHsts(value: string | undefined) {
   if (!value) return { hsts: false, maxAge: null, includeSubDomains: false, preload: false };
+  const maxAge = value.match(/max-age\s*=\s*"?(\d+)/i)?.[1] ?? null;
   return {
-    hsts: true,
-    maxAge: value.match(/max-age="?(\d+)/i)?.[1] ?? null,
+    // max-age=0 switches HSTS off again, and without a max-age browsers ignore the header.
+    hsts: Number(maxAge) > 0,
+    maxAge,
     includeSubDomains: /includesubdomains/i.test(value),
     preload: /preload/i.test(value),
   };
@@ -93,12 +102,12 @@ export type Certificate = {
   subject: string | null; issuer: string | null; expires: string | null; daysLeft: number | null;
 };
 
-/** Connects once and reports what was negotiated. The caller checks the address is public first. */
-export function readCertificate(host: string, port = 443, timeoutMs = 6000): Promise<Certificate> {
+/** Connects once to the address the caller has checked, and reports what was negotiated for this host name. */
+export function readCertificate(ip: string, host: string, port = 443, timeoutMs = 6000): Promise<Certificate> {
   const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) ?? null;
   return new Promise((resolve, reject) => {
     // Bad certificates are what this looks for, so they must not end the connection.
-    const socket = tls.connect({ host, port, servername: host, rejectUnauthorized: false, timeout: timeoutMs }, () => {
+    const socket = tls.connect({ host: ip, port, servername: net.isIP(host) ? "" : host, rejectUnauthorized: false, timeout: timeoutMs }, () => {
       const cert = socket.getPeerCertificate();
       const expires = cert?.valid_to ? new Date(cert.valid_to) : null;
       resolve({

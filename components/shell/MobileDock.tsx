@@ -54,7 +54,7 @@ export function MobileDock() {
             return (
               <Link key={href} href={href} aria-current={active ? "page" : undefined} className={cell(active)}>
                 <Icon name={item.icon as IconName} size={20} />
-                {href === "/" ? "Home" : item.label}
+                {item.label}
               </Link>
             );
           })}

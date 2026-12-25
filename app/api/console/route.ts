@@ -1,197 +1,80 @@
 import { NextResponse } from "next/server";
+import { cleanModules, isUuid } from "@/app/api/_lib/modules";
+import { startScans, workerOnline, type Mode, type ScanResult } from "@/app/api/_lib/startScans";
 import { createClient } from "@/lib/supabase/server";
-import { inScope, loadScopeFor } from "@/lib/scope";
-import { parseTarget } from "@/lib/target";
 
 export const runtime = "nodejs";
 export const maxDuration = 25;
 
-type Mode = "passive" | "full";
-const MAX_BULK = 50;
-interface PipelineModule {
-  id: string;
-  enabled: boolean;
-  config?: Record<string, unknown>;
-}
+const MAX_BATCH = 500; // The console sends longer lists in several requests.
 
+const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+
+// POST /api/console -> start scans of one or many targets in a group.
 export async function POST(request: Request) {
-  const workerUrl = process.env.RECON_WORKER_URL;
-  if (!workerUrl) {
-    return NextResponse.json({ error: "Worker is not configured" }, { status: 503 });
-  }
-
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!user) return fail("Not authenticated", 401);
 
-  let body: { targets?: unknown; mode?: Mode; group_id?: string; authorize?: boolean; profile_id?: string | null; pipeline?: PipelineModule[] | null };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
-  const mode: Mode = body.mode === "full" ? "full" : "passive";
-  const authorize = body.authorize === true;
-  const pipeline = Array.isArray(body.pipeline)
-    ? body.pipeline.filter((m): m is PipelineModule => !!m && typeof m.id === "string" && typeof m.enabled === "boolean")
-    : null;
+  const body = await request.json().catch(() => null) as {
+    targets?: unknown; mode?: unknown; group_id?: unknown; authorize?: unknown; profile_id?: unknown; pipeline?: unknown;
+  } | null;
+  if (!body) return fail("Invalid JSON", 400);
+  const pipeline = body.pipeline ? cleanModules(body.pipeline) : null;
+  if (body.pipeline && !pipeline?.some((module) => module.enabled)) return fail("This workflow has no checks turned on. Pick another one.", 400);
 
   // Accept: ["a","b"] or [{target,mode}] or a single string.
-  const rawList = normalizeTargets(body.targets);
-  if (rawList.length === 0) {
-    return NextResponse.json({ error: "No targets provided" }, { status: 400 });
-  }
-  if (rawList.length > MAX_BULK) {
-    return NextResponse.json({ error: `Too many targets (max ${MAX_BULK})` }, { status: 400 });
-  }
+  const items = normalizeTargets(body.targets, body.mode === "full" ? "full" : "passive");
+  if (!items.length) return fail("Enter at least one domain or IP address.", 400);
+  if (items.length > MAX_BATCH) return fail(`Send at most ${MAX_BATCH} targets at once.`, 400);
 
-  // Scan into the chosen engagement group, or fall back to the console bucket.
-  let consoleTargetId: string | null = null;
+  // Scan into the chosen group, or fall back to the console's own.
+  let groupId: string | null;
   if (body.group_id) {
-    const { data: grp } = await supabase.from("targets").select("id").eq("id", body.group_id).maybeSingle();
-    consoleTargetId = grp?.id ?? null;
-    if (!consoleTargetId) {
-      return NextResponse.json({ error: "Group not found" }, { status: 404 });
-    }
+    const { data } = isUuid(body.group_id) ? await supabase.from("targets").select("id").eq("id", body.group_id).maybeSingle() : { data: null };
+    if (!data) return fail("This group does not exist any more. Pick another one.", 404);
+    groupId = data.id;
   } else {
-    consoleTargetId = await ensureConsoleTarget(supabase);
+    groupId = await ensureConsoleTarget(supabase);
   }
-  if (!consoleTargetId) {
-    return NextResponse.json({ error: "Could not resolve the target group" }, { status: 500 });
-  }
+  if (!groupId) return fail("Could not find the group for this scan. Reload the page and try again.", 500);
 
-  // Active scans need a group that is In Scope. Starting a scan never switches
-  // a group back on: someone may have marked it Out of Scope on purpose.
-  const { data: group, error: groupError } = await supabase.from("targets").select("scope").eq("id", consoleTargetId).single();
-  if (groupError) return NextResponse.json({ error: groupError.message }, { status: 500 });
-  const groupInScope = group.scope === "In Scope";
-
-  const wanted = rawList.flatMap((r) => ((r.mode ?? mode) === "full" ? parseTarget(r.target) ?? [] : []));
-  let entries: Awaited<ReturnType<typeof loadScopeFor>> = [];
+  let results: ScanResult[], online: boolean;
   try {
-    if (wanted.length && groupInScope) entries = await loadScopeFor(supabase, consoleTargetId, wanted);
-  } catch (e) {
-    return NextResponse.json({ error: `Could not read the allowlist: ${e instanceof Error ? e.message : "unknown error"}` }, { status: 500 });
-  }
-
-  const results: { target: string; status: string; scan_id?: string; error?: string }[] = [];
-
-  const valid = new Map<string, { kind: "domain" | "ip"; value: string; mode: Mode }>();
-  for (const item of rawList) {
-    const itemMode: Mode = item.mode ?? mode;
-    const parsed = parseTarget(item.target);
-    if (!parsed) {
-      results.push({ target: item.target, status: "invalid", error: "not a valid domain or public IP" });
-    } else if (itemMode === "full" && !groupInScope) {
-      results.push({
-        target: parsed.value,
-        status: "out_of_scope",
-        error: "this group is marked Out of Scope, so active scans are off. Change it on the group's page first",
-      });
-    } else if (itemMode === "full" && !authorize && !inScope(parsed, entries)) {
-      results.push({
-        target: parsed.value,
-        status: "refused",
-        error: "not on the allowlist yet",
-      });
-    } else if (!valid.has(parsed.value)) {
-      valid.set(parsed.value, { ...parsed, mode: itemMode });
-    }
-  }
-
-  // User confirmed they're authorized: auto-allow exactly what they typed.
-  const toAuthorize = authorize ? [...valid.values()].filter((t) => t.mode === "full" && !inScope(t, entries)) : [];
-  if (toAuthorize.length) {
-    const { error } = await supabase.from("scope_entries").upsert(
-      toAuthorize.map((t) => ({ target_id: consoleTargetId, kind: t.kind, value: t.value, note: `allowed by ${user.email ?? "a user"} when starting a scan` })),
-      { onConflict: "target_id,kind,value", ignoreDuplicates: true },
-    );
-    if (error) return NextResponse.json({ error: `Could not save the authorized scope: ${error.message}` }, { status: 500 });
-  }
-
-  if (valid.size) {
-    const { data: active, error: activeError } = await supabase
-      .from("scans")
-      .select("id, input")
-      .eq("target_id", consoleTargetId)
-      .in("input", [...valid.keys()])
-      .in("status", ["queued", "running"]);
-    if (activeError) return NextResponse.json({ error: activeError.message }, { status: 500 });
-    for (const scan of active ?? []) {
-      if (valid.delete(scan.input)) {
-        results.push({ target: scan.input, status: "duplicate", scan_id: scan.id, error: "already queued or running" });
-      }
-    }
-  }
-
-  // The worker picks queued rows up from the database and checks target and
-  // scope again itself, so all rows are saved at once. If the worker is offline
-  // they simply wait for it.
-  let workerOnline = true;
-  if (valid.size) {
-    const [{ data: created, error: scanErr }, online] = await Promise.all([
-      supabase.from("scans").insert([...valid.values()].map((t) => ({
-        target_id: consoleTargetId,
-        input: t.value,
-        mode: t.mode,
-        status: "queued",
-        requested_by_email: user.email ?? null,
-        profile_id: body.profile_id || null,
-        pipeline,
-      }))).select("id, input"),
-      fetch(`${workerUrl.replace(/\/$/, "")}/health`, { cache: "no-store", signal: AbortSignal.timeout(5000) })
-        .then((res) => res.ok, () => false),
+    [results, online] = await Promise.all([
+      startScans(supabase, {
+        targetId: groupId, items, authorize: body.authorize === true, pipeline,
+        profileId: isUuid(body.profile_id) ? body.profile_id : null, user,
+      }),
+      workerOnline(),
     ]);
-    if (scanErr) return NextResponse.json({ error: scanErr.message }, { status: 500 });
-    for (const scan of created ?? []) results.push({ target: scan.input, status: "accepted", scan_id: scan.id });
-    workerOnline = online;
+  } catch (e) {
+    return fail(`Could not start the scans: ${e instanceof Error ? e.message : "unknown error"}`, 500);
   }
-
   const accepted = results.filter((r) => r.status === "accepted").length;
-  await supabase.from("audit_logs").insert({
-    actor_email: user.email ?? null,
-    target_id: consoleTargetId,
-    action: "scan_batch_requested",
-    metadata: { total: rawList.length, accepted, results },
-  });
-  return NextResponse.json({ accepted, total: rawList.length, results, worker_online: workerOnline }, { status: accepted > 0 ? 202 : 400 });
+  return NextResponse.json({ accepted, total: items.length, results, worker_online: online }, { status: accepted > 0 ? 202 : 400 });
 }
 
-function normalizeTargets(raw: unknown): { target: string; mode?: Mode }[] {
-  const out: { target: string; mode?: Mode }[] = [];
-  const push = (t: unknown, m?: unknown) => {
-    if (typeof t === "string" && t.trim()) {
-      out.push({ target: t.trim(), mode: m === "full" ? "full" : m === "passive" ? "passive" : undefined });
-    }
-  };
-  if (typeof raw === "string") push(raw);
-  else if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item === "string") push(item);
-      else if (item && typeof item === "object") {
-        const o = item as Record<string, unknown>;
-        push(o.target ?? o.domain ?? o.ip ?? o.host, o.mode);
-      }
-    }
+function normalizeTargets(raw: unknown, fallback: Mode): { target: string; mode: Mode }[] {
+  const out = new Map<string, { target: string; mode: Mode }>();
+  for (const item of Array.isArray(raw) ? raw : [raw]) {
+    const o = (item && typeof item === "object" ? item : { target: item }) as Record<string, unknown>;
+    const target = o.target ?? o.domain ?? o.ip ?? o.host;
+    if (typeof target !== "string" || !target.trim() || out.has(target.trim())) continue;
+    out.set(target.trim(), { target: target.trim(), mode: o.mode === "full" || o.mode === "passive" ? o.mode : fallback });
   }
-  // Dedupe by target, keeping the first (active beats passive if both given).
-  const seen = new Set<string>();
-  return out.filter((r) => (seen.has(r.target) ? false : seen.add(r.target)));
+  return [...out.values()];
 }
 
 async function ensureConsoleTarget(
   supabase: Awaited<ReturnType<typeof createClient>>,
 ): Promise<string | null> {
-  const { data: existing } = await supabase
-    .from("targets")
-    .select("id")
-    .eq("is_console", true)
-    .maybeSingle();
-  if (existing?.id) return existing.id;
-
-  const { data: created, error } = await supabase
+  const find = async () => (await supabase.from("targets").select("id").eq("is_console", true).maybeSingle()).data?.id ?? null;
+  const existing = await find();
+  if (existing) return existing;
+  const { data: created } = await supabase
     .from("targets")
     .insert({
       name: "Scan Console",
@@ -203,12 +86,6 @@ async function ensureConsoleTarget(
     })
     .select("id")
     .single();
-  if (created?.id) return created.id;
-
-  // Lost a race against a concurrent create — re-read.
-  if (error) {
-    const { data: again } = await supabase.from("targets").select("id").eq("is_console", true).maybeSingle();
-    return again?.id ?? null;
-  }
-  return null;
+  // Lost a race against a concurrent create: read it again.
+  return created?.id ?? await find();
 }

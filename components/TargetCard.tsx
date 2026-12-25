@@ -10,7 +10,8 @@ export function TargetCard({ target, stats }: { target: Target; stats?: TargetSt
   const urgent = (stats?.critical ?? 0) + (stats?.high ?? 0);
   const numbers = [
     { label: "Live hosts", value: stats?.live_hosts ?? 0, of: stats?.hosts ?? 0 },
-    { label: "Findings", value: stats?.findings ?? 0 },
+    // `findings` also counts the closed ones.
+    { label: "Open findings", value: Math.max(0, (stats?.findings ?? 0) - (stats?.resolved ?? 0)) },
     { label: "Critical or high", value: urgent, urgent: urgent > 0 },
   ];
 
@@ -20,7 +21,7 @@ export function TargetCard({ target, stats }: { target: Target; stats?: TargetSt
         <span className="chip h-10 w-10"><Icon name={categoryIcon(target.category)} size={19} /></span>
         <div className="min-w-0 flex-1">
           <h2 className="card-title truncate">{target.name}</h2>
-          <p className="truncate text-xs text-muted">{[target.domain, target.ip_range].filter(Boolean).join(" · ") || target.category}</p>
+          <p className="truncate text-xs text-muted">{[target.domain, target.ip_range].filter(Boolean).join(", ") || target.category}</p>
         </div>
         {topRisk && <LikelihoodBadge value={topRisk} />}
       </div>
@@ -43,7 +44,7 @@ export function TargetCard({ target, stats }: { target: Target; stats?: TargetSt
           <span className={`badge ${STATUS_COLORS[target.status] ?? ""}`}>{target.status}</span>
           {target.scope === "Out of Scope"
             ? <span className="badge border-danger/45 bg-danger/12 text-danger">Out of scope</span>
-            : <span className="text-xs text-muted-dim">{target.category}</span>}
+            : <span className="text-xs text-muted">{target.category}</span>}
         </div>
       </div>
     </Link>

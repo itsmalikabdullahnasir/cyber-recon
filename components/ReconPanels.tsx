@@ -10,12 +10,11 @@ const whois = <T,>(service: string) => async (target: string): Promise<T | null>
   (await postJson("/api/whois", { service, target })).data;
 
 /* ─── WHOIS ─── */
-type WhoisAnswer = {
-  WhoisRecord?: {
-    domainName?: string; registrarName?: string; createdDate?: string; expiresDate?: string; updatedDate?: string;
-    status?: unknown; nameServers?: unknown; registrant?: { name?: string; organization?: string; country?: string };
-  };
+type WhoisFields = {
+  domainName?: string; registrarName?: string; createdDate?: string; expiresDate?: string; updatedDate?: string;
+  status?: unknown; nameServers?: { hostNames?: string[] }; registrant?: { name?: string; organization?: string; country?: string };
 };
+type WhoisAnswer = { WhoisRecord?: WhoisFields & { registryData?: WhoisFields } };
 
 export function WhoisPanel({ defaultTarget }: PanelProps) {
   return (
@@ -24,21 +23,23 @@ export function WhoisPanel({ defaultTarget }: PanelProps) {
       kind="domain" defaultTarget={defaultTarget} request={whois<WhoisAnswer>("whois")}
     >
       {(data) => {
-        const record = data.WhoisRecord;
+        // Many domains have their dates only in the registry's part of the answer.
+        const { registryData, ...own } = data.WhoisRecord ?? {};
+        const record: WhoisFields = { ...registryData, ...own };
         return (
           <Details
             raw={data}
             rows={[
-              ["Domain", record?.domainName],
-              ["Registrar", record?.registrarName],
-              ["Created", record?.createdDate],
-              ["Expires", record?.expiresDate],
-              ["Updated", record?.updatedDate],
-              ["Status", record?.status],
-              ["Name servers", record?.nameServers],
-              ["Registrant", record?.registrant?.name],
-              ["Organization", record?.registrant?.organization],
-              ["Country", record?.registrant?.country],
+              ["Domain", record.domainName],
+              ["Registrar", record.registrarName],
+              ["Created", record.createdDate],
+              ["Expires", record.expiresDate],
+              ["Updated", record.updatedDate],
+              ["Status", record.status],
+              ["Name servers", record.nameServers?.hostNames],
+              ["Registrant", record.registrant?.name],
+              ["Organization", record.registrant?.organization],
+              ["Country", record.registrant?.country],
             ]}
           />
         );
@@ -60,16 +61,10 @@ export function DnsPanel({ defaultTarget }: PanelProps) {
 }
 
 /* ─── IP GEOLOCATION ─── */
-type Named = string | { name?: string };
-type Place = {
-  ip?: string; country?: Named; countryName?: string; region?: Named; state_prov?: string; city?: Named;
-  postalCode?: string; zipcode?: string; latitude?: number; longitude?: number; timezone?: string;
-  isp?: Named; as?: { name?: string }; org?: string;
-  location?: { latitude?: number; longitude?: number; time_zone?: string };
+type GeoAnswer = {
+  ip?: string; isp?: string; as?: { asn?: number; name?: string };
+  location?: { country?: string; region?: string; city?: string; postalCode?: string; lat?: number; lng?: number; timezone?: string };
 };
-type GeoAnswer = Place & { location?: Place };
-
-const nameOf = (value?: Named) => (typeof value === "object" ? value?.name : undefined);
 
 export function GeoPanel({ defaultTarget }: PanelProps) {
   return (
@@ -78,21 +73,21 @@ export function GeoPanel({ defaultTarget }: PanelProps) {
       kind="ip" defaultTarget={defaultTarget} request={whois<GeoAnswer>("geo")}
     >
       {(data) => {
-        const place: Place = data.location || data;
+        const place = data.location ?? {};
         return (
           <Details
             raw={data}
             rows={[
-              ["IP address", place.ip || data.ip],
-              ["Country", nameOf(place.country) || place.countryName],
-              ["Region", nameOf(place.region) || place.state_prov],
-              ["City", nameOf(place.city) || place.city],
-              ["Postal code", place.postalCode || place.zipcode],
-              ["Latitude", place.location?.latitude || place.latitude],
-              ["Longitude", place.location?.longitude || place.longitude],
-              ["Provider", nameOf(place.isp) || place.isp],
-              ["Organization", place.as?.name || place.org],
-              ["Time zone", place.location?.time_zone || place.timezone],
+              ["IP address", data.ip],
+              ["Country", place.country],
+              ["Region", place.region],
+              ["City", place.city],
+              ["Postal code", place.postalCode],
+              ["Latitude", place.lat],
+              ["Longitude", place.lng],
+              ["Provider", data.isp],
+              ["Network owner", data.as?.name],
+              ["Time zone", place.timezone],
             ]}
           />
         );

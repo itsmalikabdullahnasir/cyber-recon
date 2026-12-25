@@ -1,16 +1,71 @@
-import { SeverityBadge } from "@/components/SeverityBadge";
-import { STAGE_LABELS } from "@/lib/stages";
-import { COMMON_PORTS, type Finding, type Host, type Subdomain } from "@/lib/types";
+"use client";
 
-export type ScanDetails = { hosts: Host[]; subs: Subdomain[]; finds: Finding[] };
+import { useEffect, useState } from "react";
+import { titleOf } from "@/components/findings/parts";
+import { SeverityBadge } from "@/components/SeverityBadge";
+import { CertificateText } from "@/components/SubdomainsTab";
+import { createClient } from "@/lib/supabase/client";
+import { COMMON_PORTS, SEVERITY_ORDER, type Endpoint, type Finding, type Host, type Scan, type Subdomain } from "@/lib/types";
+
+export type ScanDetails = { hosts: Host[]; subs: Subdomain[]; finds: Finding[]; endpoints: Endpoint[] };
+
+/** The most rows read per kind. The counters of the scan are always complete. */
+const LIMIT = 1000;
+const SHOWN = 60;
+
+async function loadScanDetails(scanId: string): Promise<ScanDetails> {
+  const supabase = createClient();
+  const [hosts, subs, finds, endpoints] = await Promise.all([
+    supabase.from("hosts").select("*").eq("scan_id", scanId).order("risk_score", { ascending: false, nullsFirst: false }).limit(LIMIT),
+    supabase.from("subdomains").select("*").eq("scan_id", scanId).order("name").limit(LIMIT),
+    supabase.from("findings").select("*").eq("scan_id", scanId).order("severity", { ascending: false }).limit(LIMIT),
+    supabase.from("endpoints").select("*").eq("scan_id", scanId).order("url").limit(LIMIT),
+  ]);
+  const failed = hosts.error ?? subs.error ?? finds.error ?? endpoints.error;
+  if (failed) throw new Error(failed.message);
+  return { hosts: hosts.data ?? [], subs: subs.data ?? [], finds: finds.data ?? [], endpoints: endpoints.data ?? [] };
+}
+
+export type LoadedDetails = { details: ScanDetails | null; error: string | null; retry: () => void };
+
+/** This scan's results, loaded once wanted and again each time another check finishes. */
+export function useScanDetails(scan: Scan, wanted: boolean): LoadedDetails {
+  const [details, setDetails] = useState<ScanDetails | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const progress = `${scan.status} ${scan.completed_stages ?? Object.values(scan.stages ?? {}).filter((stage) => stage.status !== "running").length}`;
+  useEffect(() => {
+    if (!wanted) return;
+    let active = true;
+    loadScanDetails(scan.id).then(
+      (loaded) => { if (active) { setDetails(loaded); setError(null); } },
+      (caught) => { if (active) setError(caught instanceof Error ? caught.message : "unknown error"); },
+    );
+    return () => {
+      active = false;
+    };
+  }, [scan.id, wanted, progress, tick]);
+  return { details, error, retry: () => setTick((value) => value + 1) };
+}
 
 const STAGE_DOT: Record<string, string> = {
   done: "bg-success",
   running: "bg-warning animate-pulse",
-  refused: "bg-danger",
+  refused: "bg-warning",
   skipped: "bg-muted-dim",
   failed: "bg-danger",
 };
+
+/** The worker's word for a check's state, as people say it. */
+export const STAGE_STATUS: Record<string, { label: string; className: string }> = {
+  done: { label: "Done", className: "text-muted" },
+  running: { label: "Running", className: "text-warning" },
+  failed: { label: "Failed", className: "text-danger" },
+  stopped: { label: "Did not finish", className: "text-danger" },
+  skipped: { label: "Skipped", className: "text-muted" },
+  refused: { label: "Not allowed", className: "text-warning" },
+};
+export const stageStatus = (status: string | undefined) => STAGE_STATUS[status ?? ""] ?? { label: status ?? "Unknown", className: "text-muted" };
 
 export function StageDot({ status }: { status: string }) {
   return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_DOT[status] ?? "bg-muted-dim"}`} />;
@@ -24,29 +79,37 @@ export function stageCount(stage: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
-function formatStageValue(v: unknown): string {
-  if (Array.isArray(v)) return v.length ? v.map((x) => String(x)).join(", ") : "none";
-  if (v === null || v === undefined) return "—";
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
+function formatStageValue(value: unknown): string {
+  if (Array.isArray(value)) return value.length ? value.map((item) => (typeof item === "object" ? JSON.stringify(item) : String(item))).join(", ") : "none";
+  if (value === null || value === undefined) return "none";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
 }
 
+/** The worker's names for what it reports, where the plain name would not explain itself. */
+const META_LABEL: Record<string, string> = {
+  detail: "Note", skipped_cap: "Left out by the limit", refused_hosts: "Not allowed", errors: "Errors", duration: "Seconds",
+};
+
 /** What one stage reported, then the results this scan has from it. */
-export function StageBody({ name, stage, details, loading }: { name: string; stage: Record<string, unknown>; details: ScanDetails | null; loading: boolean }) {
+export function StageBody({ name, stage, loaded: { details, error, retry } }: { name: string; stage: Record<string, unknown>; loaded: LoadedDetails }) {
   const meta = Object.entries(stage).filter(([key]) => key !== "status" && key !== "at");
   return (
     <>
       {meta.length > 0 && (
         <dl className="mb-2.5 flex flex-wrap gap-x-4 gap-y-1 border-b border-border pb-2.5">
           {meta.map(([key, value]) => (
-            <div key={key} className="flex min-w-0 gap-1">
-              <dt className="shrink-0 text-muted first-letter:uppercase">{key.replace(/_/g, " ")}</dt>
+            <div key={key} className="flex min-w-0 max-w-full gap-1">
+              <dt className="shrink-0 text-muted first-letter:uppercase">{META_LABEL[key] ?? key.replace(/_/g, " ")}</dt>
               <dd className="min-w-0 break-words">{formatStageValue(value)}</dd>
             </div>
           ))}
         </dl>
       )}
-      {loading ? <Note>Loading results…</Note> : details ? <StageResults name={name} data={details} /> : <Note>No results loaded.</Note>}
+      {error ? (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-danger">Could not load the results: {error} <button type="button" onClick={retry} className="btn btn-sm min-h-10">Try again</button></p>
+      ) : details ? <StageResults name={name} data={details} /> : <Note>Loading results</Note>}
     </>
   );
 }
@@ -54,86 +117,142 @@ export function StageBody({ name, stage, details, loading }: { name: string; sta
 function Note({ children }: { children: string }) {
   return <p className="text-muted">{children}</p>;
 }
+const More = ({ total, shown = SHOWN }: { total: number; shown?: number }) => (total > shown ? <p className="mt-2 text-muted">{(total - shown).toLocaleString()} more are listed on the target page.</p> : null);
 
-// Which finding `source` values belong to which module/stage.
-const STAGE_FINDING_SOURCES: Record<string, string[]> = {
+/** Checks that find names, addresses or software. Their results are the names themselves. */
+const NAME_STAGES = ["subfinder", "ctlogs", "dnsx", "ipv6"];
+/** Checks that find pages, next to any findings they report. */
+const ENDPOINT_STAGES = ["crawler", "js_surface", "wayback", "dirs", "api_discovery", "well_known"];
+/** Findings carry the id of their check as `source`, apart from these older names. */
+const OTHER_SOURCES: Record<string, string[]> = {
   cve: ["cve-local"],
-  origin: ["origin"],
-  testssl: ["testssl"],
   dirs: ["feroxbuster"],
-  nuclei: ["nuclei"],
-  nikto: ["nikto"],
-  web_headers: ["web-headers"],
-  email_dns: ["email-dns"],
-  wayback: ["wayback"],
   subdomain_takeover: ["takeover"],
-  exposure: ["exposure"],
-  api_discovery: ["api-discovery"],
+  fingerprint: ["whatweb", "wafw00f"],
+  httpx: ["http-probe"],
 };
 
-function StageResults({ name, data }: { name: string; data: ScanDetails }) {
-  if (name === "nmap") return <PortResults hosts={data.hosts} />;
+/** The findings one check reported. `_` and `-` mean the same in a source. */
+function findingsOf(name: string, finds: Finding[]) {
+  const sources = new Set([name, ...(OTHER_SOURCES[name] ?? [])].map((source) => source.replaceAll("_", "-")));
+  return finds.filter((finding) => sources.has((finding.source ?? "").replaceAll("_", "-")));
+}
 
-  if (name === "subfinder" || name === "dnsx") {
-    if (!data.subs.length) return <Note>No subdomains recorded.</Note>;
-    return (
-      <ul className="flex flex-col gap-1">
-        {data.subs.slice(0, 80).map((sub) => (
-          <li key={sub.id} className="flex gap-3">
-            <span className="min-w-0 flex-1 truncate font-mono">{sub.name}</span>
-            {sub.is_cdn && <span className="shrink-0 text-warning">CDN</span>}
-            <span className="shrink-0 font-mono text-muted">{sub.ip ?? sub.resolved_ips?.join(", ") ?? "—"}</span>
+function StageResults({ name, data }: { name: string; data: ScanDetails }) {
+  if (name === "change_monitor") return <Note>{'What it found is under "What changed" on the scan page.'}</Note>;
+  if (name === "nmap") return <PortResults hosts={data.hosts} />;
+  if (name === "validator") {
+    const checked = data.finds.filter((finding) => finding.verification && finding.verification !== "unverified");
+    return checked.length ? <FindingList items={checked} verification /> : <Note>No finding of this scan was re-checked.</Note>;
+  }
+  const found = findingsOf(name, data.finds);
+  const list = <Findings items={found} />;
+  if (NAME_STAGES.includes(name)) return <>{found.length > 0 && list}<NameList subs={name === "ipv6" ? data.subs.filter((sub) => sub.ipv6?.length) : data.subs} /></>;
+  if (name === "httpx" || name === "fingerprint") return <>{found.length > 0 && list}<SiteList data={data} showWaf={name === "fingerprint"} /></>;
+  if (name === "tls_cert") return <>{list}<CertificateList subs={data.subs.filter((sub) => sub.cert)} /></>;
+  if (ENDPOINT_STAGES.includes(name)) {
+    const pages = data.endpoints.filter((endpoint) => endpoint.sources?.some((source) => source.replaceAll("-", "_") === name || (name === "dirs" && source === "feroxbuster")));
+    return <>{(found.length > 0 || !pages.length) && list}{pages.length > 0 && <EndpointList items={pages} />}</>;
+  }
+  return list;
+}
+
+function Findings({ items }: { items: Finding[] }) {
+  return items.length ? <FindingList items={items} /> : <Note>No findings from this check.</Note>;
+}
+
+function FindingList({ items, verification = false }: { items: Finding[]; verification?: boolean }) {
+  const sorted = [...items].sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]);
+  return (
+    <>
+      <ul className="flex flex-col divide-y divide-border">
+        {sorted.slice(0, SHOWN).map((finding) => (
+          <li key={finding.id} className="flex items-start gap-2.5 py-2 first:pt-0 last:pb-0">
+            <SeverityBadge value={finding.severity} />
+            <div className="min-w-0 flex-1">
+              <p className="break-words">{titleOf(finding)}</p>
+              {finding.affected_url && <p className="break-all font-mono text-[11px] text-muted">{finding.affected_url}</p>}
+              {verification && <p className="text-muted">{finding.verification === "confirmed" ? "Seen again" : finding.verification === "not_confirmed" ? "Not seen again" : "No clear answer"}{finding.verification_note ? `: ${finding.verification_note}` : ""}</p>}
+              {typeof finding.cvss === "number" && <p className="text-muted">CVSS {finding.cvss}</p>}
+            </div>
           </li>
         ))}
       </ul>
-    );
-  }
+      <More total={items.length} />
+    </>
+  );
+}
 
-  if (name === "httpx" || name === "fingerprint") {
-    const withHttp = data.subs.filter((sub) => sub.http_status || sub.url);
-    const list = withHttp.length ? withHttp : data.subs;
-    if (!list.length) return <Note>No HTTP data recorded.</Note>;
-    return (
+function NameList({ subs }: { subs: Subdomain[] }) {
+  if (!subs.length) return <Note>No names recorded by this scan.</Note>;
+  return (
+    <>
+      <ul className="flex flex-col gap-1">
+        {subs.slice(0, SHOWN).map((sub) => (
+          <li key={sub.id} className="flex flex-wrap gap-x-3">
+            <span className="min-w-0 flex-1 basis-40 break-all font-mono">{sub.name}</span>
+            {sub.is_cdn && <span className="shrink-0 text-muted">{sub.cdn_name ?? "CDN"}</span>}
+            <span className="min-w-0 break-all font-mono text-muted">{[sub.ip ?? sub.resolved_ips?.join(", "), ...(sub.ipv6 ?? [])].filter(Boolean).join(", ") || "no address"}</span>
+          </li>
+        ))}
+      </ul>
+      <More total={subs.length} />
+    </>
+  );
+}
+
+function SiteList({ data, showWaf }: { data: ScanDetails; showWaf: boolean }) {
+  const sites = data.subs.filter((sub) => sub.http_status || sub.url);
+  if (!sites.length) return <Note>No website answered.</Note>;
+  return (
+    <>
       <ul className="flex flex-col gap-1.5">
-        {list.slice(0, 60).map((sub) => {
-          const waf = name === "fingerprint" ? data.hosts.find((host) => host.ip === sub.ip)?.waf : null;
-          const line = [sub.webserver && `Server ${sub.webserver}`, sub.tech?.join(", "), waf && `WAF ${waf}`].filter(Boolean).join(" · ");
+        {sites.slice(0, SHOWN).map((sub) => {
+          const waf = showWaf ? data.hosts.find((host) => host.ip === sub.ip)?.waf : null;
+          const line = [sub.webserver && `Server ${sub.webserver}`, sub.tech?.join(", "), waf && `Firewall ${waf}`].filter(Boolean).join(" · ");
           return (
             <li key={sub.id}>
               <div className="flex gap-3">
                 <span className="min-w-0 flex-1 truncate font-mono">{sub.url ?? sub.name}</span>
                 {sub.http_status ? <span className="shrink-0 text-accent">{sub.http_status}</span> : null}
               </div>
-              {line && <p className="text-muted">{line}</p>}
+              {line && <p className="break-words text-muted">{line}</p>}
             </li>
           );
         })}
       </ul>
-    );
-  }
+      <More total={sites.length} />
+    </>
+  );
+}
 
-  const sources = STAGE_FINDING_SOURCES[name];
-  if (!sources) return <Note>{`${STAGE_LABELS[name] ?? "This step"} has no separate result list.`}</Note>;
-  const items = data.finds.filter((finding) => sources.includes(finding.source ?? ""));
-  if (!items.length) return <Note>No findings from this step.</Note>;
+function CertificateList({ subs }: { subs: Subdomain[] }) {
+  if (!subs.length) return null;
   return (
-    <ul className="flex flex-col divide-y divide-border">
-      {items.slice(0, 60).map((finding) => (
-        <li key={finding.id} className="flex items-start gap-2.5 py-2 first:pt-0 last:pb-0">
-          <SeverityBadge value={finding.severity} />
-          <div className="min-w-0 flex-1">
-            <p>{finding.title}</p>
-            {finding.affected_url && <p className="break-all font-mono text-[11px] text-muted">{finding.affected_url}</p>}
-            {finding.cve_id && (
-              <p className="text-accent">
-                {finding.cve_id}
-                {typeof finding.cvss === "number" ? ` · CVSS ${finding.cvss}` : ""}
-              </p>
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="mt-2 flex flex-col gap-1">
+        {subs.slice(0, SHOWN).map((sub) => (
+          <li key={sub.id} className="flex flex-wrap gap-x-3"><span className="min-w-0 flex-1 basis-40 break-all font-mono">{sub.name}</span><span className="text-muted"><CertificateText cert={sub.cert!} /></span></li>
+        ))}
+      </ul>
+      <More total={subs.length} />
+    </>
+  );
+}
+
+function EndpointList({ items }: { items: Endpoint[] }) {
+  return (
+    <>
+      <ul className="mt-2 flex flex-col gap-1">
+        {items.slice(0, SHOWN).map((endpoint) => (
+          <li key={endpoint.id} className="flex gap-3">
+            <span className="min-w-0 flex-1 break-all font-mono">{endpoint.method !== "GET" && `${endpoint.method} `}{endpoint.url}</span>
+            <span className="shrink-0 text-muted">{endpoint.kind}</span>
+          </li>
+        ))}
+      </ul>
+      <More total={items.length} />
+    </>
   );
 }
 
@@ -164,7 +283,7 @@ function PortResults({ hosts }: { hosts: Host[] }) {
               {(host.ports ?? []).map((port, i) => (
                 <li key={i} className="flex gap-3">
                   <span className="w-16 shrink-0 font-mono text-accent">{port.port}/{port.protocol}</span>
-                  <span className="w-24 shrink-0">{COMMON_PORTS[port.port] ?? port.service ?? "?"}</span>
+                  <span className="w-24 shrink-0">{COMMON_PORTS[port.port] ?? port.service ?? "Unknown"}</span>
                   <span className="min-w-0 flex-1 text-muted">{[port.product, port.version].filter(Boolean).join(" ") || port.service || ""}</span>
                 </li>
               ))}

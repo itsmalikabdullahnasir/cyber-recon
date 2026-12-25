@@ -1,67 +1,89 @@
 """`.well-known`, robots.txt and sitemap discovery.
 
 Fetches a short, fixed list of standard metadata files and reports what they
-reveal: a missing/invalid security.txt (RFC 9116), robots.txt Disallow entries
-that point at interesting paths, exposed sitemaps, and a handful of
-`.well-known` config endpoints that leak internal detail. One ordinary GET per
-path; read-only.
+reveal: an invalid security.txt (RFC 9116), robots.txt Disallow entries that
+point at interesting paths, sitemaps and the OpenID configuration. One ordinary
+GET per path; read-only. Paths and sitemap URLs are returned as endpoints.
 
 The classifiers (`classify_security_txt`, `classify_robots`, `classify_sitemap`,
-`classify_wellknown`) are pure and unit-tested; `check()` does the HTTP.
+`classify_openid`) are pure and unit-tested; `check()` does the HTTP.
 """
 
 from __future__ import annotations
 
+import html
+import json
 import re
+from datetime import datetime, timezone
+from urllib.parse import urljoin
 
 from . import webutil
+from .base import Result
 
-# Paths worth noting if a robots.txt tries to hide them from crawlers — these
-# are exactly the places an attacker looks first.
-ROBOTS_HINTS = ("admin", "login", "backup", "config", "api", "private", "internal",
-                "secret", "upload", "dashboard", "wp-admin", "phpmyadmin", ".git",
-                "staging", "dev", "test", "db", "sql")
+# Words worth noting if a robots.txt tries to hide them from crawlers. They are
+# compared with whole words of the path: "/feedback/" is not a "db".
+ROBOTS_HINTS = {"admin", "administrator", "login", "backup", "backups", "config", "configs", "api", "private",
+                "internal", "secret", "secrets", "upload", "uploads", "dashboard", "phpmyadmin", "git", "staging",
+                "dev", "test", "db", "sql", "database", "debug", "console"}
+SECURITY_PATHS = ("/.well-known/security.txt", "/security.txt")
+OPENID_PATH = "/.well-known/openid-configuration"
+MAX_SITEMAPS = 4
 
-# `.well-known` endpoints that commonly leak internal hostnames / config.
-WELLKNOWN_PATHS = [
-    "/.well-known/security.txt", "/security.txt",
-    "/.well-known/openid-configuration", "/.well-known/assetlinks.json",
-    "/.well-known/apple-app-site-association", "/.well-known/change-password",
-]
+
+def _is_html(body: str) -> bool:
+    low = body[:2000].lower()
+    return "<html" in low or "<!doctype" in low
+
+
+def is_security_txt(status: int, body: str) -> bool:
+    """A real security.txt has at least one field of RFC 9116."""
+    return status == 200 and not _is_html(body) and bool(
+        re.search(r"^(contact|expires|encryption|policy|canonical|acknowledgments|preferred-languages|hiring)\s*:", body, re.I | re.M))
 
 
 def classify_security_txt(status: int, body: str, url: str) -> dict | None:
-    """RFC 9116: a security.txt should exist and carry a Contact field."""
-    if status != 200 or not body:
+    """RFC 9116: a security.txt must carry a Contact field and must not be expired."""
+    if not is_security_txt(status, body or ""):
         return None
-    low = body.lower()
-    # A real security.txt is short and field-based; an HTML page is not one.
-    if "<html" in low or "<!doctype" in low:
-        return None
-    if "contact:" in low:
-        return None  # present and well-formed — nothing to report
-    return {
-        "severity": "Info",
-        "title": "security.txt present but missing a Contact field",
-        "evidence": f"{url} returns a security.txt without a Contact: line, so researchers have no disclosure address.",
-        "remediation": "Add a Contact: field (email or URL) per RFC 9116.",
-        "tag": "well-known",
-    }
+    if not re.search(r"^contact\s*:\s*\S", body, re.I | re.M):
+        return {
+            "severity": "Info",
+            "title": "security.txt present but missing a Contact field",
+            "evidence": f"{url} returns a security.txt without a Contact: line, so researchers have no disclosure address.",
+            "remediation": "Add a Contact: field (email or URL) per RFC 9116.",
+            "tag": "well-known",
+        }
+    m = re.search(r"^expires\s*:\s*(\S+)", body, re.I | re.M)
+    try:
+        end = datetime.fromisoformat(m[1].upper().replace("Z", "+00:00")) if m else None
+    except ValueError:
+        end = None
+    if end and end.replace(tzinfo=end.tzinfo or timezone.utc) < datetime.now(timezone.utc):
+        return {
+            "severity": "Info", "title": "security.txt has expired",
+            "evidence": f"{url} says it expired on {end.date()}, so researchers are told not to trust its contact address.",
+            "remediation": "Check the contact details and set a new Expires date, at most a year ahead.",
+            "tag": "well-known",
+        }
+    return None
+
+
+def robots_paths(body: str) -> list[str]:
+    """Disallow paths, without the ones that hide everything or nothing."""
+    out = []
+    for line in body.splitlines():
+        m = re.match(r"\s*disallow\s*:\s*(\S+)", line, re.I)
+        if m and m.group(1) not in ("/", "*", "/*") and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
 
 
 def classify_robots(status: int, body: str, url: str) -> dict | None:
-    if status != 200 or not body or "<html" in body.lower():
+    if status != 200 or not body or _is_html(body):
         return None
-    disallowed = []
-    for line in body.splitlines():
-        m = re.match(r"\s*disallow\s*:\s*(\S+)", line, re.I)
-        if m and m.group(1) not in ("/", "*"):
-            path = m.group(1)
-            if any(h in path.lower() for h in ROBOTS_HINTS):
-                disallowed.append(path)
-    if not disallowed:
+    uniq = sorted(p for p in robots_paths(body) if ROBOTS_HINTS & set(re.split(r"[^a-z0-9]+", p.lower())))[:20]
+    if not uniq:
         return None
-    uniq = sorted(set(disallowed))[:20]
     return {
         "severity": "Info",
         "title": "robots.txt discloses sensitive paths",
@@ -72,61 +94,82 @@ def classify_robots(status: int, body: str, url: str) -> dict | None:
     }
 
 
+def _is_sitemap(status: int, body: str) -> bool:
+    return status == 200 and bool(re.search(r"<(\w+:)?(urlset|sitemapindex)\b", body[:5000], re.I))
+
+
+def sitemap_urls(body: str) -> list[str]:
+    # Nothing here may look further than the next tag: the body is up to 3 MB and not ours.
+    found = re.findall(r"<(?:\w{1,20}:)?loc>\s*(?:<!\[CDATA\[([^\]<]*)\]\]>|([^<]*))", body, re.I)
+    return [html.unescape((cdata or text).strip()) for cdata, text in found if (cdata or text).strip()]
+
+
 def classify_sitemap(status: int, body: str, url: str) -> dict | None:
-    if status != 200 or not body:
+    if not _is_sitemap(status, body or ""):
         return None
-    if "<urlset" not in body.lower() and "<sitemapindex" not in body.lower():
-        return None
-    count = len(re.findall(r"<loc>", body, re.I))
     return {
         "severity": "Info",
         "title": "Sitemap exposed",
-        "evidence": f"{url} serves a sitemap listing {count} URL(s) — a map of the application's pages.",
+        "evidence": f"{url} serves a sitemap listing {len(sitemap_urls(body))} URL(s), a map of the application's pages.",
         "remediation": "This is usually intentional; confirm it does not list admin or internal URLs.",
         "tag": "well-known",
     }
 
 
-def classify_wellknown(path: str, status: int, body: str, url: str) -> dict | None:
-    if status != 200 or not body:
+def classify_openid(status: int, body: str, url: str) -> dict | None:
+    try:
+        doc = json.loads(body) if status == 200 else None
+    except ValueError:
         return None
-    if path.endswith("security.txt"):
-        return classify_security_txt(status, body, url)
-    if path.endswith("openid-configuration") and "issuer" in body.lower():
-        return {
-            "severity": "Info",
-            "title": "OpenID Connect discovery document exposed",
-            "evidence": f"{url} exposes an OpenID configuration listing authorization, token and jwks endpoints.",
-            "remediation": "Expected for public OIDC providers; confirm it does not reveal internal-only endpoints.",
-            "tag": "well-known",
-        }
-    return None
+    if not isinstance(doc, dict) or not doc.get("issuer"):
+        return None
+    return {
+        "severity": "Info",
+        "title": "OpenID Connect discovery document exposed",
+        "evidence": f"{url} exposes an OpenID configuration listing authorization, token and jwks endpoints.",
+        "remediation": "Expected for public OIDC providers; confirm it does not reveal internal-only endpoints.",
+        "tag": "well-known",
+    }
 
 
-def check(base_url: str) -> list[dict]:
+def check(base_url: str, ctx=None) -> Result:
     base = base_url.rstrip("/")
-    out: list[dict] = []
-    seen_security = False
+    res = Result()
+    urls: list[str] = []
     with webutil.client(timeout=7) as c:
-        for path in WELLKNOWN_PATHS:
-            if path.endswith("security.txt"):
-                if seen_security:
-                    continue
-                seen_security = True
+        for path in SECURITY_PATHS:
             r = webutil.get(c, base + path)
-            if not r:
-                continue
-            found = classify_wellknown(path, r.status, r.text, base + path)
-            if found:
-                out.append(found)
+            if r and is_security_txt(r.status, r.text):
+                res.findings.append(classify_security_txt(r.status, r.text, base + path))
+                break  # /security.txt is only the fallback
+        r = webutil.get(c, base + OPENID_PATH)
+        if r:
+            res.findings.append(classify_openid(r.status, r.text, base + OPENID_PATH))
+
+        sitemaps = [base + "/sitemap.xml"]
         robots = webutil.get(c, base + "/robots.txt")
-        if robots:
-            found = classify_robots(robots.status, robots.text, base + "/robots.txt")
-            if found:
-                out.append(found)
-        sitemap = webutil.get(c, base + "/sitemap.xml")
-        if sitemap:
-            found = classify_sitemap(sitemap.status, sitemap.text, base + "/sitemap.xml")
-            if found:
-                out.append(found)
-    return out
+        if robots and robots.status == 200 and not _is_html(robots.text):
+            res.findings.append(classify_robots(robots.status, robots.text, base + "/robots.txt"))
+            paths = [p for p in robots_paths(robots.text) if p.startswith("/") and "*" not in p]
+            res.endpoints += webutil.endpoints((base + p.rstrip("$") for p in paths[:200]), "well_known", kind="path")
+            for m in re.finditer(r"^[ \t]*sitemap[ \t]*:[ \t]*(\S+)", robots.text, re.I | re.M):
+                sitemaps.append(urljoin(base + "/", m[1]))
+        done: set[str] = set()
+        while sitemaps and len(done) < MAX_SITEMAPS:
+            url = sitemaps.pop(0)
+            if url in done or not webutil.same_site(base, url):
+                continue
+            done.add(url)
+            r = webutil.get(c, url, max_bytes=3_000_000, deadline=20)
+            if not r or not _is_sitemap(r.status, r.text):
+                continue
+            if not any(f and f["title"] == "Sitemap exposed" for f in res.findings):
+                res.findings.append(classify_sitemap(r.status, r.text, url))
+            locs = [u for u in sitemap_urls(r.text) if webutil.same_site(base, u)]
+            if re.search(r"<(\w+:)?sitemapindex\b", r.text[:5000], re.I):
+                sitemaps += locs
+            else:
+                urls += locs
+    res.findings = [f for f in res.findings if f]
+    res.endpoints += webutil.endpoints(urls, "well_known", limit=1000, kind="page")
+    return res

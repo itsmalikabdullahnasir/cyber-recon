@@ -16,11 +16,16 @@ export function Modal({
   children: ReactNode;
 }) {
   const prevFocus = useRef<HTMLElement | null>(null);
+  // Kept in a ref: parents pass a new function on every render, and focus must not jump each time.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
 
   useEffect(() => {
     prevFocus.current = (document.activeElement as HTMLElement) ?? null;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close.current();
     };
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
@@ -29,11 +34,14 @@ export function Modal({
       document.body.style.overflow = "";
       prevFocus.current?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
-      onClick={onClose}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
       className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-black/60 p-4 backdrop-blur-sm sm:p-8"
     >
       <div

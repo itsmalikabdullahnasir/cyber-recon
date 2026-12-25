@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import type { Notification } from "@/lib/types";
-import { createClient } from "@/lib/supabase/client";
+import { useNotifications } from "@/lib/useNotifications";
 import { LocalTime, useHydrated } from "@/components/LocalTime";
 import { notifIcon, cleanTitle } from "@/components/NotificationBell";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
@@ -16,32 +16,10 @@ export function NotificationsClient({
   userEmail: string;
   initial: Notification[];
 }) {
-  const [items, setItems] = useState<Notification[]>(initial);
+  const { items, unread, error, markRead } = useNotifications(userEmail, 200, "notif-page", initial);
   const [tab, setTab] = useState<"all" | "unread">("all");
   const hydrated = useHydrated();
 
-  useEffect(() => {
-    const supabase = createClient();
-    const channel = supabase
-      .channel("notif-page")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "notifications", filter: `user_email=eq.${userEmail}` },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            setItems((prev) => [payload.new as Notification, ...prev]);
-          } else if (payload.eventType === "UPDATE") {
-            setItems((prev) => prev.map((n) => (n.id === (payload.new as Notification).id ? (payload.new as Notification) : n)));
-          }
-        },
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [userEmail]);
-
-  const unread = items.filter((n) => !n.read).length;
   const shown = tab === "unread" ? items.filter((n) => !n.read) : items;
 
   // Group by calendar day for a tidy timeline.
@@ -54,32 +32,21 @@ export function NotificationsClient({
     return Array.from(map.entries());
   }, [shown, hydrated]);
 
-  async function markAllRead() {
-    const supabase = createClient();
-    setItems((prev) => prev.map((n) => ({ ...n, read: true })));
-    await supabase.from("notifications").update({ read: true }).eq("user_email", userEmail).eq("read", false);
-  }
-
-  async function markRead(id: string) {
-    const supabase = createClient();
-    setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-    await supabase.from("notifications").update({ read: true }).eq("id", id);
-  }
-
   return (
     <Card className="mx-auto w-full max-w-[820px]">
       <CardHeader
         icon="bell"
         title="Scan updates"
-        sub={unread > 0 ? `${unread} unread` : "All read"}
-        action={unread > 0 && <button type="button" onClick={markAllRead} className="btn btn-sm"><Icon name="check" size={14} /> Mark all read</button>}
+        sub={unread > 0 ? `${unread.toLocaleString()} unread` : "All read"}
+        action={unread > 0 && <button type="button" onClick={() => void markRead()} className="btn btn-sm"><Icon name="check" size={14} /> Mark all read</button>}
       />
+      {error && <p role="alert" className="mt-4 text-sm text-danger">{error}</p>}
       <div className="seg mt-4" role="group" aria-label="Filter notifications">
         {(["all", "unread"] as const).map((id) => {
           const count = id === "all" ? items.length : unread;
           return (
             <button key={id} type="button" aria-pressed={tab === id} data-active={tab === id} onClick={() => setTab(id)} className="seg-item">
-              {id === "all" ? "All" : "Unread"} {count > 0 && <span className="text-xs tabular-nums text-muted">{count}</span>}
+              {id === "all" ? "Latest" : "Unread"} {count > 0 && <span className="text-xs tabular-nums text-muted">{count.toLocaleString()}</span>}
             </button>
           );
         })}
@@ -94,7 +61,7 @@ export function NotificationsClient({
           <section key={day} className="mt-5">
             <h3 className="text-xs text-muted">{day}</h3>
             <ul className="mt-1.5 divide-y divide-border">
-              {list.map((n) => <li key={n.id}><Row item={n} onRead={() => markRead(n.id)} /></li>)}
+              {list.map((n) => <li key={n.id}><Row item={n} onRead={() => void markRead(n.id)} /></li>)}
             </ul>
           </section>
         ))

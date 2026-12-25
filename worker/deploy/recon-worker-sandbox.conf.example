@@ -1,0 +1,29 @@
+# NOT INSTALLED by the deploy script, and not tested on the machine yet.
+# Stricter limits for the worker. Try them at a quiet moment:
+#   sudo cp recon-worker-sandbox.conf.example /etc/systemd/system/recon-worker.service.d/sandbox.conf
+#   sudo systemctl daemon-reload && sudo systemctl restart recon-worker
+# Then run one full scan of your own host and check that no stage failed.
+# Undo: delete the file, daemon-reload, restart.
+#
+# Remove the first # of a line to use it.
+[Service]
+#UMask=0077
+#ProtectSystem=strict
+#ProtectHome=read-only
+#ReadWritePaths=/home/ubuntu/recon /home/ubuntu/.config /home/ubuntu/.cache
+#InaccessiblePaths=/home/ubuntu/.ssh /home/ubuntu/backups
+#CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+#PrivateDevices=true
+#ProtectKernelLogs=true
+#ProtectClock=true
+#ProtectHostname=true
+#ProtectProc=invisible
+#RestrictRealtime=true
+#RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+#SystemCallArchitectures=native
+# Leave this off when screenshots are on: Chromium needs namespaces.
+#RestrictNamespaces=true
+# A second lock behind the address checks in the code. Check first which DNS server
+# the machine uses: some clouds answer DNS on 169.254.169.254.
+#IPAddressDeny=169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10
+# NoNewPrivileges must stay off: it would take away the rights nmap needs.

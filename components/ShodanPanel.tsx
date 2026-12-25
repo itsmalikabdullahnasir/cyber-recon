@@ -29,8 +29,10 @@ interface ShodanResult {
   ports: number[];
   services: { port: number; protocol: string; product: string; version: string; banner: string }[];
   vulnerabilities: string[];
+  /** Software identifiers, not vulnerabilities. */
+  cpes?: string[];
   techCVEs: Record<string, CVE[]>;
-  lastUpdate: string;
+  lastUpdate: string | null;
 }
 
 export function ShodanPanel({
@@ -45,12 +47,12 @@ export function ShodanPanel({
   const [result, setResult] = useState<ShodanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<"new" | "known" | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   async function handleScan() {
     if (!target.trim()) { setError(missingAddress("ip")); return; }
-    setError(null); setScanning(true); setResult(null); setSaved(false); setSaveError(null);
+    setError(null); setScanning(true); setResult(null); setSaved(null); setSaveError(null);
 
     try {
       const res = await fetch("/api/shodan", {
@@ -83,7 +85,8 @@ export function ShodanPanel({
     const allCVEs = Object.values(result.techCVEs).flat().map((c) => c.id);
     const shodanCVEs = result.vulnerabilities.filter((v) => v.startsWith("CVE-"));
 
-    const { error } = await supabase.from("hosts").insert({
+    // An address that is already in the list keeps the notes and status it has.
+    const { data, error } = await supabase.from("hosts").upsert({
       target_id: targetId,
       ip: result.ip,
       status: "Live",
@@ -101,10 +104,10 @@ export function ShodanPanel({
       ].filter(Boolean).join("\n") || null,
       checked_by: "shodan",
       last_scanned: new Date().toISOString().split("T")[0],
-    });
+    }, { onConflict: "target_id,ip", ignoreDuplicates: true }).select("id");
 
     if (error) setSaveError(`Could not save the host: ${error.message}`);
-    else setSaved(true);
+    else setSaved(data?.length ? "new" : "known");
     setSaving(false);
   }
 
@@ -125,8 +128,8 @@ export function ShodanPanel({
         <ResultFor
           target={result.ip}
           aside={
-            <button type="button" onClick={() => void handleSaveAsHost()} disabled={saving || saved} className="btn btn-sm shrink-0">
-              <Icon name={saved ? "check" : "plus"} size={14} /> {saving ? "Saving…" : saved ? "Saved to hosts" : "Save as host"}
+            <button type="button" onClick={() => void handleSaveAsHost()} disabled={saving || !!saved} className="btn btn-sm min-h-10 shrink-0">
+              <Icon name={saved ? "check" : "plus"} size={14} /> {saving ? "Saving…" : saved === "new" ? "Saved to hosts" : saved ? "Already in hosts" : "Save as host"}
             </button>
           }
         >
@@ -211,6 +214,14 @@ function ShodanResults({ result }: { result: ShodanResult }) {
               </a>
             ))}
             {result.vulnerabilities.length > 20 && <span className="px-1 text-xs text-muted">{result.vulnerabilities.length - 20} more</span>}
+          </div>
+        </Block>
+      )}
+
+      {!!result.cpes?.length && (
+        <Block title="Software seen by Shodan" count={result.cpes.length}>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {result.cpes.map((cpe) => <span key={cpe} className="badge max-w-full font-mono text-xs [overflow-wrap:anywhere]">{cpe}</span>)}
           </div>
         </Block>
       )}

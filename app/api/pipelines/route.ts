@@ -1,19 +1,10 @@
 import { NextResponse } from "next/server";
+import { databaseError, readProfile } from "@/app/api/_lib/modules";
 import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 
-function databaseError(error: { code?: string; message?: string }) {
-  if (error.code === "42P01" || error.code === "PGRST205" || error.message?.includes("pipeline_profiles")) {
-    return NextResponse.json(
-      { error: "Pipeline storage is not initialized. Apply supabase/migrations/20261031000200_pipelines.sql in Supabase SQL Editor." },
-      { status: 503 },
-    );
-  }
-  return NextResponse.json({ error: error.message ?? "Database request failed" }, { status: 500 });
-}
-
-// GET /api/pipelines -> list the user's saved custom pipelines.
+// GET /api/pipelines -> list the saved custom workflows.
 export async function GET() {
   const supabase = await createClient();
   const {
@@ -29,7 +20,7 @@ export async function GET() {
   return NextResponse.json({ profiles: data ?? [] });
 }
 
-// POST /api/pipelines -> create a new custom pipeline.
+// POST /api/pipelines -> save a new workflow.
 // Body: { name, description?, modules: [{ id, enabled, config? }] }
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -38,22 +29,12 @@ export async function POST(request: Request) {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
-  let body: { name?: string; description?: string; modules?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const { fields, error: problem } = readProfile(body, true);
+  if (!fields) return NextResponse.json({ error: problem }, { status: 400 });
 
-  const name = (body.name ?? "").trim();
-  if (!name) return NextResponse.json({ error: "name is required" }, { status: 400 });
-  const modules = Array.isArray(body.modules) ? body.modules : [];
-
-  const { data, error } = await supabase
-    .from("pipeline_profiles")
-    .insert({ name, description: body.description ?? null, modules })
-    .select("*")
-    .single();
+  const { data, error } = await supabase.from("pipeline_profiles").insert(fields).select("*").single();
   if (error) return databaseError(error);
   return NextResponse.json({ profile: data }, { status: 201 });
 }

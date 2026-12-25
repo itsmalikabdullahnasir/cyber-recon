@@ -46,3 +46,4 @@ next-env.d.ts
 
 # Supabase migrations are versioned (overrides the *.sql rule above)
 !supabase/migrations/*.sql
+!supabase/base_schema.sql

@@ -12,27 +12,32 @@ Browser ──login──> Vercel /api/recon ──X-Worker-Secret──> VM: Ca
                         └── inserts scans row (as you) ──> Supabase <── service role writes results
 ```
 
-Pipeline per scan: **subfinder → dnsx → httpx (+CDN flag) → nmap → local CVE match →
-testssl + nuclei + feroxbuster + nikto (side by side)**.
-Two scans run at once, and each tool works on up to four servers at a time but
-never twice on the same server. Tune with `SCAN_CONCURRENCY`, `HOST_PARALLEL`,
-`PARALLEL_STAGES`, `MAX_TOOLS` and `NUCLEI_RATE` in `.env`.
-Passive stages (subfinder/dnsx/httpx) run on any valid target. **Active stages
-(nmap, nuclei) run only when the Target is `In Scope` and the host matches a
-`scope_entries` row.** CVE matching is done against a local NVD mirror on the VM
-(`cve.sqlite3`), so a scan makes no third-party CVE calls.
+A scan finds names, looks up their addresses, checks which ones answer, reads what
+runs on them and matches it with known CVEs. A full scan then checks ports, web
+sites and services, double-checks what it found, and every scan ends by comparing
+the result with the last one. All checks are listed in `app/modules/registry.py`.
+
+Two scans run at once, but only one of them can be a full scan. Each tool works on
+up to four servers at a time but never twice on the same server. Tune with
+`SCAN_CONCURRENCY`, `HOST_PARALLEL`, `PARALLEL_STAGES`, `MAX_TOOLS` and
+`NUCLEI_RATE` in `.env`.
+
+Passive checks run on any valid target. **Active checks run only when the group is
+`In Scope` and the host matches an allow entry in `scope_entries`; a deny entry
+always wins, and expired entries count for nothing.** The list is read again before
+every active stage. Names with a private address are never contacted. CVE matching
+uses a local NVD mirror on the VM (`cve.sqlite3`), so a scan makes no third-party
+CVE calls.
 
 ---
 
 ## Step 0 — Apply the database migrations
 
-In the Supabase SQL editor, run both migrations in order:
-1. [`supabase/migrations/20261030000000_recon_worker.sql`](../supabase/migrations/20261030000000_recon_worker.sql)
-2. [`supabase/migrations/20261030000100_console_and_tools.sql`](../supabase/migrations/20261030000100_console_and_tools.sql) — adds the Scan Console target + columns for the dir-brute / TLS / WAF stages.
-It only adds things (a `scope_entries` table, a `scans` table, and nullable
-columns on `subdomains`/`hosts`/`findings`), so your existing data and UI keep
-working. It also adds `scans` to the `supabase_realtime` publication for the live
-progress bar.
+In the Supabase SQL editor, run the files in `supabase/migrations/` in order,
+**before** you update the worker. The exception is the files with `after_deploy` in
+their name: those come last, when the new website and the new worker are live. The
+worker also works with a database that does not have the new functions yet, and says
+so in its log, so either side can be rolled back alone.
 
 > **Lock down sign-ups.** The worker writes with the service-role key, which
 > bypasses RLS — that is fine, it stays on the VM. But every logged-in user can
@@ -91,8 +96,8 @@ ls -1 /usr/bin/feroxbuster /usr/bin/wafw00f /usr/bin/nikto \
 
 If `feroxbuster` isn't in the Ubuntu repo for your release, grab the static
 binary: `curl -sL https://raw.githubusercontent.com/epi052/feroxbuster/main/install-nix.sh | bash` then move `./feroxbuster` to `/usr/bin/`. Set the real paths in `.env`
-(`FEROXBUSTER_BIN`, `WORDLIST`, `TESTSSL_BIN`, …). `nikto` is on in `.env.example`;
-set `ENABLE_NIKTO=false` if it is too noisy or slow. Ubuntu's packaged nikto is too old to
+(`FEROXBUSTER_BIN`, `WORDLIST`, `TESTSSL_BIN`, …). `nikto` is off in `.env.example`
+because it is slow and noisy; `ENABLE_NIKTO=true` turns it on. Ubuntu's packaged nikto is too old to
 write JSON reports: clone https://github.com/sullo/nikto and point `NIKTO_BIN` at it.
 
 ---
@@ -123,8 +128,9 @@ Fill in:
 ```
 *What this does:* mirrors NVD into `/home/ubuntu/recon/cve.sqlite3`. Scans then
 match `product + version` offline. A nightly timer (Step 6) keeps it fresh with
-incremental pulls. If you skip this, scans still run — the CVE stage is just
-marked `skipped` until the DB exists.
+incremental pulls. If you skip this, scans still run, but the CVE stage says
+`failed` until the first sync has finished. A sync that stops half way goes on from
+there the next time.
 
 ---
 
@@ -138,14 +144,15 @@ In a second SSH session:
 
 ```bash
 curl -s localhost:8000/health
-# {"ok":true}
+# {"ok":true,"pending":0,"db_ok":true,"version":"dev","polling":false}
 
 curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8000/scan \
   -H 'Content-Type: application/json' -d '{"target":"example.com","scan_id":"...","mode":"passive"}'
 # 401  <- no secret header, good
 ```
-Stop it with `Ctrl-C` once `/health` works. (A real scan needs a matching
-`scans` row in Supabase; you will drive that from the UI in Step 8.)
+`"polling":false` is right here: only the systemd service runs scans (its unit sets
+`RUN_POLLER=1`), so a copy started by hand cannot take them away from it.
+Stop it with `Ctrl-C` once `/health` works.
 
 ---
 
@@ -153,6 +160,7 @@ Stop it with `Ctrl-C` once `/health` works. (A real scan needs a matching
 
 ```bash
 sudo cp deploy/recon-worker.service /etc/systemd/system/
+sudo install -D -m 644 deploy/recon-worker.service.d/limits.conf /etc/systemd/system/recon-worker.service.d/limits.conf
 sudo systemctl daemon-reload
 sudo systemctl enable --now recon-worker
 systemctl status recon-worker --no-pager
@@ -160,10 +168,13 @@ journalctl -u recon-worker -f          # live logs
 ```
 *What this does:* starts the worker on boot and restarts it on crash. The unit
 **sets `PATH` and `HOME` explicitly** (systemd does not read `~/.bashrc`), binds
-uvicorn to `127.0.0.1:8000` only (Caddy is the only thing exposed), and caps
-memory (`MemoryMax=10G`) so a runaway tool is killed before the 12 GB box starts
-swapping to death. `KillMode=control-group` makes sure nmap/nuclei children die
-with the service.
+uvicorn to `127.0.0.1:8000` only (Caddy is the only thing exposed). `limits.conf`
+caps memory (`MemoryMax=9G`): a runaway tool is killed, the worker lives on, and only
+that one stage fails. On a stop the worker ends its tools and puts its scans back in
+the queue; `KillMode=mixed` kills whatever is left after 45 seconds.
+
+`deploy/recon-worker-sandbox.conf.example` has stricter options. They are off and
+untested on the machine; the file says how to try them.
 
 > The unit intentionally does **not** set `NoNewPrivileges`, because that would
 > strip the file capabilities nmap relies on (`setcap cap_net_raw,cap_net_admin`)
@@ -203,8 +214,9 @@ sudo nano /etc/caddy/Caddyfile      # set your email; keep the sslip.io host or 
 sudo systemctl restart caddy
 ```
 `145-241-125-158.sslip.io` resolves to your IP, so Caddy gets a real cert over
-the TLS-ALPN challenge with no DNS setup. The Caddyfile only proxies `POST /scan`
-and `GET /health`; everything else returns 404.
+the TLS-ALPN challenge with no DNS setup. The Caddyfile only proxies the paths the
+dashboard uses; everything else returns 404. It removes the shared secret from the
+access log.
 
 **7b. Oracle VCN security list** (in the Oracle Cloud console): Networking →
 your VCN → Security Lists → default → **Add Ingress Rule**:
@@ -285,26 +297,66 @@ nikto, nuclei — is refused unless the IP/domain matches an allowlist entry you
 add on that page first. This is the same gate as the per-target scope; the
 Console just surfaces one shared allowlist.
 
+## Deploying a new version
+
+**The first time after an upgrade from a version without `RUN_POLLER`** (December 2026),
+pull before you run the script. The old script does not install the new service file, and
+without it the worker answers but runs no scans:
+
+```bash
+git -C ~/cyber-recon pull --ff-only && bash ~/cyber-recon/worker/deploy/deploy-worker.sh
+```
+
+After that, one command does it:
+
+```bash
+bash ~/cyber-recon/worker/deploy/deploy-worker.sh          # refuses while scans run
+bash ~/cyber-recon/worker/deploy/deploy-worker.sh --wait   # waits for them
+bash ~/cyber-recon/worker/deploy/deploy-worker.sh --force  # they start again afterwards
+```
+It pulls, makes a backup in `~/backups/worker` (the last 10 are kept), copies the
+code, installs changed packages and unit files, restarts, and checks `/health`. If
+the new version is not healthy the old one is put back.
+
+**Rollback** by hand, for a problem found later:
+
+```bash
+ls -1t ~/backups/worker/*.tgz | head       # the newest one is the version before the last deploy
+tar -xzf ~/backups/worker/<file>.tgz -C ~/recon-worker
+sudo systemctl restart recon-worker
+```
+
 ## Operating notes
 
-- **One scan at a time.** Extra requests queue (`QUEUE_MAX=5`, then `429`). Tune
-  limits in `.env`: `MAX_HEAVY_HOSTS` (default 20) caps how many live hosts get
-  nmap/nuclei; `NUCLEI_SEVERITY`, timeouts, etc.
-- **Re-scans don't duplicate.** Findings carry a `fingerprint`; a repeat scan
-  skips ones you've already triaged (so a `False Positive` stays that way).
-- **CDN hosts skip nmap** — the edge IP isn't the origin. They're still flagged
+- **The queue is in the database**, so it survives restarts. A scan is claimed for
+  90 seconds at a time and the claim is renewed while it runs. If the worker dies,
+  the scan goes back in the queue by itself; after four crashes it fails.
+- **Limits:** a passive scan gets 20 minutes, a full one 120. Checks that no longer
+  fit are skipped and say so. `MAX_HEAVY_HOSTS` (default 20) caps how many hosts get
+  the heavier checks; a stage says how many it left out.
+- **Re-scans don't duplicate.** A finding is recognised by check, place and problem,
+  so a `False Positive` stays that way. A `Fixed` one that is seen again is reopened.
+- **CDN hosts skip nmap**: the edge IP isn't the origin. They're still flagged
   in the table.
-- **Restart safety.** A scan interrupted by a restart is marked `failed` with a
-  clear message, not left `running` forever.
+- **Monitors** (`scan_schedules`) run passive scans behind everything else.
+- **Disk:** scan folders are deleted after 14 days, except screenshots that are still
+  shown. Below 2 GB free no new scan starts.
 - **Logs:** `journalctl -u recon-worker -f`. Per-scan tool output is under
   `RESULTS_DIR/<scan_id>/`.
+
+## Adding a check
+
+Write `app/runners/<name>.py` with `check(url, ctx)` (see `runners/base.py` for what
+it gets and returns) and add one entry to `app/modules/registry.py` with `per` set.
+The engine picks the hosts, checks the allowlist and the addresses, runs it and
+saves what it returns. If it fails, only its own stage fails.
 
 ## Local development / tests
 
 ```bash
 cd worker
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q      # 41 tests: validation, scope gate, parsers, CVE match, full pipeline, API
+.venv/bin/python -m pytest -q      # offline: fake tools, fake database, about 30 seconds
 ```
 
 ## Security model

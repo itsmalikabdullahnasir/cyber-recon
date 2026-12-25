@@ -3,16 +3,17 @@ query the public archive, never the target, and surface historical paths —
 especially old API routes and parameterised URLs worth reviewing.
 
 `interesting()` and `summarise()` are pure and unit-tested; `fetch()` does the
-one HTTP call to archive.org.
+one HTTP call to archive.org and raises when it fails.
 """
 
 from __future__ import annotations
 
-import json
+from urllib.parse import urlsplit
 
 from . import webutil
+from .base import Result
 
-CDX = ("http://web.archive.org/cdx/search/cdx?url=*.{domain}/*"
+CDX = ("https://web.archive.org/cdx/search/cdx?url=*.{domain}/*"
        "&output=json&collapse=urlkey&fl=original&limit={limit}")
 
 # Path/extension hints that make an archived URL worth a closer look.
@@ -41,26 +42,40 @@ def summarise(domain: str, urls: list[str]) -> dict | None:
         "title": "Historical URLs found in web archive",
         "evidence": (f"The Wayback Machine holds {len(urls)} archived URL(s) for {domain}, "
                      f"including {len(picks)} with API/parameter/sensitive hints. "
-                     f"Review these old paths — they may still resolve:\n" + "\n".join(sample)),
+                     f"Review these old paths, they may still resolve:\n" + "\n".join(webutil.redact_url(u) for u in sample)),
         "remediation": "Confirm whether these legacy paths still work and retire any that should be gone.",
         "tag": "wayback",
     }
 
 
-def fetch(domain: str, limit: int = 5000) -> list[str]:
-    with webutil.client(timeout=20) as c:
-        r = webutil.get(c, CDX.format(domain=domain, limit=limit))
-    if not r or r.status != 200 or not r.text.strip():
-        return []
+def _in_domain(url: str, domain: str) -> bool:
     try:
-        rows = json.loads(r.text)
-    except Exception:
-        return []
-    if not isinstance(rows, list) or len(rows) < 2:
+        host = (urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    return host == domain or host.endswith("." + domain)
+
+
+def fetch(domain: str, limit: int = 5000) -> list[str]:
+    """Archived URLs of `domain`. Raises ToolError when the archive did not give a
+    complete answer, so the stage shows that instead of "nothing found"."""
+    with webutil.client(timeout=45) as c:
+        rows = webutil.fetch_json(c, CDX.format(domain=domain, limit=limit), max_bytes=16_000_000, deadline=90)
+    if not isinstance(rows, list):
         return []
     # First row is the column header (["original"]). The rest are values.
-    return [row[0] for row in rows[1:] if isinstance(row, list) and row]
+    urls = [str(row[0]) for row in rows[1:] if isinstance(row, list) and row]
+    return [u for u in urls if _in_domain(u, domain)]
 
 
-def check(domain: str, limit: int = 5000) -> dict | None:
-    return summarise(domain, fetch(domain, limit))
+def check(domain: str, limit: int = 5000) -> Result:
+    urls = fetch(domain, limit)
+    found = summarise(domain, urls)
+    info = {"urls": len(urls)}
+    if len(urls) >= limit:
+        info["warning"] = f"only the first {limit} archived URLs were read"
+    return Result(findings=[found] if found else [], endpoints=webutil.endpoints(urls, "wayback"), info=info)
+
+
+def run(ctx) -> Result:
+    return check(ctx.domain) if ctx.domain else Result()
