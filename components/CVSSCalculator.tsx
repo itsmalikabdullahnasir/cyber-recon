@@ -24,16 +24,19 @@ const CVSS_OPTIONS = {
     { value: "L", label: "Low", score: 0.77 },
     { value: "H", label: "High", score: 0.44 },
   ],
+  // Privilege Required is scored against Scope: the sub-keys MUST be the scope
+  // values ("U" unchanged / "C" changed), not "S"/"U" — otherwise selecting
+  // Scope: Changed indexes pr["C"] === undefined and crashes calc + render.
   pr: {
-    S: [
-      { value: "N", label: "None", score: 0.85 },
-      { value: "L", label: "Low", score: 0.68 },
-      { value: "H", label: "High", score: 0.50 },
-    ],
     U: [
       { value: "N", label: "None", score: 0.85 },
       { value: "L", label: "Low", score: 0.62 },
       { value: "H", label: "High", score: 0.27 },
+    ],
+    C: [
+      { value: "N", label: "None", score: 0.85 },
+      { value: "L", label: "Low", score: 0.68 },
+      { value: "H", label: "High", score: 0.50 },
     ],
   },
   ui: [
@@ -85,7 +88,15 @@ function calcCVSS(v: CVSSValues): number {
     ? Math.min(1.08 * (impact + exploitability), 10)
     : Math.min(impact + exploitability, 10);
 
-  return Math.ceil(base * 10) / 10;
+  return roundup(base);
+}
+
+// Official CVSS 3.1 round-up: avoids the floating-point drift a naive
+// Math.ceil(x * 10) / 10 can introduce (e.g. 2.4 stored as 2.40000001).
+function roundup(input: number): number {
+  const intInput = Math.round(input * 100000);
+  if (intInput % 10000 === 0) return intInput / 100000;
+  return (Math.floor(intInput / 10000) + 1) / 10;
 }
 
 function getScoreColor(score: number): string {

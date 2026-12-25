@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 
 const API_KEY = process.env.WHOISXML_API_KEY;
+// Separate vendors need their own keys. Never send the WhoisXML key to a host
+// that is not whoisxmlapi.com — a key sent to a third party is a leaked key.
+const SCREENSHOT_API_TOKEN = process.env.SCREENSHOT_API_TOKEN;
 
 async function fetchJSON(url: string) {
   const res = await fetch(url);
@@ -24,15 +27,21 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { service, target } = await request.json();
-    if (!service || !target) {
+    const { service, target: rawTarget } = await request.json();
+    if (!service || !rawTarget) {
       return NextResponse.json({ error: "service and target required" }, { status: 400 });
     }
+    if (typeof rawTarget !== "string" || typeof service !== "string") {
+      return NextResponse.json({ error: "service and target must be strings" }, { status: 400 });
+    }
+    // Encode the user-supplied target exactly once so it can't inject extra query
+    // parameters (e.g. "x&apiKey=attacker") or break out of the path segment.
+    const target = encodeURIComponent(rawTarget.trim());
     if (!API_KEY) {
       return NextResponse.json({ error: "WHOISXML_API_KEY is not configured" }, { status: 503 });
     }
 
-    let data: any;
+    let data: unknown;
 
     switch (service) {
       case "whois": {
@@ -54,8 +63,16 @@ export async function POST(request: Request) {
         break;
       }
       case "screenshot": {
+        // screenshotapi.net is a DIFFERENT vendor; it needs its own token, never
+        // the WhoisXML key. Without a dedicated token we refuse rather than leak.
+        if (!SCREENSHOT_API_TOKEN) {
+          return NextResponse.json(
+            { error: "Screenshot service is not configured (SCREENSHOT_API_TOKEN)" },
+            { status: 503 }
+          );
+        }
         data = await fetchJSON(
-          `https://screenshotapi.net/api/v1/screenshot?token=${API_KEY}&url=${target}&full_page=false&output=json&file_format=json&wait_for_event=load`
+          `https://screenshotapi.net/api/v1/screenshot?token=${SCREENSHOT_API_TOKEN}&url=${target}&full_page=false&output=json&file_format=json&wait_for_event=load`
         );
         break;
       }
@@ -121,18 +138,13 @@ export async function POST(request: Request) {
         );
         break;
       }
-      case "research": {
-        data = await fetchJSON(
-          `https://api.domainsrsapi.com/v2/?apiKey=${API_KEY}&domain=${target}&type=live&outputFormat=json`
-        );
-        break;
-      }
       default:
         return NextResponse.json({ error: `Unknown service: ${service}` }, { status: 400 });
     }
 
-    return NextResponse.json({ data, service, target });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || "Request failed" }, { status: 500 });
+    return NextResponse.json({ data, service, target: rawTarget.trim() });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "Request failed";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

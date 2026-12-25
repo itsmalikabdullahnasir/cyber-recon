@@ -10,18 +10,24 @@ from __future__ import annotations
 from . import webutil
 
 # path, [body signatures (any match)], severity, title, remediation
+#
+# Signatures must be specific enough that a normal HTML page (e.g. a login page
+# that merely contains the word "password") never matches — a bare word like
+# "password" or "SECRET" is far too loose and generated thousands of false
+# positives, so every signature here is a near-unique token of the real file.
 CHECKS = [
     ("/.git/HEAD", ["ref: refs/", "ref:refs/"], "High", "Exposed .git repository",
      "Block access to the .git directory; it lets anyone reconstruct your source."),
     ("/.git/config", ["[core]", "repositoryformatversion"], "High", "Exposed .git config",
      "Block access to the .git directory at the web server."),
-    ("/.env", ["APP_KEY=", "DB_PASSWORD=", "SECRET", "_KEY=", "DB_HOST="], "High", "Exposed .env file",
+    ("/.env", ["APP_KEY=", "DB_PASSWORD=", "DB_HOST=", "DB_USERNAME=", "MAIL_PASSWORD=",
+               "REDIS_PASSWORD=", "AWS_ACCESS_KEY_ID=", "SECRET_KEY="], "High", "Exposed .env file",
      "Move secrets out of the web root and deny access to dotfiles."),
-    ("/.svn/entries", ["svn://", "dir\n", "has-props"], "Medium", "Exposed .svn metadata",
+    ("/.svn/entries", ["svn://", "has-props", "svn:special"], "Medium", "Exposed .svn metadata",
      "Block access to the .svn directory."),
-    ("/wp-config.php.bak", ["<?php", "DB_PASSWORD", "define("], "High", "Exposed WordPress config backup",
+    ("/wp-config.php.bak", ["DB_PASSWORD", "wp-settings.php", "table_prefix", "AUTH_KEY"], "High", "Exposed WordPress config backup",
      "Remove backup copies of config files from the web root."),
-    ("/config.php.bak", ["<?php", "password", "define("], "High", "Exposed PHP config backup",
+    ("/config.php.bak", ["DB_PASSWORD", "mysqli_connect(", "$dbpass", "$db_password", "'DB_USER'"], "High", "Exposed PHP config backup",
      "Remove backup copies of config files from the web root."),
     ("/server-status", ["Apache Server Status", "Server uptime"], "Medium", "Apache server-status exposed",
      "Restrict mod_status to localhost or disable it."),

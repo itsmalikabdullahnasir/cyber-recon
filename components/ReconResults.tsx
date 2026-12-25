@@ -92,19 +92,35 @@ export function ReconResults({
     });
   }
 
+  // Run a batched mutation, 100 ids at a time, and stop at the first Supabase
+  // error instead of pretending every write succeeded. Returns an error message
+  // or null.
+  async function runChunked(
+    ids: string[],
+    fn: (c: string[]) => PromiseLike<{ error: { message: string } | null }>,
+  ): Promise<string | null> {
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error } = await fn(ids.slice(i, i + 100));
+      if (error) return error.message;
+    }
+    return null;
+  }
+
   async function assign(row: Row, targetId: string) {
     if (!targetId) return;
     setAssigning(row.subId ?? row.hostId ?? "");
     const supabase = createClient();
+    let err: { message: string } | null = null;
     if (row.subId) {
-      await supabase.from("subdomains").update({ target_id: targetId }).eq("id", row.subId);
-      await supabase.from("findings").update({ target_id: targetId }).eq("subdomain_id", row.subId);
+      ({ error: err } = await supabase.from("subdomains").update({ target_id: targetId }).eq("id", row.subId));
+      if (!err) ({ error: err } = await supabase.from("findings").update({ target_id: targetId }).eq("subdomain_id", row.subId));
     }
-    if (row.hostId) {
-      await supabase.from("hosts").update({ target_id: targetId }).eq("id", row.hostId);
-      await supabase.from("findings").update({ target_id: targetId }).eq("host_id", row.hostId);
+    if (!err && row.hostId) {
+      ({ error: err } = await supabase.from("hosts").update({ target_id: targetId }).eq("id", row.hostId));
+      if (!err) ({ error: err } = await supabase.from("findings").update({ target_id: targetId }).eq("host_id", row.hostId));
     }
     setAssigning(null);
+    if (err) { alert(`Move failed: ${err.message}`); return; }
     onAssigned?.();
   }
 
@@ -114,39 +130,43 @@ export function ReconResults({
     const supabase = createClient();
     const subIds = selectedRows.map((r) => r.subId).filter((x): x is string => !!x);
     const hostIds = selectedRows.map((r) => r.hostId).filter((x): x is string => !!x);
-    const chunk = async (ids: string[], fn: (c: string[]) => PromiseLike<unknown>) => {
-      for (let i = 0; i < ids.length; i += 100) await fn(ids.slice(i, i + 100));
-    };
+    let err: string | null = null;
     if (subIds.length) {
-      await chunk(subIds, (c) => supabase.from("subdomains").update({ target_id: targetId }).in("id", c));
-      await chunk(subIds, (c) => supabase.from("findings").update({ target_id: targetId }).in("subdomain_id", c));
+      err ??= await runChunked(subIds, (c) => supabase.from("subdomains").update({ target_id: targetId }).in("id", c));
+      err ??= await runChunked(subIds, (c) => supabase.from("findings").update({ target_id: targetId }).in("subdomain_id", c));
     }
     if (hostIds.length) {
-      await chunk(hostIds, (c) => supabase.from("hosts").update({ target_id: targetId }).in("id", c));
-      await chunk(hostIds, (c) => supabase.from("findings").update({ target_id: targetId }).in("host_id", c));
+      err ??= await runChunked(hostIds, (c) => supabase.from("hosts").update({ target_id: targetId }).in("id", c));
+      err ??= await runChunked(hostIds, (c) => supabase.from("findings").update({ target_id: targetId }).in("host_id", c));
     }
     setBulkBusy(false);
     setSelected(new Set());
+    if (err) { alert(`Move failed: ${err}`); return; }
     onAssigned?.();
   }
 
   async function deleteRows(selectedRows: Row[]) {
     if (selectedRows.length === 0) return;
-    if (!confirm(`Delete ${selectedRows.length} result(s)? This removes the subdomain, its host and their findings.`)) return;
+    // Hosts and subdomains are shared across everyone who can see this target,
+    // so be explicit that this is a destructive, shared delete — not a per-view
+    // hide.
+    if (!confirm(
+      `Delete ${selectedRows.length} result(s)? This permanently removes the subdomain, its host and their findings for everyone who can see this target.`,
+    )) return;
     setBulkBusy(true);
     const supabase = createClient();
     const subIds = selectedRows.map((r) => r.subId).filter((x): x is string => !!x);
     const hostIds = selectedRows.map((r) => r.hostId).filter((x): x is string => !!x);
-    const chunk = async (ids: string[], fn: (c: string[]) => PromiseLike<unknown>) => {
-      for (let i = 0; i < ids.length; i += 100) await fn(ids.slice(i, i + 100));
-    };
     // Findings first (so nothing is orphaned), then the hosts/subdomains.
-    if (subIds.length) await chunk(subIds, (c) => supabase.from("findings").delete().in("subdomain_id", c));
-    if (hostIds.length) await chunk(hostIds, (c) => supabase.from("findings").delete().in("host_id", c));
-    if (subIds.length) await chunk(subIds, (c) => supabase.from("subdomains").delete().in("id", c));
-    if (hostIds.length) await chunk(hostIds, (c) => supabase.from("hosts").delete().in("id", c));
+    // Stop at the first error so a half-finished delete is reported, not hidden.
+    let err: string | null = null;
+    if (subIds.length) err ??= await runChunked(subIds, (c) => supabase.from("findings").delete().in("subdomain_id", c));
+    if (hostIds.length) err ??= await runChunked(hostIds, (c) => supabase.from("findings").delete().in("host_id", c));
+    if (subIds.length) err ??= await runChunked(subIds, (c) => supabase.from("subdomains").delete().in("id", c));
+    if (hostIds.length) err ??= await runChunked(hostIds, (c) => supabase.from("hosts").delete().in("id", c));
     setBulkBusy(false);
     setSelected(new Set());
+    if (err) { alert(`Delete failed: ${err}`); return; }
     onAssigned?.();
   }
 
@@ -541,7 +561,7 @@ export function ReconResults({
           }}
           className="mx-auto rounded-lg border border-white/10 px-4 py-1.5 text-xs text-muted transition-colors hover:text-foreground"
         >
-          Load more ({filtered.length - limit} remaining)
+          {filtered.length > limit ? `Load more (${filtered.length - limit} remaining)` : "Load more"}
         </button>
       )}
 

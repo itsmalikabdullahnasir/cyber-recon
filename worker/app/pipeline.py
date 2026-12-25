@@ -22,6 +22,9 @@ from .modules.registry import MODULES
 from .proc import ToolError
 from .runners import (
     api_discovery,
+    api_security,
+    ctlogs,
+    dns_zone,
     dnsx,
     email_dns,
     exposure,
@@ -30,6 +33,7 @@ from .runners import (
     nikto,
     nmap,
     nuclei,
+    open_redirect,
     origin,
     screenshot,
     subdomain_takeover,
@@ -38,6 +42,7 @@ from .runners import (
     wafw00f,
     wayback,
     web_headers,
+    well_known,
     whatweb,
 )
 from .scope import Scope
@@ -235,8 +240,11 @@ class Pipeline:
                 "worker_heartbeat_at": started,
             },
         )
-        self.db.notify(self.email, f"🛰️ Scan started — {self.scan['input']}",
-                       f"{self.mode} scan running on the recon VM", self.target_id)
+        # No "scan started" notification: the scan row itself (status=running,
+        # visible in the queue) already signals the start, and emitting a
+        # notification on every start flooded users with tens of thousands of
+        # unread rows. Notifications now fire only on completion / failure /
+        # cancellation — the terminal states a user actually wants to hear about.
         stop_heartbeat = threading.Event()
 
         def _heartbeat_ticker():
@@ -327,6 +335,7 @@ class Pipeline:
                 self.stage("subfinder", "running")
                 found = subfinder.run(value, self.workdir)
                 self.stage("subfinder", "done", count=len(found))
+                found = self._augment_ctlogs(value, found)
             self._upsert_subdomains(found)
 
             if self._enabled("dnsx"):
@@ -489,6 +498,8 @@ class Pipeline:
             lambda: self._run_nikto(inscope),
             lambda: self._run_exposure(inscope),
             lambda: self._run_api_discovery(inscope),
+            lambda: self._guarded("api_security", lambda: self._run_api_security(inscope)),
+            lambda: self._guarded("open_redirect", lambda: self._run_open_redirect(inscope)),
         ])
 
     def _run_nuclei(self, urls: list[str], probes: dict[str, dict], cdn_skipped: int) -> None:
@@ -590,7 +601,10 @@ class Pipeline:
         new = [{"target_id": self.target_id, "name": n, **cols} for n, cols in updates.items() if n not in self.subs]
         old = [{"id": self.subs[n]["id"], "target_id": self.target_id, "name": n, **cols}
                for n, cols in updates.items() if n in self.subs]
-        for batch, conflict in ((new, None), (old, "id")):
+        # New names upsert on the natural key (target_id, name) so a concurrent
+        # scan of the same target merges into the existing row rather than
+        # inserting a duplicate. Relies on the unique index subdomains_target_name_uidx.
+        for batch, conflict in ((new, "target_id,name"), (old, "id")):
             for keys in {tuple(sorted(r)) for r in batch}:
                 rows = [r for r in batch if tuple(sorted(r)) == keys]
                 for chunk in range(0, len(rows), 200):
@@ -654,8 +668,13 @@ class Pipeline:
             if ip in self.hosts:
                 rows = self.db.update("hosts", {"id": f"eq.{self.hosts[ip]['id']}"}, cols)
             else:
+                # Upsert on the natural key (target_id, ip): if a concurrent scan
+                # of the same target already inserted this host, merge into it
+                # instead of creating a duplicate row. Relies on the unique index
+                # hosts_target_ip_uidx. merge-duplicates => ON CONFLICT DO UPDATE.
                 rows = self.db.insert("hosts", {"target_id": self.target_id, "ip": ip,
-                                                "checked_by": "recon-worker", **cols})
+                                                "checked_by": "recon-worker", **cols},
+                                      on_conflict="target_id,ip")
             if rows:
                 self.hosts[ip] = rows[0]
 
@@ -903,10 +922,12 @@ class Pipeline:
         items = sorted(probes.items())[: self.s.max_heavy_hosts]
         jobs: list[Callable[[], None]] = [
             lambda: self._guarded("web_headers", lambda: self._run_web_headers(items)),
+            lambda: self._guarded("well_known", lambda: self._run_well_known(items)),
         ]
         if kind == "domain":
             jobs += [
                 lambda: self._guarded("email_dns", lambda: self._run_email_dns(domain)),
+                lambda: self._guarded("dns_zone", lambda: self._run_dns_zone(domain)),
                 lambda: self._guarded("wayback", lambda: self._run_wayback(domain)),
                 lambda: self._guarded("subdomain_takeover", self._run_takeover),
             ]
@@ -959,6 +980,68 @@ class Pipeline:
         self._each_host(inscope, lambda item: api_discovery.check(self._url_for(*item)),
                         self._web_done(rows, "api-discovery", "api"), key=self._server_of)
         self.stage("api_discovery", "done", hosts=len(inscope), findings=self._save_findings(rows))
+
+    def _augment_ctlogs(self, domain: str, found: list[dict]) -> list[dict]:
+        """Merge crt.sh certificate-transparency names into the subfinder list."""
+        if not (self._enabled("ctlogs") and getattr(self.s, "enable_ctlogs", True)):
+            self.stage("ctlogs", "skipped", detail="disabled by selected pipeline or VM setting")
+            return found
+        self.stage("ctlogs", "running")
+        try:
+            ct_names = ctlogs.fetch(domain)
+        except Exception as e:
+            self.stage("ctlogs", "done", added=0, error=str(e)[:150])
+            return found
+        have = {f["name"] for f in found}
+        added = 0
+        for name in ct_names:
+            if name not in have and len(found) < getattr(self.s, "max_subdomains", 500):
+                found.append({"name": name, "sources": ["crt.sh"]})
+                have.add(name)
+                added += 1
+        self.stage("ctlogs", "done", found=len(ct_names), added=added)
+        return found
+
+    def _run_well_known(self, items: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("well_known") and getattr(self.s, "enable_well_known", True)):
+            self.stage("well_known", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        if not items:
+            self.stage("well_known", "skipped", detail="no live hosts"); return
+        self.stage("well_known", "running", hosts=len(items))
+        rows: list[dict] = []
+        self._each_host(items, lambda item: well_known.check(self._url_for(*item)),
+                        self._web_done(rows, "well-known", "web"), key=self._server_of)
+        self.stage("well_known", "done", hosts=len(items), findings=self._save_findings(rows))
+
+    def _run_dns_zone(self, domain: str) -> None:
+        if not (self._enabled("dns_zone") and getattr(self.s, "enable_dns_zone", True)):
+            self.stage("dns_zone", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        self.stage("dns_zone", "running", domain=domain)
+        rows = self._module_rows(dns_zone.check(domain), source="dns-zone", ftype="dns",
+                                 where=domain, affected_url=domain)
+        self.stage("dns_zone", "done", findings=self._save_findings(rows))
+
+    def _run_api_security(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("api_security") and getattr(self.s, "enable_api_security", True)):
+            self.stage("api_security", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        if not inscope:
+            self.stage("api_security", "skipped", detail="no in-scope live hosts"); return
+        self.stage("api_security", "running", hosts=len(inscope))
+        rows: list[dict] = []
+        self._each_host(inscope, lambda item: api_security.check(self._url_for(*item)),
+                        self._web_done(rows, "api-security", "api"), key=self._server_of)
+        self.stage("api_security", "done", hosts=len(inscope), findings=self._save_findings(rows))
+
+    def _run_open_redirect(self, inscope: list[tuple[str, dict]]) -> None:
+        if not (self._enabled("open_redirect") and getattr(self.s, "enable_open_redirect", True)):
+            self.stage("open_redirect", "skipped", detail="disabled by selected pipeline or VM setting"); return
+        if not inscope:
+            self.stage("open_redirect", "skipped", detail="no in-scope live hosts"); return
+        self.stage("open_redirect", "running", hosts=len(inscope))
+        rows: list[dict] = []
+        self._each_host(inscope, lambda item: open_redirect.check(self._url_for(*item)),
+                        self._web_done(rows, "open-redirect", "web"), key=self._server_of)
+        self.stage("open_redirect", "done", hosts=len(inscope), findings=self._save_findings(rows))
 
     def _run_email_dns(self, domain: str) -> None:
         if not (self._enabled("email_dns") and getattr(self.s, "enable_email_dns", True)):

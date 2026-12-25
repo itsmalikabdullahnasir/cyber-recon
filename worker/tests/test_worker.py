@@ -228,7 +228,7 @@ class FakeDB:
         scope_rows = [{"target_id": "t1", **r} for r in scope_rows]
         self.tables = {"targets": [{"id": "t1", "scope": target_scope}], "scope_entries": scope_rows,
                        "subdomains": [], "hosts": [], "findings": [], "notifications": [], "activities": [],
-                       "scans": []}
+                       "scans": [], "scan_logs": [], "host_history": []}
 
     @staticmethod
     def _match(row, filters):
@@ -260,7 +260,11 @@ class FakeDB:
         out = []
         for r in rows if isinstance(rows, list) else [rows]:
             if on_conflict:
-                existing = [x for x in self.tables[table] if x.get(on_conflict) == r.get(on_conflict)]
+                # Support composite conflict targets like "target_id,ip" the way
+                # PostgREST does: match on the tuple of all named columns.
+                cols = [c.strip() for c in on_conflict.split(",")]
+                key = tuple(r.get(c) for c in cols)
+                existing = [x for x in self.tables[table] if tuple(x.get(c) for c in cols) == key]
                 if existing:
                     if not ignore_duplicates:
                         existing[0].update(r)
@@ -293,25 +297,36 @@ class FakeDB:
 def fake_tools(monkeypatch, tmp_path, cvedb):
     from app import pipeline
     from app.runners import (
-        api_discovery, dnsx, email_dns, exposure, feroxbuster, nikto, subdomain_takeover,
-        subfinder, testssl, wafw00f, wayback, web_headers, whatweb,
+        api_discovery, api_security, ctlogs, dns_zone, dnsx, email_dns, exposure,
+        feroxbuster, nikto, open_redirect, subdomain_takeover, subfinder, testssl,
+        wafw00f, wayback, web_headers, well_known, whatweb,
     )
 
     calls = {"nmap": [], "nuclei": [], "ferox": [], "testssl": [], "nikto": [], "whatweb": []}
     monkeypatch.setattr(pipeline, "get_settings", lambda: type("S", (), {
-        "results_dir": tmp_path, "max_heavy_hosts": 20, "cve_max_per_product": 10, "nmap_require_ip_scope": False,
+        "results_dir": tmp_path, "max_heavy_hosts": 20, "max_subdomains": 500,
+        "cve_max_per_product": 10, "nmap_require_ip_scope": False,
         "enable_whatweb": True, "enable_wafw00f": True, "enable_testssl": True,
         "enable_feroxbuster": True, "enable_nikto": False,
+        "enable_ctlogs": True, "enable_well_known": True, "enable_dns_zone": True,
+        "enable_api_security": True, "enable_open_redirect": True,
     })())
 
     # The lightweight Python modules do real HTTP/DNS; stub them so the full-scan
-    # test stays offline and deterministic (their logic is covered in test_modules).
+    # test stays offline and deterministic (their logic is covered in test_modules
+    # and test_new_modules).
     monkeypatch.setattr(web_headers, "check", lambda url: [])
     monkeypatch.setattr(exposure, "check", lambda url: [])
     monkeypatch.setattr(api_discovery, "check", lambda url: [])
     monkeypatch.setattr(email_dns, "check", lambda domain: [])
     monkeypatch.setattr(wayback, "check", lambda domain, limit=5000: None)
     monkeypatch.setattr(subdomain_takeover, "check", lambda name: None)
+    # Newer keyless modules: keep the full-scan path offline.
+    monkeypatch.setattr(ctlogs, "fetch", lambda domain, limit=2000: [])
+    monkeypatch.setattr(well_known, "check", lambda url: [])
+    monkeypatch.setattr(dns_zone, "check", lambda domain: [])
+    monkeypatch.setattr(api_security, "check", lambda url: [])
+    monkeypatch.setattr(open_redirect, "check", lambda url: [])
 
     monkeypatch.setattr(whatweb, "run", lambda url, w, n: (calls["whatweb"].append(url) or [("PHP", "7.4.3")]))
     monkeypatch.setattr(wafw00f, "run", lambda url, w, n: "ModSecurity" if "other" not in url else None)
@@ -396,7 +411,10 @@ def test_full_pipeline_respects_scope_and_cdn(fake_tools, monkeypatch, parallel)
     assert cves == {"CVE-2021-23017", "CVE-2020-15778"}
     assert any(f["source"] == "nuclei" for f in db.tables["findings"])
     titles = [n["title"] for n in db.tables["notifications"]]
-    assert titles == ["🛰️ Scan started — example.com", "✅ Scan complete — example.com"]
+    # Only a completion notification fires — the per-scan "started" notification
+    # was removed because it flooded users (the running scan row already signals
+    # the start). See Pipeline.run().
+    assert titles == ["✅ Scan complete — example.com"]
 
     # New tool stages. whatweb/wafw00f are passive (run on all 4 probed hosts),
     # while feroxbuster is active and only hits the in-scope hosts.

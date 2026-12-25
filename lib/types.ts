@@ -22,6 +22,7 @@ export interface Target {
   description: string | null;
   priority: Priority;
   methodology: string | null;
+  notes: string | null;
   tags: string[] | null;
   updated_at: string;
   is_console?: boolean;
