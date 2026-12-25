@@ -31,6 +31,7 @@ export function DashboardQueue({
   onRefresh: () => void;
 }) {
   const [filter, setFilter] = useState<QueueFilter>("active");
+  const [visibleLimit, setVisibleLimit] = useState(25);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [worker, setWorker] = useState<WorkerState | null>(null);
@@ -78,10 +79,13 @@ export function DashboardQueue({
   }, [queue.queued, averageDuration]);
 
   const queuedPosition = useMemo(() => {
-    const sorted = scans
-      .filter((scan) => scan.status === "queued")
-      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.created_at.localeCompare(b.created_at));
-    return new Map(sorted.map((scan, index) => [scan.id, index + 1]));
+    return new Map(
+      scans
+        .filter((scan): scan is Scan & { queue_position: number } =>
+          scan.status === "queued" && scan.queue_position != null,
+        )
+        .map((scan) => [scan.id, scan.queue_position]),
+    );
   }, [scans]);
 
   const visible = filter === "all"
@@ -89,7 +93,6 @@ export function DashboardQueue({
     : filter === "active"
       ? scans.filter((scan) => scan.status === "queued" || scan.status === "running")
       : scans.filter((scan) => scan.status === filter);
-  const activeScan = scans.find((scan) => scan.status === "running");
   // Seconds since each running scan last reported. The clock differs between
   // server and browser, so ages only appear in the browser.
   const heartbeatOf = (scan: Scan) =>
@@ -113,56 +116,85 @@ export function DashboardQueue({
     setBusy(true);
     setMessage(null);
     setConfirming(null);
-    const { data, error } = await bulkRpc(action, true);
-    setBusy(false);
-    if (error) setMessage(error.message);
-    else if (!data) setMessage(action === "retry" ? "No scans failed in the last 7 days." : "Nothing to change.");
-    else setConfirming({ action, count: Number(data) });
+    try {
+      const { data, error } = await bulkRpc(action, true);
+      if (error) setMessage(error.message);
+      else if (!data) setMessage(action === "retry" ? "No scans failed in the last 7 days." : "Nothing to change.");
+      else setConfirming({ action, count: Number(data) });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not preview this scan action.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function runAction(action: BulkAction) {
     setBusy(true);
     setMessage(null);
     setConfirming(null);
-    const { data: changed, error } = await bulkRpc(action, false);
-    setMessage(
-      error
-        ? error.message
-        : `${changed ?? 0} scan${changed === 1 ? "" : "s"} ${
+    try {
+      const { data: changed, error } = await bulkRpc(action, false);
+      if (error) setMessage(error.message);
+      else {
+        setMessage(
+          `${changed ?? 0} scan${changed === 1 ? "" : "s"} ${
             action === "clear" ? "cleared" : action === "cancel" ? "cancelled" : "re-queued"
           }.`
-    );
-    setBusy(false);
-    if (!error) onRefresh();
+        );
+        onRefresh();
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not apply this scan action.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function cancelIndividualScan(scanId: string) {
     setBusy(true);
-    const { error } = await createClient().rpc("cancel_scan", { p_scan_id: scanId });
-    setMessage(error ? error.message : "Scan cancelled.");
-    setBusy(false);
-    if (!error) onRefresh();
+    try {
+      const { error } = await createClient().rpc("cancel_scan", { p_scan_id: scanId });
+      setMessage(error ? error.message : "Scan cancelled.");
+      if (!error) onRefresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not cancel this scan.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function retryIndividualScan(scanId: string) {
     setBusy(true);
-    const { error } = await createClient().rpc("retry_scan", { p_scan_id: scanId });
-    setMessage(error ? error.message : "Scan re-queued for execution.");
-    setBusy(false);
-    if (!error) onRefresh();
+    try {
+      const { error } = await createClient().rpc("retry_scan", { p_scan_id: scanId });
+      setMessage(error ? error.message : "Scan re-queued for execution.");
+      if (!error) onRefresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not retry this scan.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function setPriority(scanId: string, value: string) {
     const priority = Number(value);
-    if (!Number.isInteger(priority) || priority < 0 || priority > 100) return;
+    if (!Number.isInteger(priority) || priority < 0 || priority > 100) {
+      setMessage("Priority must be an integer from 0 to 100.");
+      return;
+    }
     setBusy(true);
-    const { error } = await createClient().rpc("set_scan_priority", {
-      p_scan_id: scanId,
-      p_priority: priority,
-    });
-    setMessage(error ? error.message : "Scan priority updated.");
-    setBusy(false);
-    if (!error) onRefresh();
+    try {
+      const { error } = await createClient().rpc("set_scan_priority", {
+        p_scan_id: scanId,
+        p_priority: priority,
+      });
+      setMessage(error ? error.message : "Scan priority updated.");
+      if (!error) onRefresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not update scan priority.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -279,7 +311,10 @@ sudo journalctl -u recon-worker -f`}
           <button
             key={key}
             type="button"
-            onClick={() => setFilter(key)}
+            onClick={() => {
+              setFilter(key);
+              setVisibleLimit(25);
+            }}
             className={`rounded-lg border px-3 py-2 text-left transition-colors ${
               filter === key
                 ? "border-accent/40 bg-accent/10"
@@ -310,7 +345,11 @@ sudo journalctl -u recon-worker -f`}
 
       {/* Scans Table */}
       {visible.length > 0 && (
-        <div className="mt-4 overflow-x-auto">
+        <>
+        <p className="mt-4 text-[10px] text-muted-dim">
+          Showing {Math.min(visibleLimit, visible.length)} of {visible.length} loaded scans. Counts above include all scans.
+        </p>
+        <div className="mt-2 overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-xs">
             <thead className="text-[10px] uppercase tracking-widest text-muted-dim">
               <tr>
@@ -325,7 +364,7 @@ sudo journalctl -u recon-worker -f`}
               </tr>
             </thead>
             <tbody>
-              {visible.slice(0, 25).map((scan) => {
+              {visible.slice(0, visibleLimit).map((scan) => {
                 const pos = queuedPosition.get(scan.id);
                 const isRunning = scan.status === "running";
                 const isQueued = scan.status === "queued";
@@ -368,6 +407,8 @@ sudo journalctl -u recon-worker -f`}
                           <strong className="text-foreground">#{pos}</strong> (ETA ~
                           {Math.max(1, Math.round((pos * averageDuration) / 2))}m)
                         </span>
+                      ) : isQueued ? (
+                        <span>Position unavailable</span>
                       ) : isRunning ? (
                         <span className="text-amber-300 font-medium">In Progress</span>
                       ) : (
@@ -441,6 +482,22 @@ sudo journalctl -u recon-worker -f`}
             </tbody>
           </table>
         </div>
+        {visible.length > visibleLimit && (
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((count) => count + 25)}
+            className="btn mx-auto mt-3 flex"
+          >
+            Show {Math.min(25, visible.length - visibleLimit)} more
+          </button>
+        )}
+        </>
+      )}
+      {visible.length === 0 && (
+        <p className="mt-4 rounded-lg border border-dashed border-white/10 px-4 py-6 text-center text-xs text-muted-dim">
+          No {filter === "active" ? "active " : filter === "all" ? "" : `${filter} `}scans in the loaded list.
+          {(filter === "active" || filter === "queued") && queue.queued > 0 && " Older queued scans may be outside the recent list."}
+        </p>
       )}
     </section>
   );

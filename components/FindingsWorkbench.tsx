@@ -105,7 +105,13 @@ function facets(status: string, priority: string, recurrence: string, assignee: 
   return { p_status: value(status), p_priority: value(priority), p_recurrence: value(recurrence), p_assignee: value(assignee) };
 }
 
-export function FindingsWorkbench({ findings: initialFindings }: { findings: Finding[] }) {
+export function FindingsWorkbench({
+  findings: initialFindings,
+  refreshSignal,
+}: {
+  findings: Finding[];
+  refreshSignal: number;
+}) {
   const [query, setQuery] = useState("");
   const [severity, setSeverity] = useState<Severity | "All">("All");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -214,9 +220,9 @@ export function FindingsWorkbench({ findings: initialFindings }: { findings: Fin
   }, [page, query, severity, sort, unresolvedOnly, statusFilter, priorityFilter, recurrenceFilter, assigneeFilter]);
 
   useEffect(() => {
-    const timer = setTimeout(() => void load(), 250);
+    const timer = setTimeout(() => void load(), refreshSignal > 0 ? 0 : 250);
     return () => clearTimeout(timer);
-  }, [load]);
+  }, [load, refreshSignal]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 

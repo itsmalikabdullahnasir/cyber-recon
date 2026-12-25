@@ -187,6 +187,7 @@ export interface Scan {
   last_stage_at?: string | null;
   total_stages?: number;
   completed_stages?: number;
+  queue_position?: number | null;
   lifecycle_status?: string;
   retry_count?: number;
   max_retries?: number;
