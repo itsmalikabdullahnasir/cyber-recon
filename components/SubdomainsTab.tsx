@@ -121,7 +121,7 @@ export function SubdomainsTab({
           </div>
           {error && <p className="text-xs text-rose-400">{error}</p>}
           <div className="flex gap-2">
-            <button type="submit" disabled={loading} className="rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-1.5 text-xs font-semibold text-white hover:shadow-[0_0_16px_rgba(168,85,247,0.3)] disabled:opacity-50">
+            <button type="submit" disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
               {loading ? "Adding..." : "Add"}
             </button>
             <button type="button" onClick={() => { setAdding(false); setError(null); }} className="rounded-lg border border-white/5 px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
@@ -138,7 +138,7 @@ export function SubdomainsTab({
             {error && <p className="text-xs text-rose-400">{error}</p>}
           </div>
           <div className="flex gap-2">
-            <button onClick={handleBulkAdd} disabled={loading} className="rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-1.5 text-xs font-semibold text-white hover:shadow-[0_0_16px_rgba(168,85,247,0.3)] disabled:opacity-50">
+            <button onClick={handleBulkAdd} disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
               {loading ? "Adding..." : `Add all`}
             </button>
             <button onClick={() => { setAdding(false); setBulkMode(false); setError(null); }} className="rounded-lg border border-white/5 px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>

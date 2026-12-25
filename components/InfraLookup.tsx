@@ -39,7 +39,7 @@ export function BgpPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">🌍 BGP / ASN Lookup</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="IP address" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {result && (
@@ -83,7 +83,7 @@ export function CdnPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">📡 CDN Detection</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Detect"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Detect"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {result && (
@@ -134,7 +134,7 @@ export function NetblocksPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">📦 IP Netblocks</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="IP address" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {result && (
@@ -167,7 +167,7 @@ export function HistoryPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">📜 Domain History</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Lookup"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {whois && (

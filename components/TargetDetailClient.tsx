@@ -86,7 +86,7 @@ export function TargetDetailClient({
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-4">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-fuchsia/15 text-2xl shadow-[0_0_20px_rgba(168,85,247,0.15)]">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-fuchsia/15 text-2xl">
             {CATEGORY_ICONS[target.category] ?? "📁"}
           </div>
           <div>
@@ -112,7 +112,7 @@ export function TargetDetailClient({
           {target.priority !== "None" && (
             <span className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium ${
               target.priority === "Critical" ? "border-rose-500/20 bg-rose-500/8 text-rose-400" :
-              target.priority === "High" ? "border-pink-500/20 bg-pink-500/8 text-pink-400" :
+              target.priority === "High" ? "border-orange-500/20 bg-orange-500/8 text-orange-400" :
               target.priority === "Medium" ? "border-amber-500/20 bg-amber-500/8 text-amber-400" :
               "border-emerald-500/20 bg-emerald-500/8 text-emerald-400"
             }`}>{target.priority} priority</span>
@@ -133,7 +133,7 @@ export function TargetDetailClient({
                 <button key={stage} type="button" aria-pressed={isCurrent} onClick={() => void moveTo(stage)} className="group flex flex-1 flex-col items-center gap-1.5">
                   <div className={`h-1 w-full rounded-full transition-all duration-500 ${
                     isPast ? "bg-accent" :
-                    isCurrent ? "bg-gradient-to-r from-accent to-fuchsia shadow-[0_0_8px_rgba(168,85,247,0.3)]" :
+                    isCurrent ? "bg-accent hover:bg-accent-dim" :
                     "bg-white/5 group-hover:bg-white/15"
                   }`} />
                   <span className={`text-[10px] leading-tight text-center group-hover:text-foreground ${

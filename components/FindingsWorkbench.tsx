@@ -59,7 +59,7 @@ const UNASSIGN = "__unassign";
 
 const SEVERITY_TEXT: Record<Severity, string> = {
   Critical: "text-rose-400",
-  High: "text-pink-400",
+  High: "text-orange-400",
   Medium: "text-amber-400",
   Low: "text-blue-400",
   Info: "text-muted-dim",

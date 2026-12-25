@@ -17,7 +17,7 @@ export function TargetCard({
   return (
     <Link
       href={`/targets/${target.id}`}
-      className="group relative block h-full overflow-hidden rounded-xl border border-white/5 bg-surface p-4 transition-all duration-300 hover:border-accent/20 hover:bg-surface-hover hover:shadow-[0_0_30px_rgba(168,85,247,0.06)]"
+      className="group relative block h-full overflow-hidden rounded-xl border border-white/5 bg-surface p-4 transition-all duration-300 hover:border-accent/20 hover:bg-surface-hover"
     >
       <div className="absolute inset-0 bg-gradient-to-br from-accent/[0.02] to-fuchsia/[0.02] opacity-0 transition-opacity group-hover:opacity-100" />
       
@@ -25,7 +25,7 @@ export function TargetCard({
         {/* Header */}
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/[0.03] text-base transition-all duration-300 group-hover:bg-accent/10 group-hover:shadow-[0_0_16px_rgba(168,85,247,0.15)]">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/[0.03] text-base transition-all duration-300 group-hover:bg-accent/10 group-">
               {CATEGORY_ICONS[target.category] ?? "📁"}
             </div>
             <div>
@@ -60,7 +60,7 @@ export function TargetCard({
           {urgent > 0 && (
             <>
               <span className="text-muted-dim">|</span>
-              <span className="text-pink-400">{urgent.toLocaleString()} critical or high</span>
+              <span className="text-orange-400">{urgent.toLocaleString()} critical or high</span>
             </>
           )}
         </div>

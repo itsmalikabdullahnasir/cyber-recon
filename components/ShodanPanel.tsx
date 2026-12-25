@@ -33,7 +33,7 @@ function SeverityBadge({ sev }: { sev: string | null }) {
   const s = sev.toLowerCase();
   const colors: Record<string, string> = {
     critical: "border-rose-500/30 bg-rose-500/15 text-rose-300",
-    high: "border-pink-500/30 bg-pink-500/15 text-pink-300",
+    high: "border-orange-500/30 bg-orange-500/15 text-orange-300",
     medium: "border-amber-500/30 bg-amber-500/15 text-amber-300",
     low: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
   };
@@ -136,12 +136,12 @@ export function ShodanPanel({
           onChange={(e) => setTarget(e.target.value)}
           placeholder="Enter IP address (e.g. 8.8.8.8)"
           onKeyDown={(e) => e.key === "Enter" && handleScan()}
-          className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30 focus:shadow-[0_0_0_1px_rgba(168,85,247,0.1)]"
+          className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30"
         />
         <button
           onClick={handleScan}
           disabled={scanning}
-          className="rounded-lg bg-gradient-to-r from-accent to-fuchsia px-5 py-2 text-xs font-semibold text-white hover:shadow-[0_0_20px_rgba(168,85,247,0.3)] disabled:opacity-50"
+          className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-white disabled:opacity-50"
         >
           {scanning ? (
             <span className="flex items-center gap-1.5">
@@ -268,7 +268,7 @@ export function ShodanPanel({
                           {cve.cvss && (
                             <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                               cve.cvss >= 9 ? "bg-rose-500/20 text-rose-300" :
-                              cve.cvss >= 7 ? "bg-pink-500/20 text-pink-300" :
+                              cve.cvss >= 7 ? "bg-orange-500/20 text-orange-300" :
                               cve.cvss >= 4 ? "bg-amber-500/20 text-amber-300" :
                               "bg-emerald-500/20 text-emerald-300"
                             }`}>
@@ -297,7 +297,7 @@ export function ShodanPanel({
             <button
               onClick={handleSaveAsHost}
               disabled={saving || saved}
-              className="rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white hover:shadow-[0_0_16px_rgba(168,85,247,0.3)] disabled:opacity-50"
+              className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
             >
               {saving ? "Saving..." : saved ? "Saved to hosts" : "Save as host"}
             </button>

@@ -90,7 +90,7 @@ function calcCVSS(v: CVSSValues): number {
 
 function getScoreColor(score: number): string {
   if (score >= 9.0) return "text-rose-400";
-  if (score >= 7.0) return "text-pink-400";
+  if (score >= 7.0) return "text-orange-400";
   if (score >= 4.0) return "text-amber-400";
   if (score > 0) return "text-indigo-400";
   return "text-zinc-400";
@@ -134,7 +134,7 @@ export function CVSSCalculator({
           <span className={`text-2xl font-bold ${getScoreColor(score)}`}>{score.toFixed(1)}</span>
           <span className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
             score >= 9.0 ? "border-rose-500/20 bg-rose-500/8 text-rose-400" :
-            score >= 7.0 ? "border-pink-500/20 bg-pink-500/8 text-pink-400" :
+            score >= 7.0 ? "border-orange-500/20 bg-orange-500/8 text-orange-400" :
             score >= 4.0 ? "border-amber-500/20 bg-amber-500/8 text-amber-400" :
             score > 0 ? "border-indigo-500/20 bg-indigo-500/8 text-indigo-400" :
             "border-zinc-500/20 bg-zinc-500/8 text-zinc-400"
@@ -183,7 +183,7 @@ export function CVSSCalculator({
         {onSelect && (
           <button
             onClick={() => onSelect(score, vector)}
-            className="rounded-md bg-gradient-to-r from-accent to-fuchsia px-3 py-1.5 text-[10px] font-semibold text-white hover:shadow-[0_0_12px_rgba(168,85,247,0.3)]"
+            className="rounded-md bg-accent hover:bg-accent-dim px-3 py-1.5 text-[10px] font-semibold text-white"
           >
             Use score
           </button>

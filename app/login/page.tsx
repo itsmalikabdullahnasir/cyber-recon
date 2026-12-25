@@ -41,7 +41,7 @@ export default function LoginPage() {
         <div className="relative hidden flex-col justify-between overflow-hidden p-8 md:flex">
           <div className="pointer-events-none absolute inset-0 grid-bg opacity-50" />
           <div className="relative">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-accent to-fuchsia text-2xl shadow-[0_0_30px_var(--color-accent-glow)]">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-2xl">
               🛡️
             </span>
             <h1 className="mt-5 text-2xl font-bold leading-tight">

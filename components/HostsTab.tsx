@@ -127,7 +127,7 @@ export function HostsTab({
           {hosts.length} host{hosts.length !== 1 ? "s" : ""}
         </p>
         {!adding && (
-          <button onClick={() => setAdding(true)} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15 hover:shadow-[0_0_12px_rgba(168,85,247,0.15)]">
+          <button onClick={() => setAdding(true)} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15">
             + Add host
           </button>
         )}
@@ -142,8 +142,8 @@ export function HostsTab({
 
           {/* IP input + scan button */}
           <div className="flex flex-1 gap-2">
-            <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && shodanScan()} placeholder="IP address *" autoFocus className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30 focus:shadow-[0_0_0_1px_rgba(168,85,247,0.1)]" />
-            <button type="button" onClick={shodanScan} disabled={shodanScanning} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white transition-all hover:shadow-[0_0_16px_rgba(168,85,247,0.3)] disabled:opacity-50">
+            <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && shodanScan()} placeholder="IP address *" autoFocus className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30" />
+            <button type="button" onClick={shodanScan} disabled={shodanScanning} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white transition-all disabled:opacity-50">
               {shodanScanning ? (
                 <span className="flex items-center gap-1.5">
                   <svg className="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" opacity="0.3" /><path d="M4 12a8 8 0 018-8" stroke="currentColor" strokeWidth="4" strokeLinecap="round" /></svg>
@@ -242,7 +242,7 @@ export function HostsTab({
                             {c.cvss && (
                               <span className={`font-bold ${
                                 c.cvss >= 9 ? "text-rose-400" :
-                                c.cvss >= 7 ? "text-pink-400" :
+                                c.cvss >= 7 ? "text-orange-400" :
                                 c.cvss >= 4 ? "text-amber-400" :
                                 "text-emerald-400"
                               }`}>{c.cvss}</span>
@@ -294,7 +294,7 @@ export function HostsTab({
           </div>
           {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
           <div className="flex gap-2">
-            <button type="button" onClick={handleAdd} disabled={loading} className="rounded-lg bg-gradient-to-r from-accent to-fuchsia px-5 py-2 text-xs font-semibold text-white hover:shadow-[0_0_20px_rgba(168,85,247,0.3)] disabled:opacity-50">
+            <button type="button" onClick={handleAdd} disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-white disabled:opacity-50">
               {loading ? "Adding..." : "Add host"}
             </button>
             <button type="button" onClick={() => { setAdding(false); resetForm(); }} className="rounded-lg border border-white/5 px-5 py-2 text-xs text-muted hover:border-white/10 hover:text-foreground">Cancel</button>

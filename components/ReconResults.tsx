@@ -9,7 +9,7 @@ type GroupLite = Pick<Target, "id" | "name">;
 
 const SEV_COLOR: Record<string, string> = {
   Critical: "border-rose-500/30 bg-rose-500/10 text-rose-300",
-  High: "border-pink-500/30 bg-pink-500/10 text-pink-300",
+  High: "border-orange-500/30 bg-orange-500/10 text-orange-300",
   Medium: "border-amber-500/30 bg-amber-500/10 text-amber-300",
   Low: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
   Info: "border-zinc-500/30 bg-zinc-500/10 text-zinc-300",
@@ -427,7 +427,7 @@ export function ReconResults({
                           : r.risk >= 40
                             ? "bg-amber-500/15 text-amber-300"
                             : r.risk >= 15
-                              ? "bg-violet-500/15 text-violet-300"
+                              ? "bg-blue-500/15 text-blue-300"
                               : "bg-white/5 text-muted-dim"
                       }`}
                       title="Risk score 0–100 (ports + CVEs + findings)"
@@ -605,7 +605,7 @@ function HostCardModal({ row, onClose }: { row: Row; onClose: () => void }) {
               {row.risk !== null && (
                 <span
                   className={`flex h-12 w-12 flex-col items-center justify-center rounded-xl text-sm font-bold ${
-                    row.risk >= 70 ? "bg-rose-500/15 text-rose-300" : row.risk >= 40 ? "bg-amber-500/15 text-amber-300" : "bg-violet-500/15 text-violet-300"
+                    row.risk >= 70 ? "bg-rose-500/15 text-rose-300" : row.risk >= 40 ? "bg-amber-500/15 text-amber-300" : "bg-blue-500/15 text-blue-300"
                   }`}
                   title="Risk score 0–100"
                 >
