@@ -102,10 +102,10 @@ function NowScanning({ scans, queue, loading, error, onRetry }: {
 }
 
 export function DashboardClient({
-  targets: targetsAll,
-  hosts,
-  findings: findingsInit,
-  activities,
+  targets: initialTargets,
+  hosts: initialHosts,
+  findings: initialFindings,
+  activities: initialActivities,
   scans: scansInit,
   runningScan: runningScanInit,
   queue,
@@ -118,7 +118,7 @@ export function DashboardClient({
   userName,
   deploymentHealth,
   dataQuality,
-  targetStats = [],
+  targetStats: initialTargetStats = [],
 }: {
   targets: Target[];
   hosts: Host[];
@@ -147,6 +147,12 @@ export function DashboardClient({
   dataQuality?: Record<string, unknown> | null;
   targetStats?: TargetStats[];
 }) {
+  const [targetsAll, setTargetsAll] = useState(initialTargets);
+  const [hosts, setHosts] = useState(initialHosts);
+  const [findings, setFindings] = useState<Finding[]>(initialFindings);
+  const [activities, setActivities] = useState(initialActivities);
+  const [targetStats, setTargetStats] = useState(initialTargetStats);
+  const [findingsRevision, setFindingsRevision] = useState(0);
   // Hide the hidden Scan Console bucket (works even before migration 2 adds the column).
   const targets = targetsAll.filter((t) => !t.is_console);
   const [search, setSearch] = useState("");
@@ -157,7 +163,6 @@ export function DashboardClient({
   const [visible, setVisible] = useState(20);
   const [visibleScanResults, setVisibleScanResults] = useState(20);
   const [visibleRecent, setVisibleRecent] = useState(6);
-  const [findings] = useState<Finding[]>(findingsInit);
   const [scans, setScans] = useState<Scan[]>(scansInit);
   const [runningScan, setRunningScan] = useState<Scan | null>(runningScanInit);
   const [queueState, setQueueState] = useState(queue);
@@ -176,6 +181,7 @@ export function DashboardClient({
   const [dataError, setDataError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<{ id: string; text: string; kind: "ok" | "err" }[]>([]);
   const scanStatus = useRef<Map<string, string>>(new Map(scansInit.map((s) => [s.id, s.status])));
+  const findingSnapshot = useRef(initialFindings.map((finding) => finding.id).join(","));
   const router = useRouter();
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshPending = useRef(false);
@@ -261,53 +267,84 @@ export function DashboardClient({
       if (!refreshPending.current) return;
       refreshPending.current = false;
       const supabase = createClient();
-      const [{ data, error }, { data: summaryData, error: summaryError }, { data: lifecycleData, error: lifecycleError }] = await Promise.all([
-        supabase.rpc("get_dashboard_data"),
-        supabase.rpc("get_scan_summaries"),
-        supabase.rpc("get_scan_lifecycle"),
-      ]);
-      setRefreshing(false);
-      if (error || !data) {
-        setDataError(error?.message ?? "The database returned no dashboard data");
-        setRunningScanError(error?.message ?? "The database returned no dashboard data");
+      try {
+        const [
+          { data, error },
+          { data: summaryData, error: summaryError },
+          { data: lifecycleData, error: lifecycleError },
+          { data: targetStatsData, error: targetStatsError },
+        ] = await Promise.all([
+          supabase.rpc("get_dashboard_data"),
+          supabase.rpc("get_scan_summaries"),
+          supabase.rpc("get_scan_lifecycle"),
+          supabase.rpc("get_target_stats"),
+        ]);
+        if (error || !data) {
+          const message = error?.message ?? "The database returned no dashboard data";
+          setDataError(message);
+          setRunningScanError(message);
+          return;
+        }
+        const dashboard = data as {
+          targets?: Target[];
+          hosts?: Host[];
+          findings?: Finding[];
+          activities?: Activity[];
+          scans: Scan[];
+          running_scan: Scan | null;
+          queue: typeof queue;
+          scan_series: number[];
+          scan_activity?: typeof scanActivityInit;
+          scan_activity_24h?: typeof scanActivity24hInit;
+          totals: Parameters<typeof applyDashboardTotals>[0];
+        };
+        if (Array.isArray(dashboard.targets)) setTargetsAll(dashboard.targets);
+        if (Array.isArray(dashboard.hosts)) setHosts(dashboard.hosts);
+        if (Array.isArray(dashboard.findings)) {
+          const snapshot = dashboard.findings.map((finding) => finding.id).join(",");
+          if (snapshot !== findingSnapshot.current) {
+            findingSnapshot.current = snapshot;
+            setFindingsRevision((revision) => revision + 1);
+          }
+          setFindings(dashboard.findings);
+        }
+        if (Array.isArray(dashboard.activities)) setActivities(dashboard.activities);
+        if (!summaryError && Array.isArray(summaryData)) {
+          setScanSummaries(summaryData as ScanSummary[]);
+        }
+        if (!targetStatsError && Array.isArray(targetStatsData)) {
+          setTargetStats(targetStatsData as TargetStats[]);
+        }
+        if (!lifecycleError && Array.isArray(lifecycleData)) {
+          const lifecycle = lifecycleData as ScanLifecycle[];
+          setScanLifecycle(lifecycle);
+          const byId = new Map(lifecycle.map((item) => [item.scan_id, item]));
+          setScans(dashboard.scans.map((scan) => ({ ...scan, ...(byId.get(scan.id) ?? {}) })));
+        } else {
+          setScans(dashboard.scans);
+        }
+        setQueueState(dashboard.queue ?? {
+          queued: Math.max(0, dashboard.totals.active_scans - (dashboard.running_scan ? 1 : 0)),
+          running: dashboard.running_scan ? 1 : 0,
+          done: 0,
+          failed: 0,
+        });
+        setScanSeriesOverride(dashboard.scan_series);
+        setScanActivity(dashboard.scan_activity ?? scanActivityInit);
+        setScanActivity24h(dashboard.scan_activity_24h ?? scanActivity24hInit);
+        setRunningScan(dashboard.running_scan);
+        setRunningScanError(null);
+        setDataError(null);
+        setLastUpdated(new Date().toISOString());
+        applyDashboardTotals(dashboard.totals);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not refresh dashboard data.";
+        setDataError(message);
+        setRunningScanError(message);
+      } finally {
+        setRefreshing(false);
         setRunningScanLoading(false);
-        return;
       }
-      const dashboard = data as {
-        scans: Scan[];
-        running_scan: Scan | null;
-        queue: typeof queue;
-        scan_series: number[];
-        scan_activity?: typeof scanActivityInit;
-        scan_activity_24h?: typeof scanActivity24hInit;
-        totals: Parameters<typeof applyDashboardTotals>[0];
-      };
-      if (!summaryError && Array.isArray(summaryData)) {
-        setScanSummaries(summaryData as ScanSummary[]);
-      }
-      if (!lifecycleError && Array.isArray(lifecycleData)) {
-        const lifecycle = lifecycleData as ScanLifecycle[];
-        setScanLifecycle(lifecycle);
-        const byId = new Map(lifecycle.map((item) => [item.scan_id, item]));
-        setScans(dashboard.scans.map((scan) => ({ ...scan, ...(byId.get(scan.id) ?? {}) })));
-      } else {
-        setScans(dashboard.scans);
-      }
-      setQueueState(dashboard.queue ?? {
-        queued: Math.max(0, dashboard.totals.active_scans - (dashboard.running_scan ? 1 : 0)),
-        running: dashboard.running_scan ? 1 : 0,
-        done: 0,
-        failed: 0,
-      });
-      setScanSeriesOverride(dashboard.scan_series);
-      setScanActivity(dashboard.scan_activity ?? scanActivityInit);
-      setScanActivity24h(dashboard.scan_activity_24h ?? scanActivity24hInit);
-      setRunningScan(dashboard.running_scan);
-      setRunningScanError(null);
-      setDataError(null);
-      setLastUpdated(new Date().toISOString());
-      applyDashboardTotals(dashboard.totals);
-      setRunningScanLoading(false);
     }, delay);
   };
   useEffect(() => {
@@ -661,7 +698,7 @@ export function DashboardClient({
         </div>
       )}
 
-      <FindingsWorkbench findings={findings} />
+      <FindingsWorkbench findings={findings} refreshSignal={findingsRevision} />
 
       {/* Targets + activity */}
       <div className="flex flex-col gap-4 lg:flex-row lg:gap-5">

@@ -17,21 +17,25 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
 
-    const supabase = createClient();
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        setError(error.message);
+        return;
+      }
 
-    if (error) {
-      setError(error.message);
+      router.push("/");
+      router.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Sign-in failed unexpectedly.");
+    } finally {
       setLoading(false);
-      return;
     }
-
-    router.push("/");
-    router.refresh();
   }
 
   return (
-    <div className="relative flex flex-1 items-center justify-center overflow-hidden px-4">
+    <main className="relative flex flex-1 items-center justify-center overflow-hidden px-4">
       <div className="absolute right-4 top-4 z-10">
         <ThemeToggle />
       </div>
@@ -70,30 +74,40 @@ export default function LoginPage() {
 
           <form onSubmit={handleLogin} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <label className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Email</label>
+              <label htmlFor="login-email" className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Email</label>
               <input
+                id="login-email"
                 type="email"
                 placeholder="operator@recon.local"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
                 required
+                disabled={loading}
                 className="field"
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Password</label>
+              <label htmlFor="login-password" className="text-[10px] font-semibold uppercase tracking-widest text-muted-dim">Password</label>
               <input
+                id="login-password"
                 type="password"
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
                 required
+                disabled={loading}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "login-error" : undefined}
                 className="field"
               />
             </div>
 
             {error && (
-              <div className="rounded-xl border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">
+              <div id="login-error" role="alert" className="rounded-xl border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">
                 {error}
               </div>
             )}
@@ -106,6 +120,6 @@ export default function LoginPage() {
           <p className="mt-6 text-center text-[10px] text-muted-dim/60">Authorized personnel only</p>
         </div>
       </div>
-    </div>
+    </main>
   );
 }
