@@ -60,13 +60,25 @@ class ToolResult:
     inactive: bool = False  # killed by the no-output watchdog
 
 
+def _signal_group(proc: subprocess.Popen, sig: int) -> None:
+    """Signal the whole process group on POSIX (start_new_session makes the
+    child a group leader, so its tool's children die too); fall back to the
+    single process where process groups are unavailable (e.g. Windows)."""
+    if hasattr(os, "killpg"):
+        os.killpg(proc.pid, sig)
+    elif sig == getattr(signal, "SIGKILL", signal.SIGTERM):
+        proc.kill()
+    else:
+        proc.terminate()
+
+
 def _kill(proc: subprocess.Popen) -> None:
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        _signal_group(proc, signal.SIGTERM)
         proc.wait(timeout=10)
     except (ProcessLookupError, subprocess.TimeoutExpired):
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
         except ProcessLookupError:
             pass
         proc.wait()

@@ -127,11 +127,14 @@ export function ScanRow({
   };
 
   // Resume / re-run this exact scan: re-queue it and clear prior progress. The
-  // worker's poller claims it again in order.
+  // worker's poller claims it again in order. retry_scan returns false when no
+  // row matched — e.g. a failed scan that has already hit its retry cap — so
+  // report that instead of leaving the click looking like a silent no-op.
   const rerun = async () => {
     setBusy(true);
-    const { error } = await createClient().rpc("retry_scan", { p_scan_id: scan.id });
+    const { data, error } = await createClient().rpc("retry_scan", { p_scan_id: scan.id });
     if (error) alert(`Could not re-queue the scan: ${error.message}`);
+    else if (data === false) alert("This scan can't be re-queued (it may have hit its retry limit).");
     setBusy(false);
   };
 

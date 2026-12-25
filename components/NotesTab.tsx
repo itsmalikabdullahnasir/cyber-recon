@@ -5,17 +5,29 @@ import type { Target } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 
 export function NotesTab({ target }: { target: Target }) {
-  const [notes, setNotes] = useState(
-    `Target: ${target.name}\nDomain: ${target.domain || "—"}\nIP Range: ${target.ip_range || "—"}\nCategory: ${target.category}\nScope: ${target.scope}\nStatus: ${target.status}\nOwner: ${target.owner || "—"}\n\n---\n\nNotes:\n`
-  );
+  // Notes live in the dedicated `targets.notes` column. The old code wrote the
+  // whole blob into `targets.domain`, which destroyed the domain every scan
+  // depends on. (`methodology` is a short categorical dropdown value, not this.)
+  const [notes, setNotes] = useState(target.notes ?? "");
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function handleSave() {
     setLoading(true);
+    setError(null);
     const supabase = createClient();
-    await supabase.from("targets").update({ domain: notes }).eq("id", target.id);
-    setLoading(false); setSaved(true); setTimeout(() => setSaved(false), 2000);
+    const { error: updateError } = await supabase
+      .from("targets")
+      .update({ notes })
+      .eq("id", target.id);
+    setLoading(false);
+    if (updateError) {
+      setError(updateError.message);
+      return;
+    }
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
   }
 
   return (
@@ -24,6 +36,7 @@ export function NotesTab({ target }: { target: Target }) {
         <p className="text-[11px] font-medium text-muted-dim">Notes and documentation</p>
         <div className="flex items-center gap-2">
           {saved && <span className="text-[11px] text-emerald-400">Saved</span>}
+          {error && <span className="text-[11px] text-rose-400">{error}</span>}
           <button onClick={handleSave} disabled={loading} className="rounded-md bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-white transition-all disabled:opacity-50">
             {loading ? "Saving..." : "Save"}
           </button>

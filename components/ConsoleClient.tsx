@@ -133,7 +133,16 @@ export function ConsoleClient({
     const statuses = await Promise.all(["queued", "running", "done", "failed"].map((status) =>
       supabase.from("scans").select("id", { count: "exact", head: true }).eq("target_id", id).eq("status", status),
     ));
-    const error = statuses.find((result) => result.error)?.error?.message ?? null;
+    // User-cancelled scans are stored as status "failed" with this exact error.
+    // Count them separately so the re-runnable "failed" total matches what the
+    // re-run action (which skips cancelled rows) will actually re-queue.
+    const cancelled = await supabase
+      .from("scans")
+      .select("id", { count: "exact", head: true })
+      .eq("target_id", id)
+      .eq("status", "failed")
+      .eq("error", "cancelled by user");
+    const error = [...statuses, cancelled].find((result) => result.error)?.error?.message ?? null;
     if (error) {
       setStatusError(error);
       setStatusLoading(false);
@@ -147,7 +156,8 @@ export function ConsoleClient({
     };
     setStatusCounts({ ...counts, total: Object.values(counts).reduce((sum, count) => sum + count, 0) });
     setPending(counts.queued + counts.running);
-    setFailed(counts.failed);
+    // Only count re-runnable (genuinely failed, not cancelled) scans.
+    setFailed(Math.max(0, counts.failed - (cancelled.count ?? 0)));
     setStatusError(null);
     setStatusLoading(false);
   }, []);
@@ -301,11 +311,20 @@ export function ConsoleClient({
       first.current = false;
       return;
     }
-    loadFor(groupId);
+    // "__new__" is the "New group…" sentinel, not a real target id — loading it
+    // would fire queries with target_id="__new__" that error against the uuid
+    // column and flash a spurious error banner.
+    // loadFor is async; its setState calls run in a later microtask, not
+    // synchronously in the effect body, so the rule is a false positive here.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (groupId !== "__new__") loadFor(groupId);
   }, [groupId, loadFor]);
 
   // Live scans for the selected group; reload results when a scan finishes.
   useEffect(() => {
+    // "__new__" is the sentinel for an unsaved group — there is nothing to
+    // subscribe to or count yet, and a target_id=eq.__new__ filter would error.
+    if (groupId === "__new__") return;
     const supabase = createClient();
     const scheduleRefresh = () => {
       if (liveRefreshTimer.current) return;
@@ -323,10 +342,8 @@ export function ConsoleClient({
           const row = payload.new as Scan;
           const prev = scanStatus.current.get(row.id);
           scanStatus.current.set(row.id, row.status);
-          if (prev !== row.status && (row.status === "done" || row.status === "running" || row.status === "failed")) {
-            scheduleRefresh();
-          }
-          scheduleRefresh();
+          // Debounced refresh on any status change for this group's scans.
+          if (prev !== row.status) scheduleRefresh();
         },
       )
       .subscribe();
@@ -656,12 +673,16 @@ export function ConsoleClient({
     setBusy(true);
     try {
       const supabase = createClient();
-      // Resume unfinished/failed scans: re-queue them (poller re-runs in order).
+      // Resume genuinely-failed scans: re-queue them (poller re-runs in order).
+      // A user-cancelled scan is stored as status "failed" with the error
+      // "cancelled by user" — exclude those so "Re-run failed" never restarts
+      // scans the user deliberately stopped.
       const { error } = await supabase
         .from("scans")
         .update({ status: "queued", error: null, finished_at: null, started_at: null, stage: null, stages: {} })
         .eq("target_id", groupId)
-        .eq("status", "failed");
+        .eq("status", "failed")
+        .neq("error", "cancelled by user");
       if (error) throw new Error(error.message);
       await refreshPending(groupId);
       await loadFor(groupId);

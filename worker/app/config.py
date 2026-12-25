@@ -66,6 +66,13 @@ class Settings:
     enable_email_dns: bool = field(default_factory=lambda: _bool("ENABLE_EMAIL_DNS", True))
     enable_wayback: bool = field(default_factory=lambda: _bool("ENABLE_WAYBACK", True))
     enable_takeover: bool = field(default_factory=lambda: _bool("ENABLE_TAKEOVER", True))
+    # Newer keyless modules (crt.sh CT logs, .well-known, DNS zone transfer,
+    # API security surface, open redirect). On by default; each skips gracefully.
+    enable_ctlogs: bool = field(default_factory=lambda: _bool("ENABLE_CTLOGS", True))
+    enable_well_known: bool = field(default_factory=lambda: _bool("ENABLE_WELL_KNOWN", True))
+    enable_dns_zone: bool = field(default_factory=lambda: _bool("ENABLE_DNS_ZONE", True))
+    enable_api_security: bool = field(default_factory=lambda: _bool("ENABLE_API_SECURITY", True))
+    enable_open_redirect: bool = field(default_factory=lambda: _bool("ENABLE_OPEN_REDIRECT", True))
 
     # feroxbuster intensity (conservative defaults for the 1 GB box).
     ferox_threads: int = field(default_factory=lambda: _int("FEROX_THREADS", 10))

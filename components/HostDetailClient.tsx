@@ -61,6 +61,7 @@ export function HostDetailClient({
   const [checkedBy, setCheckedBy] = useState(host.checked_by ?? "");
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<"history" | "ports" | "tech" | "graph" | "scans" | "findings">("history");
 
@@ -96,23 +97,35 @@ export function HostDetailClient({
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    const supabase = createClient();
-    await supabase
-      .from("hosts")
-      .update({
-        ip,
-        status,
-        open_ports: ports || null,
-        services: services || null,
-        os_guess: osGuess || null,
-        exploitability,
-        notes: notes || null,
-        checked_by: checkedBy || null,
-      })
-      .eq("id", host.id);
-    setLoading(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    setSaveError(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from("hosts")
+        .update({
+          ip,
+          status,
+          open_ports: ports || null,
+          services: services || null,
+          os_guess: osGuess || null,
+          exploitability,
+          notes: notes || null,
+          checked_by: checkedBy || null,
+        })
+        .eq("id", host.id);
+      // Don't claim success when the write failed (e.g. an invalid enum value or
+      // an RLS denial): surface the error instead of flashing "persisted".
+      if (error) {
+        setSaveError(error.message);
+        return;
+      }
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } finally {
+      // Always clear the spinner, even if the request threw — otherwise the Save
+      // button stays stuck on "Saving…" and disabled forever.
+      setLoading(false);
+    }
   }
 
   async function handleAddFinding(e: React.FormEvent) {
@@ -161,14 +174,22 @@ export function HostDetailClient({
 
     async function handleDeleteFinding(id: string) {
       setDeletingId(id);
-      const supabase = createClient();
-      await supabase.from("findings").delete().eq("id", id);
-      setFindingsList((prev) => prev.filter((f) => f.id !== id));
-      setDeletingId(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase.from("findings").delete().eq("id", id);
+        // Only drop it from the list when the server actually deleted it;
+        // otherwise the row reappears on reload and the UI lied.
+        if (!error) setFindingsList((prev) => prev.filter((f) => f.id !== id));
+      } finally {
+        setDeletingId(null);
+      }
     }
 
+  // SEVERITY_ORDER is ascending (Info=0 … Critical=4), so subtracting b from a
+  // sorts highest-severity first — the order a security view wants. (The old
+  // a-b put Info on top and buried Critical findings at the bottom.)
   const sortedFindings = [...findingsList].sort(
-        (a, b) => (SEVERITY_ORDER[a.severity] ?? 99) - (SEVERITY_ORDER[b.severity] ?? 99)
+        (a, b) => (SEVERITY_ORDER[b.severity] ?? -1) - (SEVERITY_ORDER[a.severity] ?? -1)
       );
 
     return (
@@ -240,7 +261,6 @@ export function HostDetailClient({
                       <option>Live</option>
                       <option>Down</option>
                       <option>Filtered</option>
-                      <option>Pending</option>
                     </select>
                   </div>
 
@@ -251,7 +271,7 @@ export function HostDetailClient({
                       onChange={(e) => setExploitability(e.target.value as Likelihood)}
                       className="rounded-md border border-white/10 bg-background px-3 py-1.5 text-xs outline-none focus:border-accent/40"
                     >
-                      <option>None</option>
+                      <option>Info</option>
                       <option>Low</option>
                       <option>Medium</option>
                       <option>High</option>
@@ -324,6 +344,7 @@ export function HostDetailClient({
                     {loading ? "Saving..." : "Save Asset Changes"}
                   </button>
                   {saved && <span className="text-xs text-emerald-400">Changes persisted to database</span>}
+                  {saveError && <span className="text-xs text-rose-400">Save failed: {saveError}</span>}
                 </div>
               </form>
 

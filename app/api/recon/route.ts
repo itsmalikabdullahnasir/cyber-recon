@@ -121,14 +121,21 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: scanErr?.message ?? "Could not create scan" }, { status: 500 });
   }
 
-  // Audit log scan creation
-  void supabase.from("audit_logs").insert({
+  // Audit log scan creation. Supabase query builders are lazy thenables: a bare
+  // `void builder.insert(...)` is never awaited, so in a serverless function the
+  // request often returns and the runtime freezes before the insert ever fires —
+  // the audit row silently never lands. Await it, but don't let an audit-log
+  // failure block the scan itself.
+  const { error: auditErr } = await supabase.from("audit_logs").insert({
     actor_id: user.id,
     actor_email: user.email,
     action: "create_scan",
     target_id: target.id,
     metadata: { scan_id: scan.id, input: parsed.value, mode },
   });
+  if (auditErr) {
+    console.error("audit log insert failed for scan", scan.id, auditErr.message);
+  }
 
   // 7. Hand off to the worker. It replies immediately and scans in the background.
   try {
