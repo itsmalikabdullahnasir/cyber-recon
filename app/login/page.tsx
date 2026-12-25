@@ -1,38 +1,57 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Card } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
+
+const SIGN_IN_TIMEOUT_MS = 20_000;
+
+/** Sign-in errors in words that say what to do next. */
+function explain(message: string): string {
+  if (/invalid login credentials/i.test(message)) return "Wrong email or password. Check both and try again.";
+  if (/email not confirmed/i.test(message)) return "This account's email address is not confirmed yet.";
+  if (/rate limit|too many/i.test(message)) return "Too many attempts. Wait a minute, then try again.";
+  if (/failed to fetch|network|load failed/i.test(message)) return "Could not reach the sign-in service. Check your connection and try again.";
+  return message || "Sign-in failed. Try again.";
+}
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        setError(error.message);
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("The sign-in service took too long to answer. Try again.")), SIGN_IN_TIMEOUT_MS);
+      });
+      const { data, error } = await Promise.race([
+        createClient().auth.signInWithPassword({ email: email.trim(), password }),
+        timeout,
+      ]);
+      if (error || !data.session) {
+        setError(explain(error?.message ?? ""));
+        setLoading(false);
         return;
       }
-
-      router.push("/");
-      router.refresh();
+      // A full page load, not router.push: after an expired session the router
+      // still has "/" cached as a redirect to /login, so a client-side move
+      // left people on this page with no message. The button stays busy until
+      // the dashboard replaces the page.
+      window.location.replace("/");
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Sign-in failed unexpectedly.");
-    } finally {
+      setError(explain(error instanceof Error ? error.message : ""));
       setLoading(false);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

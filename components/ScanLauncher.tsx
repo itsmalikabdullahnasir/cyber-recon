@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Scan, ScopeEntry } from "@/lib/types";
+import type { Scan } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 import { ScanRow } from "@/components/ScanRow";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -17,13 +17,11 @@ export function ScanLauncher({
   targetId,
   domain,
   inScope,
-  scopeEntries,
   initialScans,
 }: {
   targetId: string;
   domain: string | null;
   inScope: boolean;
-  scopeEntries: ScopeEntry[];
   initialScans: Scan[];
 }) {
   const [scans, setScans] = useState<Scan[]>(initialScans);
@@ -31,6 +29,7 @@ export function ScanLauncher({
   const [mode, setMode] = useState<"passive" | "full">("passive");
   const [launching, setLaunching] = useState<null | "passive" | "full">(null);
   const [error, setError] = useState<string | null>(null);
+  const [ask, setAsk] = useState<string | null>(null);
 
   // Live updates: subscribe to this target's scan rows.
   useEffect(() => {
@@ -54,11 +53,12 @@ export function ScanLauncher({
     };
   }, [targetId]);
 
-  async function launch(mode: "passive" | "full") {
+  async function launch(mode: "passive" | "full", authorize = false) {
     // Warn if this exact target already has a scan — but let the user continue.
     const input = override.trim() || domain || "";
     const dup = scans.find((s) => s.input === input);
     if (
+      !authorize &&
       dup &&
       !confirm(
         `A ${dup.mode} scan for "${input}" already exists (${dup.status}, ${new Date(dup.created_at).toLocaleString()}).\n\nRun it again anyway?`,
@@ -67,15 +67,18 @@ export function ScanLauncher({
       return;
     }
     setError(null);
+    setAsk(null);
     setLaunching(mode);
     try {
       const res = await fetch("/api/recon", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_id: targetId, mode, target: override.trim() || undefined }),
+        body: JSON.stringify({ target_id: targetId, mode, target: override.trim() || undefined, authorize }),
       });
       const data = await res.json();
-      if (!res.ok) {
+      if (data.code === "needs_authorization") {
+        setAsk(data.target);
+      } else if (!res.ok) {
         setError(data.detail ? `${data.error}: ${data.detail}` : data.error || "Failed to start scan");
       }
     } catch {
@@ -86,7 +89,7 @@ export function ScanLauncher({
   }
 
   const activeScan = scans.find((s) => s.status === "queued" || s.status === "running");
-  const canFull = inScope && scopeEntries.length > 0;
+  const canFull = inScope;
 
   return (
     <div className="flex flex-col gap-4">
@@ -137,7 +140,7 @@ export function ScanLauncher({
                     <span className="mt-1 block text-xs text-muted">{item.about}</span>
                     {blocked && (
                       <span className="mt-2 flex gap-1.5 text-xs text-warning">
-                        <Icon name="lock" size={14} /> Needs the target marked In Scope and at least one scope entry in the allowlist.
+                        <Icon name="lock" size={14} /> This target is marked Out of Scope. Mark it In Scope to run active tests.
                       </span>
                     )}
                   </span>
@@ -158,6 +161,12 @@ export function ScanLauncher({
           </button>
           {activeScan && <p className="text-xs text-muted">Wait for the current scan to end, or stop it below.</p>}
         </div>
+        {ask && (
+          <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-3 text-[13px]">
+            <p className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-mono">{ask}</span> is not on the allowlist yet. A full scan actively tests it, so confirm you have permission.</p>
+            <button type="button" onClick={() => void launch("full", true)} disabled={launching !== null} className="btn btn-accent btn-sm">I have permission: allow and start</button>
+          </div>
+        )}
         {error && <p role="alert" className="mt-3 rounded-xl border border-danger/35 bg-danger/10 px-3 py-2 text-[13px] text-danger [overflow-wrap:anywhere]">{error}</p>}
       </Card>
 
