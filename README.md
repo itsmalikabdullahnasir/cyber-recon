@@ -247,10 +247,12 @@ report / PDF** opens a printable HTML report; use the browser print dialog to
 save it as PDF. The filtered findings workbench also supports all-results CSV
 and JSON exports after applying the corresponding Supabase migrations.
 
-Results are shared by the team: every signed-in user can read scans and
-findings. Roles (admin, analyst, operator, viewer) decide who can change or
-delete them, and the database enforces that. Everyone starts as analyst. Pick
-the first admin in the Supabase SQL editor, then manage roles on the Team page:
+Results are shared by the team: every team member can read scans and findings.
+Roles (admin, analyst, operator, viewer) decide who can change or delete them,
+and the database enforces that. Accounts that existed when
+`20261225000800_team_and_roles.sql` ran are on the team as analysts. An account
+made later sees nothing until an admin gives it a role on the Team page. Pick
+the first admin in the Supabase SQL editor:
 
 ```sql
 insert into public.user_roles (user_id, role)
