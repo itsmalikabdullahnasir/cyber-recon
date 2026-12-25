@@ -87,17 +87,17 @@
   --color-heat-0: #f5edf2;
   --color-heat-1: #ecd6e6;
   --color-heat-2: #d6a9cb;
-  --color-heat-3: #a65f98;
+  --color-heat-3: #9c558e;
   --color-heat-4: #7b356e;
   --color-on-heat-low: #3a1f33;
   --color-on-heat-high: #ffffff;
   --color-sev-critical: #c81e2c;
-  --color-sev-high: #b4500b;
+  --color-sev-high: #a4470a;
   --color-sev-medium: #8a6100;
   --color-sev-low: #1f6aa5;
   --color-sev-info: #6b5b67;
   --color-danger: #c81e2c;
-  --color-success: #0b7a4b;
+  --color-success: #0a7046;
   --color-warning: #8a6100;
   --color-info: #1f6aa5;
 
@@ -202,7 +202,7 @@
   /* The one card in a group that should be seen first. */
   .card-glow {
     background:
-      radial-gradient(120% 130% at 100% 0%, color-mix(in srgb, var(--color-accent-deep) 85%, transparent) 0%, transparent 62%),
+      radial-gradient(120% 130% at 100% 0%, color-mix(in srgb, var(--color-accent-deep) 72%, transparent) 0%, transparent 62%),
       var(--color-surface);
     border-color: var(--color-border-strong);
   }

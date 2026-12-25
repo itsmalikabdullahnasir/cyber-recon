@@ -1,483 +1,264 @@
 "use client";
 
-import { useState } from "react";
+import { LookupPanel, postJson } from "@/components/tools/LookupPanel";
+import { Answer, Details, Raw, Verdict, type Level } from "@/components/tools/results";
 
-function useWhois() {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+type PanelProps = { defaultTarget?: string };
 
-  async function query(service: string, target: string) {
-    setLoading(true); setError(null);
-    try {
-      const res = await fetch("/api/whois", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ service, target }),
-      });
-      const json = await res.json();
-      if (!res.ok) { setError(json.error || "Request failed"); setLoading(false); return null; }
-      setLoading(false);
-      return json.data;
-    } catch {
-      setError("Network error"); setLoading(false); return null;
-    }
-  }
-  return { query, loading, error };
-}
-
-function Field({ label, value }: { label: string; value: any }) {
-  if (!value && value !== 0) return null;
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">{label}</span>
-      <span className="text-sm break-all">{String(value)}</span>
-    </div>
-  );
-}
-
-function Panel({ title, icon, children }: { title: string; icon: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">{icon} {title}</h3>
-      {children}
-    </div>
-  );
-}
+/** WhoisXML lookups. What they answer varies by plan and version, so every field is optional. */
+const whois = <T,>(service: string) => async (target: string): Promise<T | null> =>
+  (await postJson("/api/whois", { service, target })).data;
 
 /* ─── WHOIS ─── */
-export function WhoisPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
+type WhoisAnswer = {
+  WhoisRecord?: {
+    domainName?: string; registrarName?: string; createdDate?: string; expiresDate?: string; updatedDate?: string;
+    status?: unknown; nameServers?: unknown; registrant?: { name?: string; organization?: string; country?: string };
+  };
+};
 
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("whois", target.trim());
-    if (data) setResult(data);
-  }
-
+export function WhoisPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="WHOIS Lookup" icon="📋">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Lookup"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 animate-fade-in">
-          <Field label="Domain" value={result.WhoisRecord?.domainName} />
-          <Field label="Registrar" value={result.WhoisRecord?.registrarName} />
-          <Field label="Created" value={result.WhoisRecord?.createdDate} />
-          <Field label="Expires" value={result.WhoisRecord?.expiresDate} />
-          <Field label="Updated" value={result.WhoisRecord?.updatedDate} />
-          <Field label="Status" value={result.WhoisRecord?.status?.join(", ")} />
-          <Field label="Name Servers" value={result.WhoisRecord?.nameServers?.join(", ")} />
-          <Field label="Registrant" value={result.WhoisRecord?.registrant?.name} />
-          <Field label="Organization" value={result.WhoisRecord?.registrant?.organization} />
-          <Field label="Country" value={result.WhoisRecord?.registrant?.country} />
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="user" title="WHOIS" about="Who registered the domain, and when it expires"
+      kind="domain" defaultTarget={defaultTarget} request={whois<WhoisAnswer>("whois")}
+    >
+      {(data) => {
+        const record = data.WhoisRecord;
+        return (
+          <Details
+            raw={data}
+            rows={[
+              ["Domain", record?.domainName],
+              ["Registrar", record?.registrarName],
+              ["Created", record?.createdDate],
+              ["Expires", record?.expiresDate],
+              ["Updated", record?.updatedDate],
+              ["Status", record?.status],
+              ["Name servers", record?.nameServers],
+              ["Registrant", record?.registrant?.name],
+              ["Organization", record?.registrant?.organization],
+              ["Country", record?.registrant?.country],
+            ]}
+          />
+        );
+      }}
+    </LookupPanel>
   );
 }
 
 /* ─── DNS ─── */
-export function DnsPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
-
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("dns", target.trim());
-    if (data) setResult(data);
-  }
-
-  const records = result?.records || result?.DNS || [];
-  const grouped = Array.isArray(records) ? records : [];
-
+export function DnsPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="DNS Lookup" icon="🌐">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Resolve"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-2 animate-fade-in">
-          {typeof result === "object" && Object.entries(result).map(([type, vals]) => {
-            if (type === "domain" || type === "qname") return null;
-            if (!vals || (Array.isArray(vals) && vals.length === 0)) return null;
-            return (
-              <div key={type} className="rounded-lg border border-border bg-inset p-3">
-                <span className="text-[11px] font-semibold uppercase tracking-widest text-accent">{type}</span>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {Array.isArray(vals) ? vals.map((v: any, i: number) => (
-                    <span key={i} className="rounded bg-surface px-2 py-0.5 font-mono text-xs">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span>
-                  )) : (
-                    <span className="rounded bg-surface px-2 py-0.5 font-mono text-xs">{String(vals)}</span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {/* Raw JSON fallback */}
-          {Object.keys(result).length > 0 && (
-            <pre className="max-h-64 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-              {JSON.stringify(result, null, 2)}
-            </pre>
-          )}
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="globe" title="DNS records" about="Addresses, mail servers and other records the domain publishes"
+      kind="domain" defaultTarget={defaultTarget} request={whois<object>("dns")}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── IP GEOLOCATION ─── */
-export function GeoPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
+type Named = string | { name?: string };
+type Place = {
+  ip?: string; country?: Named; countryName?: string; region?: Named; state_prov?: string; city?: Named;
+  postalCode?: string; zipcode?: string; latitude?: number; longitude?: number; timezone?: string;
+  isp?: Named; as?: { name?: string }; org?: string;
+  location?: { latitude?: number; longitude?: number; time_zone?: string };
+};
+type GeoAnswer = Place & { location?: Place };
 
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("geo", target.trim());
-    if (data) setResult(data);
-  }
+const nameOf = (value?: Named) => (typeof value === "object" ? value?.name : undefined);
 
-  const r = result?.location || result;
-
+export function GeoPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="IP Geolocation" icon="🌍">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="1.2.3.4" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Locate"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {r && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 animate-fade-in">
-          <Field label="IP" value={r.ip || result?.ip} />
-          <Field label="Country" value={r.country?.name || r.countryName} />
-          <Field label="Region" value={r.region?.name || r.state_prov} />
-          <Field label="City" value={r.city?.name || r.city} />
-          <Field label="ZIP" value={r.postalCode || r.zipcode} />
-          <Field label="Lat" value={r.location?.latitude || r.latitude} />
-          <Field label="Lon" value={r.location?.longitude || r.longitude} />
-          <Field label="ISP" value={r.isp?.name || r.isp} />
-          <Field label="Org" value={r.as?.name || r.org} />
-          <Field label="Timezone" value={r.location?.time_zone || r.timezone} />
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="flag" title="IP location" about="Where the address is, and which provider runs it"
+      kind="ip" defaultTarget={defaultTarget} request={whois<GeoAnswer>("geo")}
+    >
+      {(data) => {
+        const place: Place = data.location || data;
+        return (
+          <Details
+            raw={data}
+            rows={[
+              ["IP address", place.ip || data.ip],
+              ["Country", nameOf(place.country) || place.countryName],
+              ["Region", nameOf(place.region) || place.state_prov],
+              ["City", nameOf(place.city) || place.city],
+              ["Postal code", place.postalCode || place.zipcode],
+              ["Latitude", place.location?.latitude || place.latitude],
+              ["Longitude", place.location?.longitude || place.longitude],
+              ["Provider", nameOf(place.isp) || place.isp],
+              ["Organization", place.as?.name || place.org],
+              ["Time zone", place.location?.time_zone || place.timezone],
+            ]}
+          />
+        );
+      }}
+    </LookupPanel>
   );
 }
 
 /* ─── SSL CERTIFICATE ─── */
-export function SslPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
+type CertificateFields = {
+  subjectCN?: string; commonName?: string; subject?: unknown; issuerCN?: string; issuerOrganization?: string; issuer?: unknown;
+  validFrom?: string; notBefore?: string; issuedOn?: string; validTo?: string; notAfter?: string; expiresOn?: string;
+  serialNumber?: string; keySize?: number; keySizeInBits?: number; subjectAltName?: unknown; san?: unknown;
+  signatureAlgorithm?: string; signatureAlg?: string;
+};
+type SslAnswer = CertificateFields & {
+  sslCertificates?: CertificateFields[]; sslCertificate?: CertificateFields; certificate?: CertificateFields;
+};
 
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("ssl", target.trim());
-    if (data) setResult(data);
-  }
-
-  // Handle various response formats
-  const cert = result?.sslCertificates?.[0] || result?.sslCertificate || result?.certificate || result;
-
+export function SslPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="SSL Certificate" icon="🔒">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Check"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {cert && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 animate-fade-in">
-          <Field label="Subject CN" value={cert.subjectCN || cert.commonName || cert.subject} />
-          <Field label="Issuer" value={cert.issuerCN || cert.issuerOrganization || cert.issuer} />
-          <Field label="Valid From" value={cert.validFrom || cert.notBefore || cert.issuedOn} />
-          <Field label="Valid To" value={cert.validTo || cert.notAfter || cert.expiresOn} />
-          <Field label="Serial" value={cert.serialNumber} />
-          <Field label="Key Size" value={cert.keySize || cert.keySizeInBits} />
-          <Field label="SAN" value={cert.subjectAltName?.join?.(", ") || cert.san} />
-          <Field label="Signature Alg" value={cert.signatureAlgorithm || cert.signatureAlg} />
-        </div>
-      )}
-      {cert && (
-        <pre className="max-h-32 overflow-auto rounded-lg bg-inset p-2 font-mono text-[11px] text-muted-dim">
-          {JSON.stringify(cert, null, 2).slice(0, 500)}
-        </pre>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="lock" title="SSL certificate" about="Who issued the certificate, and when it ends"
+      kind="domain" defaultTarget={defaultTarget} request={whois<SslAnswer>("ssl")}
+    >
+      {(data) => {
+        const cert: CertificateFields = data.sslCertificates?.[0] || data.sslCertificate || data.certificate || data;
+        return (
+          <Details
+            raw={cert}
+            rows={[
+              ["Issued to", cert.subjectCN || cert.commonName || cert.subject],
+              ["Issued by", cert.issuerCN || cert.issuerOrganization || cert.issuer],
+              ["Valid from", cert.validFrom || cert.notBefore || cert.issuedOn],
+              ["Valid until", cert.validTo || cert.notAfter || cert.expiresOn],
+              ["Serial number", cert.serialNumber],
+              ["Key size", cert.keySize || cert.keySizeInBits],
+              ["Other names", cert.subjectAltName || cert.san],
+              ["Signature", cert.signatureAlgorithm || cert.signatureAlg],
+            ]}
+          />
+        );
+      }}
+    </LookupPanel>
   );
 }
 
 /* ─── THREAT INTELLIGENCE ─── */
-export function ThreatPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
-
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("threat", target.trim());
-    if (data) setResult(data);
-  }
-
+export function ThreatPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="Threat Intelligence" icon="⚠️">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="IP or domain" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Scan"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          <pre className="max-h-64 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="findings" title="Threat intelligence" about="Reports of attacks, malware or spam from this address"
+      kind="host" defaultTarget={defaultTarget} request={whois<object>("threat")}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── DOMAIN REPUTATION ─── */
-export function ReputationPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
+type Reputation = { score?: number };
+type ReputationAnswer = Reputation & { domainReputation?: Reputation; reputation?: Reputation };
 
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("reputation", target.trim());
-    if (data) setResult(data);
-  }
+const reputationOf = (data: ReputationAnswer): Reputation => data.domainReputation || data.reputation || data;
 
-  const rep = result?.domainReputation || result?.reputation || result;
+function rateReputation(score: number): { level: Level; word: string } {
+  if (score >= 80) return { level: "pass", word: "Good" };
+  if (score >= 50) return { level: "warn", word: "Mixed" };
+  return { level: "fail", word: "Poor" };
+}
 
+export function ReputationPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="Domain Reputation" icon="🛡️">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Check"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {rep && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          {rep.score !== undefined && (
-            <div className={`rounded-lg px-4 py-3 text-center text-sm font-semibold ${
-              rep.score >= 80 ? "border border-emerald-500/20 bg-emerald-500/10 text-emerald-400" :
-              rep.score >= 50 ? "border border-amber-500/20 bg-amber-500/10 text-amber-400" :
-              "border border-rose-500/20 bg-rose-500/10 text-rose-400"
-            }`}>
-              Score: {rep.score}/100
-            </div>
-          )}
-          {rep.threatScore !== undefined && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-dim">Threat Score:</span>
-              <span className="font-mono text-sm font-medium">{rep.threatScore}</span>
-            </div>
-          )}
-          {rep.categories && (
-            <div className="flex flex-wrap gap-1">
-              {rep.categories.map((c: string, i: number) => (
-                <span key={i} className="rounded-md border border-border bg-surface px-2 py-0.5 text-xs">{c}</span>
-              ))}
-            </div>
-          )}
-          <pre className="max-h-48 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(rep, null, 2)}
-          </pre>
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="shield" title="Domain reputation" about="How trustworthy the domain looks, from 0 to 100"
+      kind="domain" defaultTarget={defaultTarget} request={whois<ReputationAnswer>("reputation")}
+      verdict={(data) => {
+        const { score } = reputationOf(data);
+        if (score === undefined) return null;
+        const { level, word } = rateReputation(score);
+        return <Verdict level={level}>{word}</Verdict>;
+      }}
+    >
+      {(data) => {
+        const { score, ...others } = reputationOf(data);
+        return (
+          <>
+            {score !== undefined && (
+              <p className="mt-4 text-xs text-muted"><span className="numeral mr-2 text-[40px] text-foreground">{score}</span>out of 100</p>
+            )}
+            {Object.keys(others).length ? <Answer value={others} raw={reputationOf(data)} /> : <Raw value={data} />}
+          </>
+        );
+      }}
+    </LookupPanel>
   );
 }
 
 /* ─── WEBSITE CATEGORIZATION ─── */
-export function CategorizationPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
-
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("categorization", target.trim());
-    if (data) setResult(data);
-  }
-
+export function CategorizationPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="Website Categorization" icon="🏷️">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Categorize"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          <pre className="max-h-64 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="layers" title="Website category" about="What kind of site this is, like shop, news or bank"
+      kind="domain" defaultTarget={defaultTarget} request={whois<object>("categorization")}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── DOMAIN AVAILABILITY ─── */
-export function AvailabilityPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
+type Availability = { domainAvailability?: string };
 
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("availability", target.trim());
-    if (data) setResult(data);
-  }
-
-  const avail = result?.DomainInfo || result;
-  const isAvailable = avail?.domainAvailability === "AVAILABLE";
-
+export function AvailabilityPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="Domain Availability" icon="✅">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Check"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          {avail?.domainAvailability && (
-            <div className={`rounded-lg px-4 py-3 text-center text-sm font-semibold ${isAvailable ? "border border-emerald-500/20 bg-emerald-500/10 text-emerald-400" : "border border-rose-500/20 bg-rose-500/10 text-rose-400"}`}>
-              {isAvailable ? "✅ AVAILABLE" : "❌ TAKEN"}
-            </div>
-          )}
-          <pre className="max-h-48 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="cart" title="Domain availability" about="Whether the domain can still be registered"
+      kind="domain" defaultTarget={defaultTarget} request={whois<Availability & { DomainInfo?: Availability }>("availability")}
+      verdict={(data) => {
+        const { domainAvailability } = data.DomainInfo || data;
+        if (!domainAvailability) return null;
+        return domainAvailability === "AVAILABLE" ? <Verdict level="pass">Available</Verdict> : <Verdict level="fail">Taken</Verdict>;
+      }}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── VPN / PROXY DETECTION ─── */
-export function VpnPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
-
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("vpn", target.trim());
-    if (data) setResult(data);
-  }
-
+export function VpnPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="VPN & Proxy Detection" icon="🕵️">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="IP address" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Detect"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          <pre className="max-h-64 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="eye" title="VPN and proxy" about="Whether the address belongs to a VPN, proxy or Tor"
+      kind="ip" defaultTarget={defaultTarget} request={whois<object>("vpn")}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── EMAIL VERIFICATION ─── */
-export function EmailPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
-
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("email", target.trim());
-    if (data) setResult(data);
-  }
-
+export function EmailPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="Email Verification" icon="📧">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="user@example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Verify"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          <pre className="max-h-64 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
-      )}
-    </Panel>
+    <LookupPanel
+      icon="message" title="Email address" about="Whether the mailbox exists and can receive mail"
+      kind="email" defaultTarget={defaultTarget} request={whois<object>("email")}
+    >
+      {(data) => <Answer value={data} />}
+    </LookupPanel>
   );
 }
 
 /* ─── SCREENSHOT ─── */
-export function ScreenshotPanel({ defaultTarget }: { defaultTarget?: string }) {
-  const [target, setTarget] = useState(defaultTarget || "");
-  const [result, setResult] = useState<any>(null);
-  const { query, loading, error } = useWhois();
-
-  async function handleSearch() {
-    if (!target.trim()) return;
-    const data = await query("screenshot", target.trim());
-    if (data) setResult(data);
-  }
-
+export function ScreenshotPanel({ defaultTarget }: PanelProps) {
   return (
-    <Panel title="Screenshot Capture" icon="📸">
-      <div className="flex gap-2">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="https://example.com" className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-          {loading ? "..." : "Capture"}
-        </button>
-      </div>
-      {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
-          {result.screenshot && (
-            <img src={result.screenshot} alt="Screenshot" className="rounded-lg border border-border" />
-          )}
-          <pre className="max-h-48 overflow-auto rounded-lg bg-inset p-3 font-mono text-xs text-muted">
-            {JSON.stringify(result, null, 2)}
-          </pre>
-        </div>
+    <LookupPanel
+      icon="camera" title="Screenshot" about="A picture of the page as it looks right now"
+      kind="url" defaultTarget={defaultTarget} request={whois<{ screenshot?: string }>("screenshot")}
+    >
+      {(data) => (
+        <>
+          {data.screenshot && <img src={data.screenshot} alt="The page as it looks now" className="mt-3 w-full rounded-xl border border-border" />}
+          <Raw value={data} />
+        </>
       )}
-    </Panel>
+    </LookupPanel>
   );
 }

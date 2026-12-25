@@ -1,6 +1,208 @@
 "use client";
+
 import { useEffect, useState } from "react";
 import { LocalTime } from "@/components/LocalTime";
-type D={cpu:{cores:number|null;load_1m:number|null};memory:{total_bytes:number|null;available_bytes:number|null};disk:{total_bytes:number;free_bytes:number};queue_depth:number;cve_database:{ready:boolean;last_sync:string|null;age_hours:number|null};last_successful_scheduled_job:string|null;tools:{name:string;installed:boolean;version:string|null}[]};
-const size=(n:number|null)=>n==null?"—":`${(n/1024**3).toFixed(1)} GB`;
-export function OperationsClient(){const [data,setData]=useState<D|null>(null),[error,setError]=useState<string|null>(null);const load=async()=>{setError(null);try{const r=await fetch("/api/worker-diagnostics",{cache:"no-store"}),b=await r.json();if(!r.ok)throw Error(b.error);setData(b)}catch(e){setError(e instanceof Error?e.message:"Could not load VM diagnostics")}};useEffect(()=>{void load()},[]);return <div className="flex flex-col gap-5"><div className="flex flex-wrap items-end justify-between gap-3"><div><h1 className="text-2xl font-bold">Oracle VM operations</h1><p className="mt-1 text-xs text-muted">Read-only worker health, tooling, scheduled CVE sync, and safe support export.</p></div><div className="flex gap-2"><button onClick={()=>void load()} className="btn">Refresh</button><a href="/api/worker-diagnostics?bundle=1" className="btn btn-accent">Download diagnostic bundle</a></div></div>{error&&<p className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-3 text-xs text-rose-300">{error}</p>}{!data&&!error&&<p className="card p-5 text-xs text-muted">Loading worker diagnostics…</p>}{data&&<><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[["CPU",`${data.cpu.cores??"—"} cores · ${data.cpu.load_1m?.toFixed(2)??"—"} load`],["Memory",`${size(data.memory.available_bytes)} free of ${size(data.memory.total_bytes)}`],["Disk",`${size(data.disk.free_bytes)} free of ${size(data.disk.total_bytes)}`],["Queue",`${data.queue_depth} pending / running`]].map(([l,v])=><div key={l} className="card p-4"><p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">{l}</p><p className="mt-2 text-sm font-semibold">{v}</p></div>)}</div><div className="grid gap-3 lg:grid-cols-2"><section className="card p-4"><h2 className="text-sm font-semibold">CVE database</h2><p className={`mt-3 text-xs font-medium ${data.cve_database.ready?"text-emerald-300":"text-rose-300"}`}>{data.cve_database.ready?"Ready":"Not ready"}</p><p className="mt-1 text-xs text-muted">Last sync: {data.cve_database.last_sync?<LocalTime value={data.cve_database.last_sync}/>:"never"}{data.cve_database.age_hours!=null?` · ${data.cve_database.age_hours}h old`:""}</p></section><section className="card p-4"><h2 className="text-sm font-semibold">Scheduled work</h2><p className="mt-3 text-xs text-muted">Last successful CVE sync job: {data.last_successful_scheduled_job??"not available"}</p><p className="mt-1 text-[11px] text-muted-dim">The bundle excludes secrets, environment variables, scan results, and screenshots.</p></section></div><section className="card overflow-hidden"><div className="border-b border-border p-4"><h2 className="text-sm font-semibold">Installed tool versions</h2></div><div className="divide-y divide-border">{data.tools.map(t=><div key={t.name} className="flex items-center gap-3 px-4 py-3 text-xs"><span className={`h-2 w-2 rounded-full ${t.installed?"bg-emerald-400":"bg-rose-400"}`}/><span className="w-28 font-mono">{t.name}</span><span className="min-w-0 flex-1 truncate text-muted">{t.version??(t.installed?"version unavailable":"not installed")}</span></div>)}</div></section></>}</div>}
+import { Card, CardHeader } from "@/components/ui/Card";
+import { Icon, type IconName } from "@/components/ui/Icon";
+import { useWorkerHealth } from "@/lib/useWorkerHealth";
+
+type Diagnostics = {
+  cpu: { cores: number | null; load_1m: number | null };
+  memory: { total_bytes: number | null; available_bytes: number | null };
+  disk: { total_bytes: number; free_bytes: number };
+  queue_depth: number;
+  cve_database: { ready: boolean; last_sync: string | null; age_hours: number | null };
+  last_successful_scheduled_job: string | null;
+  tools: { name: string; installed: boolean; version: string | null }[];
+};
+
+const size = (bytes: number | null) => (bytes == null ? "—" : `${(bytes / 1024 ** 3).toFixed(1)} GB`);
+
+/** How full something is, 0 to 100, or null when the worker could not tell. */
+const percent = (part: number | null, whole: number | null) =>
+  part == null || !whole ? null : Math.min(100, Math.max(0, Math.round((part / whole) * 100)));
+
+async function fetchDiagnostics(): Promise<Diagnostics> {
+  const response = await fetch("/api/worker-diagnostics", { cache: "no-store" });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || `The worker returned ${response.status}`);
+  return body;
+}
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : "Could not load server diagnostics");
+
+export function OperationsClient() {
+  const [data, setData] = useState<Diagnostics | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
+
+  useEffect(() => {
+    fetchDiagnostics().then(setData, (e) => setError(reason(e))).finally(() => setBusy(false));
+  }, []);
+
+  async function refresh() {
+    setError(null);
+    setBusy(true);
+    try {
+      setData(await fetchDiagnostics());
+    } catch (e) {
+      setError(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const problem = error && (
+    <Card className="max-sm:col-span-2">
+      <CardHeader icon="findings" title="Could not read the server" />
+      <p role="alert" className="mt-4 break-words text-sm text-danger">{error}</p>
+      <p className="mt-1 text-xs text-muted">Check that the worker is running, then refresh.</p>
+    </Card>
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      {data && problem}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <WorkerState busy={busy} onRefresh={refresh} />
+        {!data && problem}
+        {!data && !error && (
+          <>
+            <p role="status" className="sr-only">Loading server diagnostics…</p>
+            {[0, 1, 2].map((i) => <div key={i} className="card shimmer min-h-[176px]" />)}
+          </>
+        )}
+        {data && (
+          <>
+            <Gauge icon="cpu" title="CPU" value={data.cpu.load_1m?.toFixed(2) ?? "—"} rest={`load on ${data.cpu.cores ?? "—"} cores`} used={percent(data.cpu.load_1m, data.cpu.cores)} />
+            <Gauge
+              icon="gauge" title="Memory" value={size(data.memory.available_bytes)} rest={`free of ${size(data.memory.total_bytes)}`}
+              used={data.memory.total_bytes == null || data.memory.available_bytes == null ? null : percent(data.memory.total_bytes - data.memory.available_bytes, data.memory.total_bytes)}
+            />
+            <Gauge icon="folder" title="Disk" value={size(data.disk.free_bytes)} rest={`free of ${size(data.disk.total_bytes)}`} used={percent(data.disk.total_bytes - data.disk.free_bytes, data.disk.total_bytes)} />
+            <Card className="flex flex-col">
+              <CardHeader icon="queue" title="Queue" />
+              <p className="numeral mt-auto pt-5 text-[30px] sm:text-[40px]">{data.queue_depth.toLocaleString()}</p>
+              <p className="mt-2 text-xs text-muted">{data.queue_depth === 1 ? "scan" : "scans"} waiting or running</p>
+            </Card>
+            <CveDatabase cve={data.cve_database} lastJob={data.last_successful_scheduled_job} />
+          </>
+        )}
+        <Card className="col-span-2 flex flex-col">
+          <CardHeader icon="download" title="Support bundle" sub="A zip file with the numbers on this page" />
+          <div className="mt-auto flex flex-wrap items-end justify-between gap-4 pt-5">
+            <p className="max-w-sm text-[13px] text-muted">It leaves out secrets, environment variables, scan results and screenshots, so it is safe to share.</p>
+            <a href="/api/worker-diagnostics?bundle=1" className="btn btn-accent"><Icon name="download" size={16} /> Download bundle</a>
+          </div>
+        </Card>
+      </div>
+      {data && <Tools tools={data.tools} />}
+    </div>
+  );
+}
+
+function WorkerState({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) {
+  const worker = useWorkerHealth();
+  return (
+    <Card glow className="flex flex-col max-sm:col-span-2">
+      <CardHeader
+        icon="server"
+        title="Worker"
+        action={<button type="button" onClick={onRefresh} disabled={busy} className="btn btn-sm"><Icon name="refresh" size={14} className={busy ? "animate-spin" : ""} /> Refresh</button>}
+      />
+      <p className="numeral mt-auto pt-5 text-[40px]">{worker === null ? "Checking" : worker.ok ? "Online" : "Offline"}</p>
+      <p className="mt-2 flex items-center gap-2 text-xs text-muted">
+        <span className={`h-2 w-2 shrink-0 rounded-full ${worker === null ? "bg-muted" : worker.ok ? "bg-success" : "bg-danger"}`} />
+        {worker === null ? "Asking the worker" : worker.ok ? `Answered in ${worker.latencyMs ?? "—"} ms` : worker.error ?? "The worker did not answer"}
+      </p>
+    </Card>
+  );
+}
+
+function Gauge({ icon, title, value, rest, used }: { icon: IconName; title: string; value: string; rest: string; used: number | null }) {
+  return (
+    <Card className="flex flex-col">
+      <CardHeader icon={icon} title={title} />
+      <p className="numeral mt-auto pt-5 text-[30px] sm:text-[40px]">{value}</p>
+      <p className="mt-2 flex flex-wrap justify-between gap-x-3 text-xs text-muted">
+        <span>{rest}</span>
+        {used !== null && <span className="tabular-nums">{used}% used</span>}
+      </p>
+      {used !== null && <Meter value={used} label={`${title} used`} tone={used >= 90 ? "bg-danger" : used >= 75 ? "bg-warning" : "bg-accent"} className="mt-3" />}
+    </Card>
+  );
+}
+
+export function Meter({ value, label, tone, className = "" }: { value: number; label: string; tone: string; className?: string }) {
+  return (
+    <div role="meter" aria-label={label} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} className={`h-1.5 overflow-hidden rounded-full bg-tint-strong ${className}`}>
+      <div className={`h-full rounded-full ${tone}`} style={{ width: `${value}%` }} />
+    </div>
+  );
+}
+
+function CveDatabase({ cve, lastJob }: { cve: Diagnostics["cve_database"]; lastJob: string | null }) {
+  const age = cve.age_hours;
+  return (
+    <Card className="flex flex-col max-sm:col-span-2">
+      <CardHeader
+        icon="shield"
+        title="CVE database"
+        action={<span className={`badge ${cve.ready ? "border-success/35 text-success" : "border-danger/35 text-danger"}`}>{cve.ready ? "Ready" : "Not ready"}</span>}
+      />
+      <p className="numeral mt-auto pt-5 text-[40px]">
+        {age == null ? "—" : <>{age < 48 ? `${age} h` : `${Math.round(age / 24)} days`} <span className="text-lg text-muted">old</span></>}
+      </p>
+      <dl className="mt-2 flex flex-col gap-1 text-xs text-muted">
+        <div className="flex justify-between gap-3">
+          <dt>Last sync</dt>
+          <dd className="text-right">{cve.last_sync ? <LocalTime value={cve.last_sync} /> : "never"}</dd>
+        </div>
+        <div className="flex justify-between gap-3">
+          <dt className="shrink-0">Last good job</dt>
+          {/* systemd writes its own date format, so only an ISO date is converted. */}
+          <dd className="text-right">{!lastJob ? "not available" : /^\d{4}-\d\d-\d\dT/.test(lastJob) ? <LocalTime value={lastJob} /> : lastJob}</dd>
+        </div>
+      </dl>
+    </Card>
+  );
+}
+
+/** Two tables next to each other on wide screens, one long list on small ones. */
+function Tools({ tools }: { tools: Diagnostics["tools"] }) {
+  const half = Math.ceil(tools.length / 2);
+  return (
+    <Card>
+      <CardHeader icon="tool" title="Scanning tools" sub={`${tools.filter((tool) => tool.installed).length} of ${tools.length} installed`} />
+      <div className="mt-3 grid gap-x-10 lg:grid-cols-2">
+        <ToolTable tools={tools.slice(0, half)} />
+        <ToolTable tools={tools.slice(half)} continued />
+      </div>
+    </Card>
+  );
+}
+
+function ToolTable({ tools, continued = false }: { tools: Diagnostics["tools"]; continued?: boolean }) {
+  return (
+    <table className="w-full table-fixed self-start text-left text-sm">
+      <thead className={`text-xs text-muted ${continued ? "max-lg:sr-only" : ""}`}>
+        <tr>
+          <th scope="col" className="w-[34%] py-2 font-normal">Tool</th>
+          <th scope="col" className="py-2 font-normal">Version</th>
+          <th scope="col" className="w-[84px] py-2 text-right font-normal">State</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-border border-t border-border">
+        {tools.map((tool) => (
+          <tr key={tool.name}>
+            <td className="truncate py-2.5 pr-3 font-mono text-[13px]">{tool.name}</td>
+            <td className="truncate py-2.5 pr-3 text-xs text-muted" title={tool.version ?? undefined}>{tool.version ?? (tool.installed ? "Version not reported" : "—")}</td>
+            <td className="py-2.5 text-right">
+              <span className={`badge ${tool.installed ? "border-success/35 text-success" : "border-danger/35 text-danger"}`}>{tool.installed ? "Installed" : "Missing"}</span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}

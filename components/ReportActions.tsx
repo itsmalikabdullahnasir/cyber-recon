@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Finding, Host, Target } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 import { selectAll } from "@/lib/supabase/selectAll";
 import { downloadFile, toCsv } from "@/lib/csv";
+import { Icon, type IconName } from "@/components/ui/Icon";
 
 const RANK: Record<string, number> = { Critical: 5, High: 4, Medium: 3, Low: 2, Info: 1 };
 const REPORT_ROWS = 500;
@@ -286,54 +287,89 @@ export function ReportActions({
     setTimeout(() => setCopiedLink(false), 2000);
   }
 
+  const exports: { icon: IconName; label: string; about: string; run: (data: ReportData) => void | Promise<void> }[] = [
+    { icon: "server", label: "Host inventory", about: "CSV, one row per host", run: exportHostReport },
+    { icon: "findings", label: "Remediation plan", about: "CSV, one row per finding", run: exportRemediationReport },
+    { icon: "check", label: "Verification report", about: "Text file, what is fixed and what is open", run: exportVerificationReport },
+    { icon: "copy", label: "Copy summary", about: "Short text for a chat or an email", run: copyReportSummary },
+  ];
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void withData(exportHostReport)}
-        className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
-      >
-        Host Inventory CSV
-      </button>
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <ExportMenu busy={busy} items={exports.map(({ run, ...item }) => ({ ...item, onPick: () => void withData(run) }))} />
+        <button type="button" disabled={busy} onClick={openExecutiveReport} className="btn btn-accent">
+          <Icon name="audit" size={16} /> Executive report (PDF)
+        </button>
+      </div>
+      <p role="status" className="text-xs text-muted empty:hidden">{busy ? "Collecting data…" : copiedLink ? "Summary copied" : ""}</p>
+      {error && <p role="alert" className="max-w-sm text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
 
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void withData(exportRemediationReport)}
-        className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
-      >
-        Remediation Plan CSV
-      </button>
+function ExportMenu({ busy, items }: {
+  busy: boolean; items: { icon: IconName; label: string; about: string; onPick: () => void }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void withData(exportVerificationReport)}
-        className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
-      >
-        Verification Report
-      </button>
+  useEffect(() => {
+    if (!open) return;
+    function onDown(event: MouseEvent) {
+      if (!ref.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
+  return (
+    <div ref={ref} className="relative">
       <button
+        ref={trigger}
         type="button"
         disabled={busy}
-        onClick={() => void withData(copyReportSummary)}
-        className="rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] text-muted hover:text-foreground hover:bg-white/5"
+        aria-expanded={open}
+        onClick={(event) => {
+          // The menu is 288px wide; open it leftwards when it would leave the screen.
+          setAlignRight(event.currentTarget.getBoundingClientRect().left + 300 > window.innerWidth);
+          setOpen(!open);
+        }}
+        className="btn"
       >
-        {copiedLink ? "Copied Summary!" : "Copy Summary"}
+        <Icon name="download" size={16} /> Export
+        <Icon name="chevron-down" size={14} className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
-
-      <button
-        type="button"
-        disabled={busy}
-        onClick={openExecutiveReport}
-        className="rounded-md border border-accent/30 bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent/20"
-      >
-        Executive report (PDF)
-      </button>
-      {busy && <span className="text-xs text-muted-dim">Collecting data…</span>}
-      {error && <span className="text-xs text-rose-300">{error}</span>}
+      {open && (
+        <ul className={`card animate-fade-in absolute top-full z-50 mt-2 w-72 border-border-strong p-1.5 ${alignRight ? "right-0" : "left-0"}`}>
+          {items.map((item) => (
+            <li key={item.label}>
+              <button
+                type="button"
+                onClick={() => { setOpen(false); trigger.current?.focus(); item.onPick(); }}
+                className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left hover:bg-tint"
+              >
+                <Icon name={item.icon} size={16} className="text-accent" />
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-medium">{item.label}</span>
+                  <span className="block text-xs text-muted">{item.about}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

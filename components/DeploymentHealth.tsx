@@ -1,6 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
+import { Meter } from "@/components/OperationsClient";
+import { Card, CardHeader } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 
 type Check = { name: string; ready: boolean };
 type Health = {
@@ -37,19 +41,22 @@ const RPC_MIGRATION_MAP: Record<string, string> = {
   worker_heartbeat: "20261108001300_scan_observability_permissions.sql",
 };
 
-export function DeploymentHealth({
-  health,
-  quality,
-}: {
-  health: Health | null;
-  quality: Quality | null;
-}) {
+const PUSH_COMMAND = "npx supabase db push";
+
+export function DeploymentHealth({ health, quality }: { health: Health | null; quality: Quality | null }) {
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <DatabaseCard health={health} />
+      <QualityCard quality={quality} />
+    </div>
+  );
+}
+
+function DatabaseCard({ health }: { health: Health | null }) {
   const [showChecklist, setShowChecklist] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [open, setOpen] = useState(false);
 
   const ready = health?.ready === true;
-  const score = quality?.score ?? 0;
   const checks = health?.checks ?? [];
   const failedChecks = checks.filter((c) => !c.ready);
   const checklist = health?.migration_checklist ?? [
@@ -61,238 +68,128 @@ export function DeploymentHealth({
   ];
 
   const copyMigrationCommand = () => {
-    void navigator.clipboard.writeText("npx supabase db push");
+    void navigator.clipboard.writeText(PUSH_COMMAND);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const expanded = open || !ready;
-
   return (
-    <section className="card p-4">
-      <button type="button" aria-expanded={expanded} onClick={() => setOpen((value) => !value)} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-left text-xs">
-        <span className="flex items-center gap-2 font-semibold">
-          <span className={`h-2 w-2 rounded-full ${ready ? "bg-emerald-400" : "bg-amber-400"}`} />
-          {ready ? "Database healthy" : "Database needs attention"}
-        </span>
-        <span className="text-muted-dim">Finding data quality {quality ? `${score}%` : "unavailable"}</span>
-        {ready && <span className="ml-auto text-accent">{open ? "Hide details" : "Details"}</span>}
-      </button>
-      {expanded && (
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-      {/* Database Health Card */}
-      <div
-        className={`min-w-0 rounded-xl border p-4.5 transition-all ${
-          ready
-            ? "border-emerald-500/25 bg-emerald-500/[0.03]"
-            : "border-amber-500/30 bg-amber-500/[0.04]"
-        }`}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span
-                className={`inline-block h-2 w-2 rounded-full ${
-                  ready ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
-                }`}
-              />
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
-                Database Health &amp; Schema
-              </p>
-            </div>
-            <h3 className="mt-1 text-sm font-semibold">
-              {ready ? "All Database RPCs & Tables Verified" : "Migration Attention Required"}
-            </h3>
-          </div>
-          <span
-            className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold ${
-              ready
-                ? "bg-emerald-500/15 text-emerald-300"
-                : "bg-amber-500/15 text-amber-300"
-            }`}
-          >
-            {health?.schema_version ? `v${health.schema_version}` : "vUnverified"}
-          </span>
-        </div>
+    <Card className="flex flex-col">
+      <CardHeader
+        icon="database"
+        title="Database"
+        sub={health?.schema_version ? `Schema ${health.schema_version}` : "Schema version unknown"}
+        action={<span className={`badge ${ready ? "border-success/35 text-success" : "border-warning/35 text-warning"}`}>{ready ? "Healthy" : "Needs attention"}</span>}
+      />
 
-        {/* RPC & Table Checklist Status Grid */}
-        <div className="mt-3.5 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+      {health ? (
+        <p className="mt-4 text-sm">{ready ? "Every function and table the app needs is there." : "The app needs database changes that are not applied yet."}</p>
+      ) : (
+        <p className="mt-4 text-sm text-warning">
+          The health check is not available. Apply migrations <code className="font-mono">20261108001600</code> and <code className="font-mono">20261108001700</code> to turn it on.
+        </p>
+      )}
+
+      {checks.length > 0 && (
+        <ul className="mt-3 grid gap-x-6 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
           {checks.map((check) => (
-            <div
-              key={check.name}
-              className={`rounded border p-2 transition-colors ${
-                check.ready
-                  ? "border-emerald-500/15 bg-inset text-foreground"
-                  : "border-rose-500/30 bg-rose-500/5 text-rose-300"
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className={check.ready ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
-                  {check.ready ? "✓" : "✗"}
-                </span>
-                {!check.ready && (
-                  <span className="text-[11px] uppercase tracking-wider text-rose-300">Missing</span>
-                )}
-              </div>
-              <p className="mt-1 truncate font-mono text-[11px]" title={check.name}>
-                {check.name}
-              </p>
-            </div>
+            <li key={check.name} className="flex min-h-9 items-center gap-2.5 border-b border-border py-1.5">
+              <Icon name={check.ready ? "check" : "x"} size={15} strokeWidth={2.2} className={check.ready ? "text-success" : "text-danger"} />
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={check.name}>{check.name}</span>
+              {!check.ready && <span className="badge border-danger/35 text-danger">Missing</span>}
+            </li>
           ))}
+        </ul>
+      )}
+
+      {failedChecks.length > 0 && (
+        <div className="mt-4 rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-xs">
+          <p className="font-medium text-danger">Apply these migrations to add what is missing</p>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {failedChecks.map((f) => (
+              <li key={f.name} className="break-words">
+                <code className="font-mono">{f.name}</code>
+                <span className="text-muted"> needs </span>
+                <code className="break-all font-mono">{RPC_MIGRATION_MAP[f.name] ?? "the latest migration"}</code>
+              </li>
+            ))}
+          </ul>
         </div>
+      )}
 
-        {/* Missing RPC Warnings */}
-        {failedChecks.length > 0 && (
-          <div className="mt-3 rounded-lg border border-rose-500/25 bg-rose-500/5 p-2.5 text-xs text-rose-300">
-            <p className="font-semibold text-rose-200">Outdated or Missing Schema Components:</p>
-            <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs">
-              {failedChecks.map((f) => (
-                <li key={f.name}>
-                  <code className="font-semibold text-rose-100">{f.name}</code>: Apply{" "}
-                  <span className="font-mono underline">
-                    {RPC_MIGRATION_MAP[f.name] ?? "latest migration"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {!health && (
-          <p className="mt-3 text-xs text-amber-300">
-            Apply migration <code className="font-mono">20261108001600</code> and{" "}
-            <code className="font-mono">20261108001700</code> to enable database health diagnostics.
-          </p>
-        )}
-
-        {/* Migration Checklist Expandable Section */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <button
-            type="button"
-            onClick={() => setShowChecklist(!showChecklist)}
-            className="text-xs font-medium text-accent hover:underline"
-          >
-            {showChecklist ? "Hide Migration Checklist ▲" : "View Supabase Migration Checklist ▼"}
+      <div className="mt-auto pt-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={copyMigrationCommand} title={PUSH_COMMAND} className="btn btn-sm">
+            <Icon name={copied ? "check" : "copy"} size={14} /> {copied ? "Copied" : "Copy push command"}
           </button>
-          <button
-            type="button"
-            onClick={copyMigrationCommand}
-            className="rounded border border-border-strong px-2 py-0.5 text-[11px] text-muted hover:text-white"
-          >
-            {copied ? "Copied 'supabase db push'!" : "Copy Push Command"}
+          <button type="button" aria-expanded={showChecklist} onClick={() => setShowChecklist(!showChecklist)} className="btn btn-sm btn-ghost">
+            {showChecklist ? "Hide migration checklist" : "Show migration checklist"}
+            <Icon name="chevron-down" size={14} className={showChecklist ? "rotate-180" : ""} />
           </button>
         </div>
-
         {showChecklist && (
-          <div className="mt-2.5 max-h-48 overflow-y-auto rounded-lg border border-border bg-inset p-2.5 text-xs">
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-dim">
-              Sequential Migrations Checklist ({checklist.length})
-            </p>
-            <ol className="list-decimal space-y-1 pl-4 font-mono text-xs text-muted">
-              {checklist.map((mig) => (
-                <li key={mig} className="break-all hover:text-foreground">
-                  {mig}
-                </li>
-              ))}
+          <div className="tile mt-3 max-h-56 overflow-y-auto p-3.5">
+            <p className="text-xs text-muted">Apply these {checklist.length} in order</p>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 font-mono text-xs">
+              {checklist.map((mig) => <li key={mig} className="break-all">{mig}</li>)}
             </ol>
           </div>
         )}
       </div>
-
-      {/* Finding Data Quality Card */}
-      <div
-        className={`min-w-0 rounded-xl border p-4.5 transition-all ${
-          score >= 90
-            ? "border-emerald-500/25 bg-emerald-500/[0.03]"
-            : score >= 70
-              ? "border-amber-500/30 bg-amber-500/[0.04]"
-              : "border-rose-500/30 bg-rose-500/[0.04]"
-        }`}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
-              Finding Data Quality
-            </p>
-            <h3 className="mt-1 text-sm font-semibold">
-              {score >= 90
-                ? "High Integrity Finding Context"
-                : score >= 70
-                  ? "Moderate Integrity: Incomplete Attributes Found"
-                  : "Low Integrity: Missing Target/Host/URL Context"}
-            </h3>
-          </div>
-          <div className="text-right">
-            <span
-              className={`text-2xl font-bold ${
-                score >= 90
-                  ? "text-emerald-400"
-                  : score >= 70
-                    ? "text-amber-400"
-                    : "text-rose-400"
-              }`}
-            >
-              {score}%
-            </span>
-            <p className="text-[11px] uppercase tracking-wider text-muted-dim">Context Score</p>
-          </div>
-        </div>
-
-        {/* Quality Metrics Grid */}
-        <div className="mt-3.5 grid grid-cols-2 gap-2 text-xs sm:grid-cols-6">
-          <Metric label="Total" value={quality?.total} />
-          <Metric label="Complete" value={quality?.complete} />
-          <Metric label="Incomplete" value={quality?.incomplete} alert={!!quality?.incomplete && quality.incomplete > 0} />
-          <Metric label="Duplicates" value={quality?.duplicates} />
-          <Metric label="Older than 30d" value={quality?.stale} />
-          <Metric label="Unassigned" value={quality?.unassigned} alert={!!quality?.unassigned && quality.unassigned > 0} />
-        </div>
-
-        {/* Unassigned / Incomplete warnings */}
-        {(quality?.unassigned ?? 0) > 0 && (
-          <div className="mt-3 flex items-center justify-between rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-1.5 text-xs text-amber-300">
-            <span>
-              <strong>{quality?.unassigned?.toLocaleString()} findings</strong> are currently unassigned to team analysts.
-            </span>
-            <a href="/findings" className="text-xs underline hover:text-amber-200">
-              Assign Now
-            </a>
-          </div>
-        )}
-
-        {(quality?.missing_fingerprint ?? 0) > 0 && (
-          <p className="mt-2 text-xs text-rose-300">
-            Notice: {quality?.missing_fingerprint} findings lack a stable fingerprint.
-          </p>
-        )}
-
-        {!quality && (
-          <p className="mt-3 text-xs text-amber-300">
-            Data-quality RPC unavailable until the health migration is applied.
-          </p>
-        )}
-      </div>
-      </div>
-      )}
-    </section>
+    </Card>
   );
 }
 
-function Metric({
-  label,
-  value,
-  alert = false,
-}: {
-  label: string;
-  value?: number;
-  alert?: boolean;
-}) {
+function QualityCard({ quality }: { quality: Quality | null }) {
+  const score = quality?.score ?? 0;
+  const tone = score >= 90 ? "bg-success" : score >= 70 ? "bg-warning" : "bg-danger";
+
   return (
-    <div className={`rounded border p-2 ${alert ? "border-amber-500/30 bg-amber-500/5 text-amber-200" : "border-border bg-inset"}`}>
-      <p className="truncate text-[11px] uppercase tracking-widest text-muted-dim">{label}</p>
-      <p className={`mt-1 font-semibold ${alert ? "text-amber-300" : "text-foreground"}`}>
-        {(value ?? 0).toLocaleString()}
-      </p>
+    <Card>
+      <CardHeader icon="gauge" title="Finding data quality" sub="How many findings name their target, host and URL" />
+
+      {quality ? (
+        <>
+          <p className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span className="numeral text-[40px]">{score}%</span>
+            <span className="text-sm text-muted">
+              {score >= 90 ? "Nearly all findings are complete" : score >= 70 ? "Some findings miss details" : "Many findings miss their target, host or URL"}
+            </span>
+          </p>
+          <Meter value={score} label="Finding data quality" tone={tone} className="mt-3" />
+        </>
+      ) : (
+        <p className="mt-4 text-sm text-warning">Not available until the health migration is applied.</p>
+      )}
+
+      <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <Metric label="Total" value={quality?.total} />
+        <Metric label="Complete" value={quality?.complete} />
+        <Metric label="Incomplete" value={quality?.incomplete} alert />
+        <Metric label="Duplicates" value={quality?.duplicates} />
+        <Metric label="Older than 30 days" value={quality?.stale} />
+        <Metric label="Unassigned" value={quality?.unassigned} alert />
+      </dl>
+
+      {(quality?.unassigned ?? 0) > 0 && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted"><span className="font-medium text-foreground">{quality?.unassigned?.toLocaleString()} findings</span> have nobody assigned to them.</p>
+          <Link href="/findings" className="btn btn-sm">Assign findings</Link>
+        </div>
+      )}
+      {(quality?.missing_fingerprint ?? 0) > 0 && (
+        <p className="mt-3 text-xs text-danger">{quality?.missing_fingerprint?.toLocaleString()} findings have no stable fingerprint.</p>
+      )}
+    </Card>
+  );
+}
+
+/** `alert` marks a number that should be zero. */
+function Metric({ label, value, alert = false }: { label: string; value?: number; alert?: boolean }) {
+  return (
+    <div className="tile flex flex-col-reverse justify-end gap-1.5 p-3">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className={`numeral text-xl ${alert && value ? "text-warning" : ""}`}>{value === undefined ? "—" : value.toLocaleString()}</dd>
     </div>
   );
 }

@@ -56,13 +56,13 @@ export default async function HostDetailPage({
     ]);
 
   return (
-      <HostDetailClient
-        host={host}
-        target={target ?? undefined}
-        findings={findings ?? []}
-        history={hostHistory ?? []}
-        subdomains={subdomains ?? []}
-        scans={scans ?? []}
-      />
+    <HostDetailClient
+      host={host}
+      target={target ?? undefined}
+      findings={findings ?? []}
+      history={hostHistory ?? []}
+      subdomains={subdomains ?? []}
+      scans={scans ?? []}
+    />
   );
 }

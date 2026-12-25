@@ -4,8 +4,11 @@ import { useState } from "react";
 import Link from "next/link";
 import type { Host, Likelihood, HostStatus } from "@/lib/types";
 import { LIKELIHOOD_ORDER } from "@/lib/types";
+import { SEVERITY_TEXT } from "@/lib/severity";
 import { StatusDot } from "@/components/StatusDot";
 import { LikelihoodBadge } from "@/components/LikelihoodBadge";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
 
 interface CVE {
@@ -29,12 +32,21 @@ interface ShodanResult {
   techCVEs: Record<string, CVE[]>;
 }
 
+const LABEL = "flex flex-col gap-1.5 text-xs text-muted";
+
+function cvssWord(score: number) {
+  return score >= 9 ? "Critical" : score >= 7 ? "High" : score >= 4 ? "Medium" : "Low";
+}
+
 export function HostsTab({
   targetId,
   hosts,
+  total,
 }: {
   targetId: string;
   hosts: Host[];
+  /** All hosts of the target; `hosts` holds only the riskiest of them. */
+  total: number;
 }) {
   const [adding, setAdding] = useState(false);
   const [ip, setIp] = useState("");
@@ -120,221 +132,226 @@ export function HostsTab({
     (a, b) => LIKELIHOOD_ORDER[b.exploitability] - LIKELIHOOD_ORDER[a.exploitability]
   );
 
+  function closeForm() {
+    setAdding(false);
+    resetForm();
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-muted-dim">
-          {hosts.length} host{hosts.length !== 1 ? "s" : ""}
-        </p>
-        {!adding && (
-          <button onClick={() => setAdding(true)} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15">
-            + Add host
-          </button>
+      {adding && (
+        <Card className="animate-fade-in">
+          <CardHeader
+            icon="plus"
+            title="New host"
+            sub="Type it in, or fill it from Shodan"
+            action={<button type="button" onClick={closeForm} aria-label="Close the form" className="btn btn-sm btn-icon"><Icon name="x" size={14} /></button>}
+          />
+
+          <div className="mt-5 flex flex-col gap-4">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className={`${LABEL} min-w-0 flex-1 basis-56`}>
+                <span>IP address <span className="text-danger">*</span></span>
+                <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && shodanScan()} placeholder="203.0.113.10" autoFocus className="field font-mono" />
+              </label>
+              <button type="button" onClick={shodanScan} disabled={shodanScanning} className="btn min-h-[43px]">
+                <Icon name={shodanScanning ? "refresh" : "search"} size={15} className={shodanScanning ? "animate-spin" : ""} />
+                {shodanScanning ? "Looking up…" : "Look up on Shodan"}
+              </button>
+            </div>
+
+            {shodanScanning && (
+              <p role="status" className="tile px-4 py-4 text-[13px] text-muted">
+                Asking Shodan about <span className="font-mono text-accent">{ip.trim() || "this IP"}</span>…
+              </p>
+            )}
+
+            {shodanResult && !shodanScanning && <ShodanSummary result={shodanResult} />}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <label className={LABEL}>
+                Status
+                <select value={hostStatus} onChange={(e) => setHostStatus(e.target.value as HostStatus)} className="field">
+                  <option>Live</option><option>Down</option><option>Filtered</option>
+                </select>
+              </label>
+              <label className={LABEL}>
+                Likelihood
+                <select value={exploitability} onChange={(e) => setExploitability(e.target.value as Likelihood)} className="field">
+                  <option>Info</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option>
+                </select>
+              </label>
+              <label className={LABEL}>
+                OS guess
+                <input type="text" value={osGuess} onChange={(e) => setOsGuess(e.target.value)} placeholder="Ubuntu 22.04" className="field" />
+              </label>
+              <label className={LABEL}>
+                Checked by
+                <input type="text" value={checkedBy} onChange={(e) => setCheckedBy(e.target.value)} placeholder="You" className="field" />
+              </label>
+              <label className={`${LABEL} sm:col-span-1 lg:col-span-2`}>
+                Open ports
+                <input type="text" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="22, 80, 443, 3306" className="field font-mono" />
+              </label>
+              <label className={`${LABEL} sm:col-span-1 lg:col-span-2`}>
+                Services
+                <input type="text" value={services} onChange={(e) => setServices(e.target.value)} placeholder="SSH, HTTP, HTTPS" className="field" />
+              </label>
+            </div>
+            <label className={LABEL}>
+              Notes
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="Filled in from Shodan, or write your own" className="field font-mono" />
+            </label>
+            {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={handleAdd} disabled={loading} className="btn btn-accent">{loading ? "Adding…" : "Add host"}</button>
+              <button type="button" onClick={closeForm} className="btn">Cancel</button>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader
+          icon="server"
+          title="Hosts"
+          sub={total > hosts.length
+            ? `The ${hosts.length.toLocaleString()} riskiest of ${total.toLocaleString()}. Reports include all of them.`
+            : `${hosts.length} host${hosts.length !== 1 ? "s" : ""}, riskiest first`}
+          action={!adding && <button type="button" onClick={() => setAdding(true)} className="btn btn-sm btn-accent"><Icon name="plus" size={14} strokeWidth={2.2} /> Add host</button>}
+        />
+
+        {hosts.length === 0 && !adding && (
+          <Empty icon="server" className="mt-4" title="No hosts yet">
+            Scans add the hosts they find. You can also add one by its IP and look it up on Shodan.
+          </Empty>
         )}
+
+        {sortedHosts.length > 0 && (
+          <table className="mt-4 w-full table-fixed text-left text-[13px]">
+            <thead className="text-xs text-muted">
+              <tr className="[&>th]:pb-2 [&>th]:pr-4 [&>th]:font-normal">
+                <th scope="col">Host</th>
+                <th scope="col" className="hidden w-[18%] md:table-cell">Open ports</th>
+                <th scope="col" className="hidden w-[20%] md:table-cell">Services</th>
+                <th scope="col" className="hidden w-[14%] xl:table-cell">System</th>
+                <th scope="col" className="hidden w-[11%] xl:table-cell">Checked by</th>
+                <th scope="col" className="hidden w-[92px] md:table-cell">Risk</th>
+                <th scope="col" className="w-[34px] !pr-0"><span className="sr-only">Delete</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border border-t border-border">
+              {sortedHosts.map((h) => (
+                <tr key={h.id} className="relative transition-colors hover:bg-tint [&>td]:break-words [&>td]:py-2.5 [&>td]:pr-4">
+                  <td>
+                    <span className="flex items-center gap-2.5">
+                      <StatusDot status={h.status} />
+                      <span className="sr-only">{h.status}</span>
+                      <span className="min-w-0">
+                        {/* The link's ::after covers the row, so the whole row opens the host. */}
+                        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <Link href={`/targets/${targetId}/hosts/${h.id}`} className="font-mono after:absolute after:inset-0 hover:text-accent">{h.ip}</Link>
+                          <span className="md:hidden"><LikelihoodBadge value={h.exploitability} /></span>
+                        </span>
+                        {h.hostname && <span className="block truncate font-mono text-xs text-muted">{h.hostname}</span>}
+                        <span className="block text-xs text-muted md:hidden">{[h.open_ports, h.services].filter(Boolean).join(" · ")}</span>
+                        <span className="block text-xs text-muted-dim xl:hidden">{[h.os_guess, h.checked_by && `by ${h.checked_by}`].filter(Boolean).join(" · ")}</span>
+                      </span>
+                    </span>
+                  </td>
+                  <td className="hidden font-mono text-xs text-muted md:table-cell">{h.open_ports}</td>
+                  <td className="hidden text-muted md:table-cell">{h.services}</td>
+                  <td className="hidden text-muted xl:table-cell">{h.os_guess}</td>
+                  <td className="hidden text-muted xl:table-cell">
+                    {h.checked_by === "shodan" ? <span className="badge border-accent/35 bg-accent/10 text-accent">Shodan</span> : h.checked_by}
+                  </td>
+                  <td className="hidden md:table-cell"><LikelihoodBadge value={h.exploitability} /></td>
+                  <td className="!pr-0">
+                    <button type="button" onClick={() => handleDelete(h.id)} disabled={deletingId === h.id} aria-label={`Delete host ${h.ip}`} title="Delete host" className="btn btn-sm btn-icon btn-ghost relative z-10 hover:text-danger">
+                      <Icon name="trash" size={15} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/** What Shodan knows about the IP. The form below it is already filled in from this. */
+function ShodanSummary({ result }: { result: ShodanResult }) {
+  const facts = [
+    { label: "System", value: result.os },
+    { label: "Host", value: result.hostname },
+    { label: "Location", value: result.city && result.country ? `${result.city}, ${result.country}` : result.country },
+    { label: "Provider", value: result.isp },
+    { label: "Open ports", value: String(result.ports.length) },
+  ];
+  const nvd = (id: string) => `https://nvd.nist.gov/vuln/detail/${id}`;
+  return (
+    <div className="tile flex animate-fade-in flex-col gap-4 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[13px] font-medium">Shodan results</h3>
+        <span className="text-xs text-muted">Filled in below</span>
       </div>
 
-      {adding && (
-        <div className="flex flex-col gap-4 rounded-xl border border-accent/15 bg-surface p-5 animate-fade-in">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">New host</h3>
-            <button type="button" onClick={() => { setAdding(false); resetForm(); }} className="text-muted-dim hover:text-foreground">✕</button>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
+        {facts.map((fact) => (
+          <div key={fact.label} className="min-w-0">
+            <dt className="text-xs text-muted">{fact.label}</dt>
+            <dd className="mt-0.5 truncate text-[13px]" title={fact.value ?? undefined}>{fact.value || "Unknown"}</dd>
           </div>
+        ))}
+      </dl>
 
-          {/* IP input + scan button */}
-          <div className="flex flex-1 gap-2">
-            <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && shodanScan()} placeholder="IP address *" autoFocus className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30" />
-            <button type="button" onClick={shodanScan} disabled={shodanScanning} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent transition-all disabled:opacity-50">
-              {shodanScanning ? (
-                <span className="flex items-center gap-1.5">
-                  <svg className="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" opacity="0.3" /><path d="M4 12a8 8 0 018-8" stroke="currentColor" strokeWidth="4" strokeLinecap="round" /></svg>
-                  Scanning...
-                </span>
-              ) : "🔍 Scan"}
-            </button>
-          </div>
-
-          {/* Inline Shodan preview */}
-          {shodanScanning && (
-            <div className="flex items-center gap-3 rounded-lg border border-accent/10 bg-accent/[0.03] px-4 py-6 animate-fade-in">
-              <svg className="h-5 w-5 animate-spin text-accent" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" opacity="0.3" /><path d="M4 12a8 8 0 018-8" stroke="currentColor" strokeWidth="4" strokeLinecap="round" /></svg>
-              <span className="text-sm text-muted">Querying Shodan for <span className="font-mono text-accent">{ip.trim() || "..."}</span>...</span>
-            </div>
-          )}
-
-          {shodanResult && !shodanScanning && (
-            <div className="flex flex-col gap-3 rounded-lg border border-accent/10 bg-accent/[0.03] p-4 animate-fade-in">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-widest text-accent">Shodan Results</span>
-                <span className="text-[11px] text-muted-dim">Auto-filled below</span>
-              </div>
-
-              {/* Quick stats row */}
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <div className="rounded-md bg-inset px-3 py-2">
-                  <p className="text-[11px] uppercase text-muted-dim">OS</p>
-                  <p className="text-xs font-medium">{shodanResult.os || "—"}</p>
-                </div>
-                <div className="rounded-md bg-inset px-3 py-2">
-                  <p className="text-[11px] uppercase text-muted-dim">Host</p>
-                  <p className="text-xs font-medium truncate">{shodanResult.hostname || "—"}</p>
-                </div>
-                <div className="rounded-md bg-inset px-3 py-2">
-                  <p className="text-[11px] uppercase text-muted-dim">Location</p>
-                  <p className="text-xs font-medium">{shodanResult.city && shodanResult.country ? `${shodanResult.city}, ${shodanResult.country}` : shodanResult.country || "—"}</p>
-                </div>
-                <div className="rounded-md bg-inset px-3 py-2">
-                  <p className="text-[11px] uppercase text-muted-dim">ISP</p>
-                  <p className="text-xs font-medium truncate">{shodanResult.isp || "—"}</p>
-                </div>
-                <div className="rounded-md bg-inset px-3 py-2">
-                  <p className="text-[11px] uppercase text-muted-dim">Open Ports</p>
-                  <p className="text-xs font-mono font-medium text-accent">{shodanResult.ports.length}</p>
-                </div>
-              </div>
-
-              {/* Services list */}
-              {shodanResult.services.length > 0 && (
-                <div>
-                  <p className="text-[11px] uppercase text-muted-dim mb-1.5">Services</p>
-                  <div className="flex flex-wrap gap-1">
-                    {shodanResult.services.map((s, i) => (
-                      <span key={i} className="inline-flex items-center gap-1 rounded-md border border-border bg-inset px-2 py-1 text-xs">
-                        <span className="font-mono font-medium text-accent">{s.port}</span>
-                        <span className="text-muted-dim">/</span>
-                        <span>{s.product || "unknown"}</span>
-                        {s.version && <span className="text-muted-dim">{s.version}</span>}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Vulnerabilities from Shodan */}
-              {shodanResult.vulnerabilities.length > 0 && (
-                <div>
-                  <p className="text-[11px] uppercase text-muted-dim mb-1.5">Shodan CVEs</p>
-                  <div className="flex flex-wrap gap-1">
-                    {shodanResult.vulnerabilities.slice(0, 10).map((v, i) => (
-                      <a key={i} href={`https://nvd.nist.gov/vuln/detail/${v}`} target="_blank" rel="noopener noreferrer"
-                        className="rounded-md border border-rose-500/20 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[11px] text-rose-400 hover:bg-rose-500/15">
-                        {v} ↗
-                      </a>
-                    ))}
-                    {shodanResult.vulnerabilities.length > 10 && (
-                      <span className="px-1.5 py-0.5 text-[11px] text-muted-dim">+{shodanResult.vulnerabilities.length - 10} more</span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* CVEs from tech stack */}
-              {shodanResult.techCVEs && Object.keys(shodanResult.techCVEs).length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <p className="text-[11px] uppercase text-muted-dim">CVEs from tech stack</p>
-                  {Object.entries(shodanResult.techCVEs).map(([tech, cves]) => (
-                    <div key={tech} className="rounded-md border border-accent/10 bg-inset px-3 py-2">
-                      <p className="mb-1 text-[11px] font-semibold text-accent">{tech}</p>
-                      <div className="flex flex-wrap gap-1">
-                        {cves.slice(0, 5).map((c) => (
-                          <a key={c.id} href={`https://nvd.nist.gov/vuln/detail/${c.id}`} target="_blank" rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] hover:border-accent/20">
-                            <span className="font-mono text-accent">{c.id}</span>
-                            {c.cvss && (
-                              <span className={`font-bold ${
-                                c.cvss >= 9 ? "text-rose-400" :
-                                c.cvss >= 7 ? "text-orange-400" :
-                                c.cvss >= 4 ? "text-amber-400" :
-                                "text-emerald-400"
-                              }`}>{c.cvss}</span>
-                            )}
-                          </a>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Editable fields (auto-filled or manual) */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Status</label>
-              <select value={hostStatus} onChange={(e) => setHostStatus(e.target.value as HostStatus)} className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30">
-                <option>Live</option><option>Down</option><option>Filtered</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Likelihood</label>
-              <select value={exploitability} onChange={(e) => setExploitability(e.target.value as Likelihood)} className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30">
-                <option>Info</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">OS guess</label>
-              <input type="text" value={osGuess} onChange={(e) => setOsGuess(e.target.value)} placeholder="Ubuntu 22.04" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30" />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Checked by</label>
-              <input type="text" value={checkedBy} onChange={(e) => setCheckedBy(e.target.value)} placeholder="You" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30" />
-            </div>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Open ports</label>
-            <input type="text" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="22, 80, 443, 3306" className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Services</label>
-            <input type="text" value={services} onChange={(e) => setServices(e.target.value)} placeholder="SSH, HTTP, HTTPS" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30" />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Notes</label>
-            <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="Auto-filled by Shodan or add manually" className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-xs outline-none focus:border-accent/30" />
-          </div>
-          {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-          <div className="flex gap-2">
-            <button type="button" onClick={handleAdd} disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-              {loading ? "Adding..." : "Add host"}
-            </button>
-            <button type="button" onClick={() => { setAdding(false); resetForm(); }} className="rounded-lg border border-border px-5 py-2 text-xs text-muted hover:border-border-strong hover:text-foreground">Cancel</button>
+      {result.services.length > 0 && (
+        <div>
+          <p className="text-xs text-muted">Services</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {result.services.map((s, i) => (
+              <span key={i} className="badge">
+                <span className="font-mono text-accent">{s.port}</span>
+                <span className="text-foreground">{s.product || "unknown"}</span>
+                {s.version && <span>{s.version}</span>}
+              </span>
+            ))}
           </div>
         </div>
       )}
 
-      {hosts.length === 0 && !adding && (
-        <button onClick={() => setAdding(true)} className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border px-8 py-16 text-center transition-all hover:border-accent/15 hover:bg-surface-hover">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-tint text-xl text-muted-dim">+</div>
-          <p className="text-sm font-medium text-muted">Add your first host</p>
-          <p className="mt-1 text-xs text-muted-dim">Enter IP and click Scan for Shodan recon</p>
-        </button>
+      {result.vulnerabilities.length > 0 && (
+        <div>
+          <p className="text-xs text-muted">CVEs reported by Shodan</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {result.vulnerabilities.slice(0, 10).map((v, i) => (
+              <a key={i} href={nvd(v)} target="_blank" rel="noopener noreferrer" className="badge border-danger/40 bg-danger/10 font-mono text-danger hover:border-danger/70">
+                {v} <Icon name="external" size={11} />
+              </a>
+            ))}
+            {result.vulnerabilities.length > 10 && <span className="text-xs text-muted">+{result.vulnerabilities.length - 10} more</span>}
+          </div>
+        </div>
       )}
 
-      {sortedHosts.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {sortedHosts.map((h) => (
-            <Link key={h.id} href={`/targets/${targetId}/hosts/${h.id}`} className="group flex items-center gap-4 rounded-lg border border-border px-4 py-3 transition-all duration-200 hover:border-border hover:bg-surface-hover">
-              <StatusDot status={h.status} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-sm">{h.ip}</span>
-                  {h.os_guess && <span className="text-xs text-muted-dim">· {h.os_guess}</span>}
-                  {h.checked_by === "shodan" && (
-                    <span className="rounded bg-accent/10 px-1 py-0.5 text-[11px] font-medium text-accent">SHODAN</span>
-                  )}
-                </div>
-                <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted">
-                  {h.open_ports && <span className="font-mono">{h.open_ports}</span>}
-                  {h.services && <span>{h.services}</span>}
-                  {h.checked_by && h.checked_by !== "shodan" && <span>by {h.checked_by}</span>}
-                </div>
-              </div>
-              <LikelihoodBadge value={h.exploitability} />
-              <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleDelete(h.id); }} disabled={deletingId === h.id} className="rounded-md p-1.5 text-muted-dim opacity-0 transition-all hover:bg-rose-500/10 hover:text-rose-400 group-hover:opacity-100" title="Delete host">
-                <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
-              </button>
-            </Link>
-          ))}
+      {result.techCVEs && Object.keys(result.techCVEs).length > 0 && (
+        <div>
+          <p className="text-xs text-muted">CVEs in the software it runs</p>
+          <ul className="mt-1 divide-y divide-border">
+            {Object.entries(result.techCVEs).map(([tech, cves]) => (
+              <li key={tech} className="flex flex-wrap items-center gap-1.5 py-2">
+                <span className="mr-1.5 text-[13px]">{tech}</span>
+                {cves.slice(0, 5).map((c) => (
+                  <a key={c.id} href={nvd(c.id)} target="_blank" rel="noopener noreferrer" className="badge font-mono hover:border-accent/50">
+                    <span className="text-foreground">{c.id}</span>
+                    {c.cvss ? <span className={SEVERITY_TEXT[cvssWord(c.cvss)]}>{c.cvss}</span> : null}
+                  </a>
+                ))}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>

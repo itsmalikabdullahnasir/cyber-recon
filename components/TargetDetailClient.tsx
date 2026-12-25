@@ -1,16 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import Link from "next/link";
 import type { Target, TargetStats, TargetStatus, Host, Finding, Subdomain, ScopeEntry, Scan, WebScreenshot } from "@/lib/types";
+import { STATUS_COLORS, TARGET_STATUSES } from "@/lib/types";
+import { SEVERITY_CHIP } from "@/lib/severity";
 import { createClient } from "@/lib/supabase/client";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon, type IconName } from "@/components/ui/Icon";
+import { categoryIcon } from "@/components/ui/category";
+import { ScanStatusIcon } from "@/components/dashboard/RecentScans";
 import { LocalTime } from "@/components/LocalTime";
 import { RiskBar, highestLikelihood } from "@/components/RiskBar";
 import { VisualHistory } from "@/components/VisualHistory";
 import { ScopeManager } from "@/components/ScopeManager";
 import { ScanLauncher } from "@/components/ScanLauncher";
 import { ReconResults } from "@/components/ReconResults";
-import { STATUS_COLORS, CATEGORY_ICONS, TARGET_STATUSES } from "@/lib/types";
 import { LikelihoodBadge } from "@/components/LikelihoodBadge";
 import { HostsTab } from "@/components/HostsTab";
 import { FindingsTab } from "@/components/FindingsTab";
@@ -32,7 +37,18 @@ import {
   BgpPanel, CdnPanel, NetblocksPanel, HistoryPanel,
 } from "@/components/InfraLookup";
 
-type Tab = "assets" | "hosts" | "findings" | "notes" | "overview" | "subdomains" | "shodan" | "cvss" | "recon" | "security" | "infra" | "vm";
+type Tab = "overview" | "hosts" | "findings" | "subdomains" | "scans" | "notes" | "assets" | "shodan" | "security" | "recon" | "infra" | "cvss";
+type TabItem = { id: Tab; label: string; icon?: IconName; count?: number };
+
+/** One-off lookups. They sit in their own quieter row after the main tabs. */
+const TOOLS: TabItem[] = [
+  { id: "assets", label: "Asset view" },
+  { id: "shodan", label: "Shodan" },
+  { id: "security", label: "Security" },
+  { id: "recon", label: "Recon" },
+  { id: "infra", label: "Infra" },
+  { id: "cvss", label: "CVSS" },
+];
 
 export function TargetDetailClient({
   target, stats, hosts, findings, subdomains, subdomainCount, scopeEntries, scans, screenshots,
@@ -56,268 +72,379 @@ export function TargetDetailClient({
       setStatusError(`Could not change the stage: ${error.message}`);
     }
   }
+
+  function openTab(next: Tab) {
+    setTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  }
+
   const targetDomain = target.domain?.trim() ?? "";
   const webTarget = targetDomain
     ? /^https?:\/\//i.test(targetDomain) ? targetDomain : `https://${targetDomain}`
     : "";
+  const firstIp = hosts[0]?.ip || "";
 
   const hostTotal = stats?.hosts ?? hosts.length;
   const findingTotal = stats?.findings ?? findings.length;
-  const topRisk = highestLikelihood(stats?.likelihood ?? {});
 
-  const tabs: { id: Tab; label: string; icon: string; count?: number }[] = [
-    { id: "overview", label: "Overview", icon: "📊" },
-    { id: "assets", label: "Asset view", icon: "🧭" },
-    { id: "vm", label: "Recon VM", icon: "🛰️" },
-    { id: "subdomains", label: "Subdomains", icon: "🌐", count: subdomainCount },
-    { id: "hosts", label: "Hosts", icon: "🖥️", count: hostTotal },
-    { id: "findings", label: "Findings", icon: "🐛", count: findingTotal },
-    { id: "shodan", label: "Shodan", icon: "🔍" },
-    { id: "security", label: "Security", icon: "🛡️" },
-    { id: "recon", label: "Recon", icon: "🕵️" },
-    { id: "infra", label: "Infra", icon: "📡" },
-    { id: "cvss", label: "CVSS", icon: "📐" },
-    { id: "notes", label: "Notes", icon: "📝" },
+  const mainTabs: TabItem[] = [
+    { id: "overview", label: "Overview", icon: "bars" },
+    { id: "hosts", label: "Hosts", icon: "server", count: hostTotal },
+    { id: "findings", label: "Findings", icon: "findings", count: findingTotal },
+    { id: "subdomains", label: "Subdomains", icon: "globe", count: subdomainCount },
+    { id: "scans", label: "Scans", icon: "scan" },
+    { id: "notes", label: "Notes", icon: "note" },
   ];
 
-  const currentStageIdx = TARGET_STATUSES.indexOf(status);
-
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-fuchsia/15 text-2xl">
-            {CATEGORY_ICONS[target.category] ?? "📁"}
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">{target.name}</h1>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-              {target.domain && <span>{target.domain}</span>}
-              {target.ip_range && <span className="font-mono">{target.ip_range}</span>}
-              {target.owner && <span>Owner: {target.owner}</span>}
-              {target.methodology && (
-                <span className="rounded-md border border-border bg-tint px-1.5 py-0.5">{target.methodology}</span>
-              )}
-            </div>
-          </div>
-        </div>
+    <div className="flex flex-col gap-4">
+      <TargetHeader target={target} status={status} statusError={statusError} onMove={(next) => void moveTo(next)} />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={`rounded-md border px-2.5 py-0.5 text-xs font-medium ${STATUS_COLORS[status] ?? "bg-tint text-muted border-border-strong"}`}>
-            {status}
-          </span>
-          {target.scope === "Out of Scope" && (
-            <span className="rounded-md border border-rose-500/20 bg-rose-500/8 px-2.5 py-0.5 text-xs font-medium text-rose-400">⚠ Out of scope</span>
-          )}
-          {target.priority !== "None" && (
-            <span className={`rounded-md border px-2.5 py-0.5 text-xs font-medium ${
-              target.priority === "Critical" ? "border-rose-500/20 bg-rose-500/8 text-rose-400" :
-              target.priority === "High" ? "border-orange-500/20 bg-orange-500/8 text-orange-400" :
-              target.priority === "Medium" ? "border-amber-500/20 bg-amber-500/8 text-amber-400" :
-              "border-emerald-500/20 bg-emerald-500/8 text-emerald-400"
-            }`}>{target.priority} priority</span>
-          )}
-        </div>
-        <ReportActions target={target} />
-
-        <div className="rounded-xl border border-border bg-surface p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Pentest workflow</span>
-            <span className="text-[11px] text-muted-dim/60">Click a stage to move this target</span>
-          </div>
-          <div className="flex items-center gap-1">
-            {TARGET_STATUSES.map((stage, i) => {
-              const isPast = i < currentStageIdx;
-              const isCurrent = i === currentStageIdx;
-              return (
-                <button key={stage} type="button" aria-pressed={isCurrent} onClick={() => void moveTo(stage)} className="group flex flex-1 flex-col items-center gap-1.5">
-                  <div className={`h-1 w-full rounded-full transition-all duration-500 ${
-                    isPast ? "bg-accent" :
-                    isCurrent ? "bg-accent hover:bg-accent-dim" :
-                    "bg-tint group-hover:bg-tint-strong"
-                  }`} />
-                  <span className={`text-[11px] leading-tight text-center group-hover:text-foreground ${
-                    isCurrent ? "font-semibold text-accent" : isPast ? "text-muted" : "text-muted-dim"
-                  }`}>{stage}</span>
-                </button>
-              );
-            })}
-          </div>
-          {statusError && <p className="mt-2 text-xs text-rose-300">{statusError}</p>}
+      <div className="card flex flex-wrap items-center justify-between gap-x-6 gap-y-2 p-2">
+        <TabList label="Target sections" items={mainTabs} current={tab} onOpen={openTab} className="grid w-full grid-cols-3 gap-1 sm:flex sm:w-auto sm:flex-wrap" />
+        <div className="flex w-full flex-wrap items-center gap-x-1 border-t border-border pt-2 sm:w-auto sm:border-0 sm:pt-0">
+          <span className="px-3 text-xs text-muted-dim max-sm:pb-1">Tools</span>
+          <TabList label="Tools" items={TOOLS} current={tab} onOpen={openTab} className="flex flex-wrap gap-1" />
         </div>
       </div>
 
-      <div className="flex gap-1 overflow-x-auto border-b border-border">
-        {tabs.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} className={`flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-all whitespace-nowrap ${
-            tab === t.id ? "border-accent text-foreground" : "border-transparent text-muted-dim hover:text-foreground"
-          }`}>
-            <span>{t.icon}</span>
-            {t.label}
-            {t.count !== undefined && t.count > 0 && (
-              <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${
-                tab === t.id ? "bg-accent/15 text-accent" : "bg-tint text-muted-dim"
-              }`}>{t.count.toLocaleString()}</span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {tab === "overview" && (
-        <>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <div className="rounded-xl border border-border bg-surface p-4 transition-all hover:border-border">
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Subdomains</p>
-            <p className="mt-2 text-3xl font-bold">{subdomainCount.toLocaleString()}</p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface p-4 transition-all hover:border-border">
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Hosts</p>
-            <p className="mt-2 text-3xl font-bold">{hostTotal.toLocaleString()}</p>
-            <p className="mt-1 text-[11px] text-muted-dim">{(stats?.live_hosts ?? 0).toLocaleString()} live</p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface p-4 transition-all hover:border-border">
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Findings</p>
-            <p className="mt-2 text-3xl font-bold">{findingTotal.toLocaleString()}</p>
-            <p className="mt-1 text-[11px] text-muted-dim">{(stats?.critical ?? 0).toLocaleString()} critical · {(stats?.high ?? 0).toLocaleString()} high · {(stats?.resolved ?? 0).toLocaleString()} closed</p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface p-4 transition-all hover:border-border">
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Risk score</p>
-            <div className="mt-2 flex items-center gap-2">
-              <span className="text-3xl font-bold">{stats?.risk_score ?? 0}</span>
-              {topRisk && <LikelihoodBadge value={topRisk} />}
-            </div>
-            <div className="mt-2" title="Hosts by risk level"><RiskBar counts={stats?.likelihood ?? {}} compact /></div>
-          </div>
-          {target.description && (
-            <div className="col-span-full rounded-xl border border-border bg-surface p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Scope notes</p>
-              <p className="mt-2 text-sm leading-relaxed">{target.description}</p>
-            </div>
-          )}
-        </div>
-        <VisualHistory rows={screenshots} />
-        </>
-      )}
-
-      {tab === "vm" && (
-        <div className="flex flex-col gap-4">
-          <p className="text-xs text-muted-dim">
-            Automated recon on your Oracle VM — subdomains, DNS, HTTP probe, port scan, CVE match and vuln templates.
-            Active stages run only against authorized scope.
-          </p>
-          <ScopeManager targetId={target.id} entries={scopeEntries} />
-          <ScanLauncher
-            targetId={target.id}
-            domain={target.domain}
-            inScope={target.scope === "In Scope"}
-            scopeEntries={scopeEntries}
-            initialScans={scans}
+      <div role="tabpanel" id="target-panel" aria-labelledby={`tab-${tab}`} className="min-w-0">
+        {tab === "overview" && (
+          <Overview
+            description={target.description} stats={stats} hostTotal={hostTotal} findingTotal={findingTotal}
+            subdomainCount={subdomainCount} screenshots={screenshots} onOpen={openTab}
           />
-          <div>
-            <h3 className="mb-2 text-sm font-semibold">Results</h3>
+        )}
+        {tab === "hosts" && <HostsTab targetId={target.id} hosts={hosts} total={hostTotal} />}
+        {tab === "findings" && <FindingsTab targetId={target.id} hosts={hosts} findings={findings} total={findingTotal} />}
+        {tab === "subdomains" && <SubdomainsTab targetId={target.id} subdomains={subdomains} totalCount={subdomainCount} />}
+        {tab === "notes" && <NotesTab target={target} />}
+
+        {tab === "scans" && (
+          <div className="flex flex-col gap-4">
+            <p className="px-1 text-sm text-muted">
+              Scans run on your Oracle VM: subdomains, DNS, HTTP probe, port scan, CVE match and vulnerability templates.
+              Active stages only run against authorized scope.
+            </p>
+            <ScopeManager targetId={target.id} entries={scopeEntries} />
+            <ScanLauncher
+              targetId={target.id}
+              domain={target.domain}
+              inScope={target.scope === "In Scope"}
+              scopeEntries={scopeEntries}
+              initialScans={scans}
+            />
             <ReconResults subdomains={subdomains} hosts={hosts} findings={findings} />
           </div>
-        </div>
-      )}
+        )}
 
-      {((["assets", "hosts"].includes(tab) && hostTotal > hosts.length) || (tab === "findings" && findingTotal > findings.length)) && (
-        <p className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted">
-          Showing the {(tab === "findings" ? findings : hosts).length.toLocaleString()} riskiest of{" "}
-          {(tab === "findings" ? findingTotal : hostTotal).toLocaleString()}. Reports include all of them
-          {tab === "findings" ? <>, and the <Link href="/findings" className="text-accent hover:underline">findings workbench</Link> can search them.</> : "."}
-        </p>
-      )}
-      {tab === "subdomains" && <SubdomainsTab targetId={target.id} subdomains={subdomains} totalCount={subdomainCount} />}
-      {tab === "assets" && <AssetView target={target} hosts={hosts} findings={findings} scans={scans} />}
-      {tab === "hosts" && <HostsTab targetId={target.id} hosts={hosts} />}
-      {tab === "findings" && <FindingsTab targetId={target.id} hosts={hosts} findings={findings} />}
-      {tab === "shodan" && <ShodanPanel targetId={target.id} targetName={target.name} />}
-      {tab === "cvss" && <CVSSCalculator />}
-      {tab === "notes" && <NotesTab target={target} />}
+        {tab === "assets" && <AssetView target={target} hosts={hosts} hostTotal={hostTotal} findings={findings} scans={scans} />}
+        {tab === "shodan" && <ShodanPanel targetId={target.id} targetName={target.name} />}
+        {tab === "cvss" && <CVSSCalculator />}
 
-      {tab === "security" && (
-        <div className="flex flex-col gap-4">
-          <p className="text-xs text-muted-dim">Web security analysis — checks headers, CORS, WAF, TLS, methods, cookies</p>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {tab === "security" && (
+          <ToolGrid intro="Checks how the site is set up: security headers, CORS, firewall, TLS, HTTP methods and cookies.">
             <SecurityHeadersPanel defaultTarget={webTarget} />
             <CorsPanel defaultTarget={webTarget} />
             <WafPanel defaultTarget={webTarget} />
             <TlsPanel defaultTarget={webTarget} />
             <MethodsPanel defaultTarget={webTarget} />
             <CookiesPanel defaultTarget={webTarget} />
-          </div>
-        </div>
-      )}
+          </ToolGrid>
+        )}
 
-      {tab === "recon" && (
-        <div className="flex flex-col gap-4">
-          <p className="text-xs text-muted-dim">Powered by WhoisXML API</p>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {tab === "recon" && (
+          <ToolGrid intro="Looks up public records about the domain and its first host. Powered by WhoisXML API.">
             <WhoisPanel defaultTarget={targetDomain} />
             <DnsPanel defaultTarget={targetDomain} />
             <SslPanel defaultTarget={targetDomain} />
             <ReputationPanel defaultTarget={targetDomain} />
             <CategorizationPanel defaultTarget={targetDomain} />
             <AvailabilityPanel defaultTarget={targetDomain} />
-            <GeoPanel defaultTarget={hosts[0]?.ip || ""} />
-            <ThreatPanel defaultTarget={hosts[0]?.ip || ""} />
-            <VpnPanel defaultTarget={hosts[0]?.ip || ""} />
+            <GeoPanel defaultTarget={firstIp} />
+            <ThreatPanel defaultTarget={firstIp} />
+            <VpnPanel defaultTarget={firstIp} />
             <EmailPanel />
             <ScreenshotPanel defaultTarget={webTarget} />
-          </div>
-        </div>
-      )}
+          </ToolGrid>
+        )}
 
-      {tab === "infra" && (
-        <div className="flex flex-col gap-4">
-          <p className="text-xs text-muted-dim">Network infrastructure — BGP/ASN, CDN, netblocks, domain history</p>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <BgpPanel defaultTarget={hosts[0]?.ip || ""} />
+        {tab === "infra" && (
+          <ToolGrid intro="Shows the network behind the target: BGP and ASN, CDN, netblocks and domain history.">
+            <BgpPanel defaultTarget={firstIp} />
             <CdnPanel defaultTarget={targetDomain} />
-            <NetblocksPanel defaultTarget={hosts[0]?.ip || ""} />
+            <NetblocksPanel defaultTarget={firstIp} />
             <HistoryPanel defaultTarget={targetDomain} />
-          </div>
-        </div>
-      )}
+          </ToolGrid>
+        )}
+      </div>
     </div>
   );
 }
 
-function AssetView({ target, hosts, findings, scans }: { target: Target; hosts: Host[]; findings: Finding[]; scans: Scan[] }) {
+function TargetHeader({ target, status, statusError, onMove }: {
+  target: Target; status: TargetStatus; statusError: string | null; onMove: (next: TargetStatus) => void;
+}) {
+  const outOfScope = target.scope === "Out of Scope";
   return (
-    <div className="rounded-xl border border-border bg-surface p-5">
-      <div className="pl-1">
-        <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Domain</p>
-        <h2 className="mt-1 text-lg font-semibold">{target.domain ?? target.name}</h2>
-      </div>
-      <div className="mt-5 space-y-3">
-        {hosts.map((host) => {
-          const hostFindings = findings.filter((finding) => finding.host_id === host.id);
-          return (
-            <div key={host.id} className="ml-3 border-l border-border-strong pl-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Link href={`/targets/${target.id}/hosts/${host.id}`} className="font-mono text-sm text-accent hover:underline">
-                  {host.ip}{host.hostname ? ` · ${host.hostname}` : ""}
-                </Link>
-                <span className="text-[11px] text-muted-dim">{hostFindings.length} finding{hostFindings.length === 1 ? "" : "s"}</span>
-              </div>
-              <div className="mt-2 grid gap-2 break-words text-xs text-muted sm:grid-cols-3">
-                <div><p className="text-[11px] uppercase text-muted-dim">Open ports</p><p className="mt-1">{host.open_ports ?? "None recorded"}</p></div>
-                <div><p className="text-[11px] uppercase text-muted-dim">Technologies</p><p className="mt-1">{host.tech?.join(", ") || host.services || "None recorded"}</p></div>
-                <div><p className="text-[11px] uppercase text-muted-dim">Findings</p><p className="mt-1">{hostFindings.slice(0, 3).map((finding) => finding.cve_id ?? finding.title).join(" · ") || "No findings"}</p></div>
-              </div>
+    <Card glow order={0} className="max-sm:p-4 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-x-8 gap-y-5">
+        <div className="flex min-w-0 items-start gap-4">
+          <span className="chip h-12 w-12" role="img" aria-label={target.category} title={target.category}>
+            <Icon name={categoryIcon(target.category)} size={22} />
+          </span>
+          <div className="min-w-0">
+            <h1 className="font-display text-[26px] leading-tight tracking-tight [overflow-wrap:anywhere] sm:text-[32px]">{target.name}</h1>
+            {(target.domain || target.ip_range) && (
+              <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[13px] text-muted [overflow-wrap:anywhere]">
+                {target.domain && <span>{target.domain}</span>}
+                {target.ip_range && <span>{target.ip_range}</span>}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className={`badge ${STATUS_COLORS[status] ?? ""}`}>{status}</span>
+              <span className={`badge ${outOfScope ? "border-danger/45 bg-danger/12 text-danger" : "border-success/40 bg-success/10 text-success"}`}>
+                {outOfScope ? "Out of scope" : "In scope"}
+              </span>
+              {target.priority !== "None" && <span className={`badge ${SEVERITY_CHIP[target.priority]}`}>{target.priority} priority</span>}
+              {target.methodology && <span className="badge">{target.methodology}</span>}
+              {target.owner && <span className="text-xs text-muted">Owner: {target.owner}</span>}
             </div>
-          );
-        })}
-        {!hosts.length && <p className="py-4 text-sm text-muted-dim">No hosts discovered for this domain yet.</p>}
-      </div>
-      <div className="mt-6 border-t border-border pt-4">
-        <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Scan history</p>
-        <div className="mt-2 space-y-2">
-          {scans.map((scan) => <p key={scan.id} className="text-xs text-muted"><LocalTime value={scan.created_at} /> · {scan.input} · {scan.status}</p>)}
-          {!scans.length && <p className="text-xs text-muted-dim">No scans recorded.</p>}
+          </div>
         </div>
+        <ReportActions target={target} />
       </div>
+
+      <div className="mt-6 border-t border-border pt-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 className="text-[13px] font-medium">Pentest workflow</h2>
+          <p className="text-xs text-muted">Click a stage to move this target</p>
+        </div>
+        <StageSteps status={status} onMove={onMove} />
+        {statusError && <p role="alert" className="mt-3 text-xs text-danger">{statusError}</p>}
+      </div>
+    </Card>
+  );
+}
+
+function StageSteps({ status, onMove }: { status: TargetStatus; onMove: (next: TargetStatus) => void }) {
+  const current = TARGET_STATUSES.indexOf(status);
+  return (
+    <ol className="mt-3 flex">
+      {TARGET_STATUSES.map((stage, i) => {
+        const isCurrent = i === current;
+        const finished = i < current || (isCurrent && stage === "Done");
+        return (
+          <li key={stage} className="relative flex-1">
+            {i > 0 && (
+              <span aria-hidden className={`absolute left-[calc(-50%+22px)] right-[calc(50%+22px)] top-[19px] h-0.5 rounded-full ${i <= current ? "bg-accent" : "bg-tint-strong"}`} />
+            )}
+            <button
+              type="button"
+              aria-pressed={isCurrent}
+              onClick={() => onMove(stage)}
+              className="group flex w-full flex-col items-center gap-2 rounded-xl py-1.5"
+            >
+              <span
+                aria-hidden
+                className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-medium transition-colors ${
+                  finished ? "border-accent bg-accent text-on-accent"
+                    : isCurrent ? "border-accent bg-accent/15 text-accent ring-4 ring-accent/15"
+                      : "border-border-strong text-muted group-hover:border-accent group-hover:text-accent"
+                }`}
+              >
+                {finished ? <Icon name="check" size={14} strokeWidth={2.4} /> : i + 1}
+              </span>
+              <span className={`text-center text-xs leading-tight group-hover:text-foreground ${isCurrent ? "font-medium text-foreground" : "text-muted"}`}>{stage}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** One row of tabs. Arrow keys, Home and End move between them; only one tab per row is in the Tab order. */
+function TabList({ label, items, current, onOpen, className }: {
+  label: string; items: TabItem[]; current: Tab; onOpen: (id: Tab) => void; className: string;
+}) {
+  const reachable = items.some((item) => item.id === current) ? current : items[0].id;
+
+  function onKeyDown(event: KeyboardEvent, index: number) {
+    const to = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: items.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    onOpen(items[(to + items.length) % items.length].id);
+  }
+
+  return (
+    <div role="tablist" aria-label={label} className={className}>
+      {items.map((item, index) => {
+        const selected = item.id === current;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            id={`tab-${item.id}`}
+            aria-selected={selected}
+            aria-controls="target-panel"
+            tabIndex={item.id === reachable ? 0 : -1}
+            data-active={selected}
+            onClick={() => onOpen(item.id)}
+            onKeyDown={(event) => onKeyDown(event, index)}
+            className={`seg-item ${item.icon ? "flex items-center justify-center gap-1.5 max-sm:min-h-[54px] max-sm:flex-col max-sm:gap-1 max-sm:rounded-2xl max-sm:px-1 max-sm:text-xs" : ""}`}
+          >
+            {item.icon && <Icon name={item.icon} size={16} />}
+            <span>
+              {item.label}
+              {item.count ? <span className="ml-1.5 text-xs font-normal tabular-nums text-muted">{item.count.toLocaleString()}</span> : null}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Overview({ description, stats, hostTotal, findingTotal, subdomainCount, screenshots, onOpen }: {
+  description: string | null; stats: TargetStats | null; hostTotal: number; findingTotal: number;
+  subdomainCount: number; screenshots: WebScreenshot[]; onOpen: (id: Tab) => void;
+}) {
+  const topRisk = highestLikelihood(stats?.likelihood ?? {});
+  const count = (value: number | undefined) => (value ?? 0).toLocaleString();
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <Stat icon="server" label="Hosts" value={hostTotal} onOpen={() => onOpen("hosts")}>
+          <span className="font-medium text-accent">{count(stats?.live_hosts)}</span> live
+        </Stat>
+        <Stat icon="findings" label="Findings" value={findingTotal} onOpen={() => onOpen("findings")}>
+          <span className="font-medium text-accent">{count(stats?.critical)} critical</span> · {count(stats?.high)} high · {count(stats?.resolved)} closed
+        </Stat>
+        <Stat icon="globe" label="Subdomains" value={subdomainCount} onOpen={() => onOpen("subdomains")}>names found so far</Stat>
+        <Stat icon="gauge" label="Risk score" value={stats?.risk_score ?? 0} badge={topRisk && <LikelihoodBadge value={topRisk} />}>
+          <span className="block pt-1.5" title="Hosts by risk level"><RiskBar counts={stats?.likelihood ?? {}} /></span>
+        </Stat>
+      </div>
+      {description && (
+        <Card>
+          <CardHeader icon="flag" title="Scope notes" />
+          <p className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-relaxed text-muted [overflow-wrap:anywhere]">{description}</p>
+        </Card>
+      )}
+      <VisualHistory rows={screenshots} />
+    </div>
+  );
+}
+
+/** Like the dashboard's StatTile, but the arrow opens a tab on this page. */
+function Stat({ icon, label, value, badge, onOpen, children }: {
+  icon: IconName; label: string; value: number; badge?: ReactNode; onOpen?: () => void; children: ReactNode;
+}) {
+  return (
+    <section className="card flex min-w-0 flex-col justify-between gap-5 p-4 sm:p-5">
+      <div className="flex items-center gap-2 sm:gap-2.5">
+        <span className="chip"><Icon name={icon} size={16} /></span>
+        <h2 className="card-title min-w-0 flex-1 truncate max-sm:text-[15px]">{label}</h2>
+        {onOpen && (
+          <button type="button" onClick={onOpen} aria-label={`Open ${label.toLowerCase()}`} className="btn btn-sm btn-icon max-sm:hidden">
+            <Icon name="arrow-up-right" size={14} />
+          </button>
+        )}
+      </div>
+      <div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="numeral text-[34px] sm:text-[40px]">{value.toLocaleString()}</p>
+          {badge}
+        </div>
+        <div className="mt-2 min-h-4 text-xs text-muted">{children}</div>
+      </div>
+    </section>
+  );
+}
+
+function ToolGrid({ intro, children }: { intro: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="px-1 text-sm text-muted">{intro}</p>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">{children}</div>
+    </div>
+  );
+}
+
+function AssetView({ target, hosts, hostTotal, findings, scans }: { target: Target; hosts: Host[]; hostTotal: number; findings: Finding[]; scans: Scan[] }) {
+  const byHost = Map.groupBy(findings, (finding) => finding.host_id);
+  return (
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader
+          icon="layers"
+          title={<span className="font-mono text-[15px] [overflow-wrap:anywhere]">{target.domain ?? target.name}</span>}
+          sub={hostTotal > hosts.length
+            ? `The ${hosts.length.toLocaleString()} riskiest of ${hostTotal.toLocaleString()} hosts. Reports include all of them.`
+            : "Everything known about each host"}
+        />
+        {hosts.length === 0 ? (
+          <Empty icon="server" className="mt-4" title="No hosts yet">No hosts discovered for this domain yet.</Empty>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[720px] table-fixed text-left text-[13px]">
+              <thead className="text-xs text-muted">
+                <tr className="[&>th]:pb-2 [&>th]:font-normal">
+                  <th scope="col" className="w-[30%]">Host</th>
+                  <th scope="col" className="w-[16%]">Open ports</th>
+                  <th scope="col" className="w-[20%]">Technologies</th>
+                  <th scope="col">Findings</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border border-t border-border">
+                {hosts.map((host) => {
+                  const hostFindings = byHost.get(host.id) ?? [];
+                  return (
+                    <tr key={host.id} className="align-top [&>td]:break-words [&>td]:py-3 [&>td]:pr-4">
+                      <td>
+                        <Link href={`/targets/${target.id}/hosts/${host.id}`} className="block font-mono text-accent hover:underline">
+                          {host.ip}
+                          {host.hostname && <span className="block text-xs text-muted">{host.hostname}</span>}
+                        </Link>
+                      </td>
+                      <td className="font-mono text-xs leading-5 text-muted">{host.open_ports ?? "None recorded"}</td>
+                      <td className="text-muted">{host.tech?.join(", ") || host.services || "None recorded"}</td>
+                      <td>
+                        {hostFindings.length} finding{hostFindings.length === 1 ? "" : "s"}
+                        {hostFindings.length > 0 && (
+                          <span className="block text-xs text-muted">{hostFindings.slice(0, 3).map((finding) => finding.cve_id ?? finding.title).join(" · ")}</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader icon="clock" title="Scan history" sub="The latest 10 scans" />
+        {scans.length === 0 ? (
+          <Empty icon="scan" className="mt-4" title="No scans recorded">Start one in the Scans tab.</Empty>
+        ) : (
+          <ul className="mt-2 divide-y divide-border">
+            {scans.map((scan) => (
+              <li key={scan.id} className="flex items-center gap-3 py-2.5">
+                <ScanStatusIcon status={scan.status} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono text-[13px]">{scan.input}</span>
+                  <span className="block text-xs capitalize text-muted">{scan.status}</span>
+                </span>
+                <span className="shrink-0 text-xs text-muted-dim"><LocalTime value={scan.created_at} /></span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { ActivityFeed } from "@/components/dashboard/ActivityFeed";
 import { CalendarCard } from "@/components/dashboard/CalendarCard";
 import { QueueCard } from "@/components/dashboard/QueueCard";
 import { RecentScans } from "@/components/dashboard/RecentScans";
+import { RefreshStatus } from "@/components/dashboard/RefreshStatus";
 import { RiskMatrix } from "@/components/dashboard/RiskMatrix";
 import { ScanBars } from "@/components/dashboard/ScanBars";
 import { SeverityRing } from "@/components/dashboard/SeverityRing";
@@ -13,7 +14,6 @@ import { StatTile, fmt } from "@/components/dashboard/StatTile";
 import { TopFindings } from "@/components/dashboard/TopFindings";
 import { WorkerCard } from "@/components/dashboard/WorkerCard";
 import { LiveToasts } from "@/components/LiveToasts";
-import { LocalTime } from "@/components/LocalTime";
 import type { DashboardInitial } from "@/lib/dashboardShape";
 import { useDashboard } from "@/lib/useDashboard";
 
@@ -79,9 +79,8 @@ export function DashboardClient({ initial }: { initial: DashboardInitial }) {
       </div>
 
       <ActionDock order={13} refreshing={live.refreshing} onRefresh={live.refresh} />
-      <p className={`text-center text-xs ${live.dataError ? "text-danger" : "text-muted"}`}>
-        {live.dataError ? `Could not refresh: ${live.dataError}` : live.lastUpdated ? <>Updated at <LocalTime value={live.lastUpdated} show="time" /></> : "Updates by itself while scans run"}
-      </p>
+      {/* Phones do not have the dock, so they get its Refresh here. */}
+      <RefreshStatus error={live.dataError} lastUpdated={live.lastUpdated} refreshing={live.refreshing} onRefresh={live.refresh} buttonClass="md:hidden" />
       <LiveToasts toasts={live.toasts} />
     </div>
   );

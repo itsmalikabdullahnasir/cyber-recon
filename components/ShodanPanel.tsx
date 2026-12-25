@@ -1,7 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { SeverityBadge } from "@/components/SeverityBadge";
+import { LookupCard, missingAddress, ResultFor } from "@/components/tools/LookupPanel";
+import { Facts, Note } from "@/components/tools/results";
+import { Icon } from "@/components/ui/Icon";
+import { SEVERITIES, SEVERITY_TEXT } from "@/lib/severity";
 
 interface CVE {
   id: string;
@@ -28,22 +33,6 @@ interface ShodanResult {
   lastUpdate: string;
 }
 
-function SeverityBadge({ sev }: { sev: string | null }) {
-  if (!sev) return null;
-  const s = sev.toLowerCase();
-  const colors: Record<string, string> = {
-    critical: "border-rose-500/30 bg-rose-500/15 text-rose-300",
-    high: "border-orange-500/30 bg-orange-500/15 text-orange-300",
-    medium: "border-amber-500/30 bg-amber-500/15 text-amber-300",
-    low: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
-  };
-  return (
-    <span className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold uppercase ${colors[s] || "border-border-strong bg-tint text-muted"}`}>
-      {sev}
-    </span>
-  );
-}
-
 export function ShodanPanel({
   targetId,
   targetName,
@@ -57,10 +46,11 @@ export function ShodanPanel({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   async function handleScan() {
-    if (!target.trim()) { setError("Enter an IP address"); return; }
-    setError(null); setScanning(true); setResult(null); setSaved(false);
+    if (!target.trim()) { setError(missingAddress("ip")); return; }
+    setError(null); setScanning(true); setResult(null); setSaved(false); setSaveError(null);
 
     try {
       const res = await fetch("/api/shodan", {
@@ -70,10 +60,10 @@ export function ShodanPanel({
       });
 
       const data = await res.json();
-      if (!res.ok) { setError(data.error || "Scan failed"); setScanning(false); return; }
+      if (!res.ok) { setError(data.error || "Shodan did not answer. Try again in a moment."); setScanning(false); return; }
       setResult(data);
     } catch {
-      setError("Network error");
+      setError("Could not reach the app server. Check your connection and try again.");
     }
     setScanning(false);
   }
@@ -81,6 +71,7 @@ export function ShodanPanel({
   async function handleSaveAsHost() {
     if (!result) return;
     setSaving(true);
+    setSaveError(null);
     const supabase = createClient();
 
     const portsStr = result.ports.join(", ");
@@ -112,199 +103,161 @@ export function ShodanPanel({
       last_scanned: new Date().toISOString().split("T")[0],
     });
 
-    if (!error) setSaved(true);
+    if (error) setSaveError(`Could not save the host: ${error.message}`);
+    else setSaved(true);
     setSaving(false);
   }
 
-  const totalCVEs = Object.values(result?.techCVEs || {}).flat().length;
-
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">
-          🔍 Shodan recon — {targetName}
-        </h3>
-        {scanning && (
-          <span className="text-[11px] text-accent animate-pulse">+ NVD CVE lookup running...</span>
-        )}
-      </div>
-
-      <div className="flex gap-2">
-        <input
-          type="text"
-          value={target}
-          onChange={(e) => setTarget(e.target.value)}
-          placeholder="Enter IP address (e.g. 8.8.8.8)"
-          onKeyDown={(e) => e.key === "Enter" && handleScan()}
-          className="flex-1 rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none transition-all focus:border-accent/30"
-        />
-        <button
-          onClick={handleScan}
-          disabled={scanning}
-          className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-on-accent disabled:opacity-50"
-        >
-          {scanning ? (
-            <span className="flex items-center gap-1.5">
-              <svg className="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" opacity="0.3" /><path d="M4 12a8 8 0 018-8" stroke="currentColor" strokeWidth="4" strokeLinecap="round" /></svg>
-              Scanning...
-            </span>
-          ) : "Scan"}
-        </button>
-      </div>
-
-      {error && (
-        <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">
-          {error}
-        </div>
-      )}
-
+    <LookupCard
+      icon="search"
+      title="Shodan"
+      about={`Open ports, services and known CVEs for one IP address of ${targetName}`}
+      kind="ip"
+      target={target}
+      onTarget={setTarget}
+      onRun={() => void handleScan()}
+      busy={scanning}
+      busyText="Asking Shodan, then looking up CVEs in the NVD. This can take half a minute."
+      error={error}
+    >
       {result && (
-        <div className="flex flex-col gap-4 animate-fade-in">
-          {/* Header info */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">IP</p>
-              <p className="mt-1 font-mono text-sm">{result.ip}</p>
-            </div>
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Hostname</p>
-              <p className="mt-1 text-sm">{result.hostname || "—"}</p>
-            </div>
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">OS</p>
-              <p className="mt-1 text-sm">{result.os || "—"}</p>
-            </div>
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Location</p>
-              <p className="mt-1 text-sm">{result.city && result.country ? `${result.city}, ${result.country}` : result.country || "—"}</p>
-            </div>
-          </div>
+        <ResultFor
+          target={result.ip}
+          aside={
+            <button type="button" onClick={() => void handleSaveAsHost()} disabled={saving || saved} className="btn btn-sm shrink-0">
+              <Icon name={saved ? "check" : "plus"} size={14} /> {saving ? "Saving…" : saved ? "Saved to hosts" : "Save as host"}
+            </button>
+          }
+        >
+          {saveError && <p role="alert" className="mt-2 text-xs text-danger">{saveError}</p>}
+          <ShodanResults result={result} />
+        </ResultFor>
+      )}
+    </LookupCard>
+  );
+}
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">ISP</p>
-              <p className="mt-1 text-sm">{result.isp || "—"}</p>
-            </div>
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Organization</p>
-              <p className="mt-1 text-sm">{result.organization || "—"}</p>
-            </div>
-            <div className="rounded-lg bg-inset p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Open ports</p>
-              <p className="mt-1 font-mono text-sm">{result.ports.length}</p>
-            </div>
-          </div>
+function ShodanResults({ result }: { result: ShodanResult }) {
+  const unknown = "Not known";
+  const totalCVEs = Object.values(result.techCVEs).flat().length;
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="grid gap-x-8 lg:grid-cols-2">
+        <Facts
+          rows={[
+            ["IP address", result.ip],
+            ["Hostname", result.hostname || unknown],
+            ["Operating system", result.os || unknown],
+          ]}
+        />
+        <Facts
+          rows={[
+            ["Location", result.city && result.country ? `${result.city}, ${result.country}` : result.country || unknown],
+            ["Provider", result.isp || unknown],
+            ["Organization", result.organization || unknown],
+          ]}
+        />
+      </div>
 
-          {/* Services */}
-          {result.services.length > 0 && (
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim mb-2">Services & Tech Stack</p>
-              <div className="flex flex-col gap-1">
-                {result.services.map((s, i) => {
-                  const techKey = s.version ? `${s.product} ${s.version}` : s.product;
-                  const hasCVEs = s.product && result.techCVEs[techKey];
+      <Block title="Open ports" count={result.ports.length}>
+        {result.ports.length ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {result.ports.map((port) => <span key={port} className="badge px-2.5 font-mono text-xs text-foreground">{port}</span>)}
+          </div>
+        ) : <Note>Shodan has not seen an open port on this address.</Note>}
+      </Block>
+
+      {result.services.length > 0 && (
+        <Block title="Services" count={result.services.length}>
+          <div className="mt-1 overflow-x-auto">
+            <table className="w-full min-w-[620px] text-left text-[13px]">
+              <thead className="text-xs text-muted">
+                <tr className="[&>th]:py-2 [&>th]:pr-4 [&>th]:font-normal">
+                  <th scope="col">Port</th>
+                  <th scope="col">Protocol</th>
+                  <th scope="col">Product</th>
+                  <th scope="col">Version</th>
+                  <th scope="col">Known CVEs</th>
+                  <th scope="col">Banner</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border border-t border-border">
+                {result.services.map((service, i) => {
+                  const cves = service.product ? result.techCVEs[service.version ? `${service.product} ${service.version}` : service.product] : undefined;
                   return (
-                    <div key={i} className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
-                      <span className="font-mono text-sm font-medium text-accent">{s.port}</span>
-                      <span className="text-xs text-muted-dim">{s.protocol}</span>
-                      <span className="text-sm">{s.product || "unknown"}</span>
-                      {s.version && <span className="text-xs text-muted">{s.version}</span>}
-                      {hasCVEs && (
-                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-rose-400">
-                          {result.techCVEs[techKey].length} CVE{result.techCVEs[techKey].length !== 1 ? "s" : ""}
-                        </span>
-                      )}
-                      {s.banner && (
-                        <span className="ml-auto max-w-[200px] truncate font-mono text-[11px] text-muted-dim">
-                          {s.banner}
-                        </span>
-                      )}
-                    </div>
+                    <tr key={i} className="[&>td]:py-2.5 [&>td]:pr-4">
+                      <td className="font-mono text-accent">{service.port}</td>
+                      <td className="text-muted">{service.protocol}</td>
+                      <td>{service.product || <span className="text-muted">Unknown</span>}</td>
+                      <td className="text-muted">{service.version}</td>
+                      <td>{cves && <span className="badge border-danger/45 bg-danger/12 text-danger">{cves.length} CVE{cves.length === 1 ? "" : "s"}</span>}</td>
+                      <td className="max-w-[260px] truncate font-mono text-xs text-muted" title={service.banner || undefined}>{service.banner}</td>
+                    </tr>
                   );
                 })}
-              </div>
-            </div>
-          )}
-
-          {/* Shodan Vulnerabilities */}
-          {result.vulnerabilities.length > 0 && (
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim mb-2">
-                Shodan CVEs ({result.vulnerabilities.length})
-              </p>
-              <div className="flex flex-wrap gap-1">
-                {result.vulnerabilities.slice(0, 20).map((v, i) => (
-                  <a key={i} href={`https://nvd.nist.gov/vuln/detail/${v}`} target="_blank" rel="noopener noreferrer"
-                    className="rounded-md border border-rose-500/20 bg-rose-500/8 px-1.5 py-0.5 font-mono text-[11px] text-rose-400 hover:bg-rose-500/15 hover:border-rose-500/30 transition-all">
-                    {v} ↗
-                  </a>
-                ))}
-                {result.vulnerabilities.length > 20 && (
-                  <span className="px-1.5 py-0.5 text-[11px] text-muted-dim">
-                    +{result.vulnerabilities.length - 20} more
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Tech Stack CVEs from NVD */}
-          {totalCVEs > 0 && (
-            <div className="flex flex-col gap-3">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">
-                🔎 CVEs from tech stack ({totalCVEs} found via NVD)
-              </p>
-              {Object.entries(result.techCVEs).map(([tech, cves]) => (
-                <div key={tech} className="rounded-lg border border-accent/10 bg-accent/[0.03] p-3">
-                  <p className="mb-2 text-xs font-semibold text-accent">{tech}</p>
-                  <div className="flex flex-col gap-1.5">
-                    {cves.map((cve) => (
-                      <div key={cve.id} className="flex items-start gap-2 rounded-md border border-border bg-inset px-3 py-2">
-                        <div className="flex items-center gap-2 shrink-0">
-                          <a href={`https://nvd.nist.gov/vuln/detail/${cve.id}`} target="_blank" rel="noopener noreferrer"
-                            className="font-mono text-xs font-medium text-accent hover:underline">
-                            {cve.id} ↗
-                          </a>
-                          {cve.cvss && (
-                            <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${
-                              cve.cvss >= 9 ? "bg-rose-500/20 text-rose-300" :
-                              cve.cvss >= 7 ? "bg-orange-500/20 text-orange-300" :
-                              cve.cvss >= 4 ? "bg-amber-500/20 text-amber-300" :
-                              "bg-emerald-500/20 text-emerald-300"
-                            }`}>
-                              {cve.cvss}
-                            </span>
-                          )}
-                          <SeverityBadge sev={cve.severity} />
-                        </div>
-                        <p className="mt-1 text-xs text-muted leading-relaxed line-clamp-2">{cve.description}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {totalCVEs === 0 && result.services.some((s) => s.product) && (
-            <div className="rounded-lg border border-border bg-inset px-4 py-3 text-center text-xs text-muted-dim">
-              No CVEs found for discovered tech stack — NVD may have rate limited. Try again later.
-            </div>
-          )}
-
-          {/* Save button */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleSaveAsHost}
-              disabled={saving || saved}
-              className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50"
-            >
-              {saving ? "Saving..." : saved ? "Saved to hosts" : "Save as host"}
-            </button>
-            {saved && <span className="text-xs text-emerald-400">Added to hosts</span>}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </Block>
+      )}
+
+      {result.vulnerabilities.length > 0 && (
+        <Block title="CVEs reported by Shodan" count={result.vulnerabilities.length}>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {result.vulnerabilities.slice(0, 20).map((id, i) => (
+              <a key={i} href={`https://nvd.nist.gov/vuln/detail/${id}`} target="_blank" rel="noopener noreferrer" className="badge min-h-[30px] px-3 font-mono text-xs text-foreground hover:border-accent hover:text-accent">
+                {id} <Icon name="external" size={12} />
+              </a>
+            ))}
+            {result.vulnerabilities.length > 20 && <span className="px-1 text-xs text-muted">{result.vulnerabilities.length - 20} more</span>}
+          </div>
+        </Block>
+      )}
+
+      {totalCVEs > 0 && (
+        <Block title="CVEs that match the services" count={totalCVEs} sub="Found in the NVD by product name and version. Confirm each one before you report it.">
+          {Object.entries(result.techCVEs).map(([tech, cves]) => (
+            <div key={tech} className="mt-4">
+              <h4 className="font-mono text-xs text-accent">{tech}</h4>
+              <ul className="mt-1 divide-y divide-border">
+                {cves.map((cve) => <CveRow key={cve.id} cve={cve} />)}
+              </ul>
+            </div>
+          ))}
+        </Block>
+      )}
+
+      {totalCVEs === 0 && result.services.some((service) => service.product) && (
+        <Note>No CVEs found for these services. The NVD limits how often it can be asked, so try again later to be sure.</Note>
       )}
     </div>
+  );
+}
+
+function Block({ title, count, sub, children }: { title: string; count: number; sub?: string; children: ReactNode }) {
+  return (
+    <section>
+      <h3 className="text-[13px] font-medium">{title} <span className="ml-1 font-normal tabular-nums text-muted">{count}</span></h3>
+      {sub && <p className="mt-0.5 text-xs text-muted">{sub}</p>}
+      {children}
+    </section>
+  );
+}
+
+function CveRow({ cve }: { cve: CVE }) {
+  // The NVD writes severities in capitals.
+  const severity = SEVERITIES.find((name) => name.toLowerCase() === cve.severity?.toLowerCase());
+  return (
+    <li className="py-3">
+      <div className="flex items-center gap-3">
+        <a href={`https://nvd.nist.gov/vuln/detail/${cve.id}`} target="_blank" rel="noopener noreferrer" className="mr-auto inline-flex items-center gap-1.5 font-mono text-[13px] hover:text-accent hover:underline">
+          {cve.id} <Icon name="external" size={12} />
+        </a>
+        {cve.cvss && <span className={`numeral text-lg ${severity ? SEVERITY_TEXT[severity] : ""}`} title="CVSS score">{cve.cvss}</span>}
+        {severity ? <SeverityBadge value={severity} /> : cve.severity && <span className="badge">{cve.severity}</span>}
+      </div>
+      <p className="mt-1 line-clamp-2 max-w-4xl text-xs leading-relaxed text-muted">{cve.description}</p>
+    </li>
   );
 }

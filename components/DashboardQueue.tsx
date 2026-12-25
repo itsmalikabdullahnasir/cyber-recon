@@ -1,15 +1,23 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import type { Scan } from "@/lib/types";
-import { createClient } from "@/lib/supabase/client";
-import { LocalTime, useHydrated } from "@/components/LocalTime";
+import { LocalTime, TimeAgo, useHydrated } from "@/components/LocalTime";
+import { MODE_LABEL, StateBadge, scanDuration, scanState } from "@/components/ScanBadges";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 import { STAGE_LABELS } from "@/lib/stages";
+import { createClient } from "@/lib/supabase/client";
+import type { Scan } from "@/lib/types";
+import { useWorkerHealth, type WorkerHealth } from "@/lib/useWorkerHealth";
 
 type Queue = { queued: number; running: number; done: number; failed: number };
 type BulkAction = "cancel" | "retry" | "clear";
 type QueueFilter = "active" | "all" | "queued" | "running" | "done" | "failed";
-type WorkerState = { ok: boolean; pending?: number | null; latencyMs?: number; error?: string };
+
+const FILTER_WORD: Record<QueueFilter, string> = {
+  active: "active ", all: "", queued: "waiting ", running: "running ", done: "finished ", failed: "failed ",
+};
 
 function durationMinutes(scan: Scan): number | null {
   if (!scan.started_at || !scan.finished_at) return null;
@@ -21,6 +29,11 @@ function formatAge(seconds: number) {
   return seconds < 120 ? `${seconds}s` : seconds < 7200 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h`;
 }
 
+function formatMinutes(minutes: number) {
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+/** Every scan in line, with the controls for the line as a whole. */
 export function DashboardQueue({
   queue,
   scans,
@@ -30,36 +43,15 @@ export function DashboardQueue({
   scans: Scan[];
   onRefresh: () => void;
 }) {
+  const worker = useWorkerHealth();
   const [filter, setFilter] = useState<QueueFilter>("active");
   const [visibleLimit, setVisibleLimit] = useState(25);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [worker, setWorker] = useState<WorkerState | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [confirming, setConfirming] = useState<{ action: BulkAction; count: number } | null>(null);
   const hydrated = useHydrated();
   const [showWorkerHelp, setShowWorkerHelp] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const check = async () => {
-      try {
-        const response = await fetch("/api/worker-health", { cache: "no-store" });
-        const data = (await response.json()) as WorkerState;
-        if (active) setWorker(data);
-      } catch {
-        if (active) setWorker({ ok: false, error: "Health check failed" });
-      }
-    };
-    void check();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void check();
-    }, 60000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
 
   // Only tick while a scan is running, to keep the heartbeat age current.
   useEffect(() => {
@@ -198,307 +190,269 @@ export function DashboardQueue({
   }
 
   return (
-    <section className="card p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="mt-1 text-lg font-semibold">Queue and worker</h3>
-          <p className="mt-1 text-xs text-muted-dim">
-            {queue.queued > 0
-              ? `Estimated queue drain: about ${
-                  estimate >= 60 ? `${Math.floor(estimate / 60)}h ${estimate % 60}m` : `${estimate}m`
-                } based on recent throughput.`
-              : "Nothing is waiting."}
-          </p>
-        </div>
+    <Card>
+      <CardHeader
+        icon="layers"
+        title="Queue"
+        sub={queue.queued > 0 ? `About ${formatMinutes(estimate)} until it is empty, going by recent scans` : "Nothing is waiting"}
+        action={
+          <>
+            <button type="button" disabled={busy || queue.failed === 0} onClick={() => void askAction("retry")} className="btn btn-sm">
+              <Icon name="refresh" size={13} /> Retry recent failures
+            </button>
+            <button type="button" disabled={busy || queue.queued === 0} onClick={() => void askAction("cancel")} className="btn btn-sm btn-danger">
+              Cancel waiting scans
+            </button>
+            <button type="button" disabled={busy} onClick={() => void askAction("clear")} className="btn btn-sm btn-danger">
+              Clear old scans
+            </button>
+          </>
+        }
+      />
 
-        {/* Worker Status Indicator */}
-        <div className="flex flex-col items-end gap-1.5">
-          <div
-            className={`rounded-lg border px-3 py-2 text-xs flex items-center gap-2 ${
-              worker?.ok
-                ? "border-emerald-500/20 bg-emerald-500/5 text-emerald-300"
-                : worker === null
-                  ? "border-border-strong bg-tint text-muted-dim"
-                  : "border-rose-500/25 bg-rose-500/5 text-rose-300"
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                worker?.ok ? "bg-emerald-400" : "bg-rose-400 animate-pulse"
-              }`}
-            />
-            <span className="font-semibold">
-              {worker?.ok ? "Worker Online" : worker === null ? "Checking..." : "Worker Offline"}
-            </span>
-            {worker?.ok ? (
-              <span className="text-muted-dim">
-                {worker.latencyMs ?? "—"}ms ·{" "}
-                {heartbeatAge === null ? "idle" : `last sign of life ${formatAge(heartbeatAge)} ago`}
-              </span>
-            ) : (
-              <span className="text-rose-200">{worker?.error ?? "Scans will queue until reconnect"}</span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowWorkerHelp(!showWorkerHelp)}
-            className="text-[11px] text-muted hover:text-accent underline"
-          >
-            {showWorkerHelp ? "Hide restart steps" : "Worker restart steps"}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy || queue.queued === 0}
-            onClick={() => void askAction("cancel")}
-            className="rounded-md border border-rose-500/30 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
-          >
-            Cancel queued
-          </button>
-          <button
-            type="button"
-            disabled={busy || queue.failed === 0}
-            onClick={() => void askAction("retry")}
-            className="rounded-md border border-amber-500/30 px-2.5 py-1.5 text-xs text-amber-300 hover:bg-amber-500/10 disabled:opacity-40"
-          >
-            Retry recent failures
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void askAction("clear")}
-            className="rounded-md border border-border-strong px-2.5 py-1.5 text-xs text-muted hover:text-foreground disabled:opacity-40"
-          >
-            Clear old scans
-          </button>
-        </div>
-      </div>
-
-      {/* Worker Restart Instructions Banner */}
-      {showWorkerHelp && (
-        <div className="mt-4 rounded-xl border border-border-strong bg-inset p-4 text-xs font-mono text-muted">
-          <p className="font-sans font-semibold text-foreground">Worker Host Troubleshooting &amp; Reconnection:</p>
-          <p className="mt-1 font-sans text-muted-dim">
-            If the worker VM went offline or scans are not progressing, SSH into your scanning host and run:
-          </p>
-          <pre className="mt-2 rounded bg-inset p-2.5 text-xs text-emerald-300">
-{`# 1. Check systemd service status
-sudo systemctl status recon-worker
-
-# 2. Restart the worker daemon
-sudo systemctl restart recon-worker
-
-# 3. Follow real-time worker logs
-sudo journalctl -u recon-worker -f`}
-          </pre>
-        </div>
-      )}
-
-      {/* Filter Tabs */}
-      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-6">
-        {(
-          [
-            ["active", "Active", queue.queued + queue.running],
-            ["all", "All", queue.queued + queue.running + queue.done + queue.failed],
-            ["queued", "Queued", queue.queued],
-            ["running", "Running", queue.running],
-            ["done", "Completed", queue.done],
-            ["failed", "Failed", queue.failed],
-          ] as const
-        ).map(([key, label, value]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => {
-              setFilter(key);
-              setVisibleLimit(25);
-            }}
-            className={`rounded-lg border px-3 py-2 text-left transition-colors ${
-              filter === key
-                ? "border-accent/40 bg-accent/10"
-                : "border-border bg-inset hover:border-border-strong"
-            }`}
-          >
-            <p className="text-[11px] uppercase tracking-widest text-muted-dim">{label}</p>
-            <p className="mt-1 text-lg font-bold">{value.toLocaleString()}</p>
-          </button>
-        ))}
-      </div>
-
-      {message && <p role="status" className="mt-3 text-xs text-accent">{message}</p>}
+      {message && <p role="status" className="mt-4 text-[13px] text-accent">{message}</p>}
 
       {confirming && (
-        <div role="alertdialog" aria-label="Confirm" className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 text-xs">
+        <div
+          role="alertdialog"
+          aria-label="Confirm"
+          className={`mt-4 flex flex-wrap items-center gap-3 rounded-2xl border p-3.5 text-[13px] ${confirming.action === "retry" ? "border-border-strong bg-tint" : "border-danger/35 bg-danger/10"}`}
+        >
           <p className="min-w-[220px] flex-1">
-            {confirming.action === "cancel" && <>Cancel <strong>{confirming.count.toLocaleString()}</strong> waiting scan(s)?</>}
-            {confirming.action === "retry" && <>Run <strong>{confirming.count.toLocaleString()}</strong> recently failed scan(s) again? Full scans actively probe their targets.</>}
-            {confirming.action === "clear" && <>Permanently delete <strong>{confirming.count.toLocaleString()}</strong> finished scan(s) older than 7 days, with their logs? Hosts and findings are kept. This cannot be undone.</>}
+            {confirming.action === "cancel" && <>Cancel <strong>{confirming.count.toLocaleString()}</strong> waiting scan{confirming.count === 1 ? "" : "s"}?</>}
+            {confirming.action === "retry" && <>Run <strong>{confirming.count.toLocaleString()}</strong> recently failed scan{confirming.count === 1 ? "" : "s"} again? Full scans actively probe their targets.</>}
+            {confirming.action === "clear" && <>Permanently delete <strong>{confirming.count.toLocaleString()}</strong> finished scan{confirming.count === 1 ? "" : "s"} older than 7 days, with their logs? Hosts and findings are kept. This cannot be undone.</>}
           </p>
-          <button type="button" autoFocus onClick={() => setConfirming(null)} className="rounded-md border border-border-strong px-3 py-1.5 text-muted hover:text-foreground">Keep</button>
-          <button type="button" disabled={busy} onClick={() => void runAction(confirming.action)} className="rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-40">
-            {confirming.action === "cancel" ? "Cancel scans" : confirming.action === "retry" ? "Run again" : "Delete scans"}
-          </button>
+          <div className="flex gap-2">
+            <button type="button" autoFocus onClick={() => setConfirming(null)} className="btn">Keep</button>
+            <button type="button" disabled={busy} onClick={() => void runAction(confirming.action)} className={`btn ${confirming.action === "retry" ? "btn-accent" : "btn-danger"}`}>
+              {confirming.action === "cancel" ? "Cancel scans" : confirming.action === "retry" ? "Run again" : "Delete scans"}
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Scans Table */}
-      {visible.length > 0 && (
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="seg" role="group" aria-label="Filter the queue">
+          {(
+            [
+              ["active", "Active", queue.queued + queue.running],
+              ["all", "All", queue.queued + queue.running + queue.done + queue.failed],
+              ["queued", "Waiting", queue.queued],
+              ["running", "Running", queue.running],
+              ["done", "Finished", queue.done],
+              ["failed", "Failed", queue.failed],
+            ] as const
+          ).map(([key, label, value]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={filter === key}
+              data-active={filter === key}
+              onClick={() => {
+                setFilter(key);
+                setVisibleLimit(25);
+              }}
+              className="seg-item"
+            >
+              {label} <span className="ml-1 text-xs font-normal tabular-nums text-muted">{value.toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+        <WorkerLine worker={worker} heartbeatAge={heartbeatAge} helpOpen={showWorkerHelp} onToggleHelp={() => setShowWorkerHelp(!showWorkerHelp)} />
+      </div>
+
+      {showWorkerHelp && <WorkerHelp />}
+
+      {visible.length > 0 ? (
         <>
-        <p className="mt-4 text-[11px] text-muted-dim">
-          Showing {Math.min(visibleLimit, visible.length)} of {visible.length} loaded scans. Counts above include all scans.
-        </p>
-        <div className="mt-2 overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="text-[11px] uppercase tracking-widest text-muted-dim">
-              <tr>
-                <th className="pb-2.5">Target</th>
-                <th className="pb-2.5">Status</th>
-                <th className="pb-2.5">Position / ETA</th>
-                <th className="pb-2.5">Priority</th>
-                <th className="pb-2.5">Retries</th>
-                <th className="pb-2.5">Pipeline Diagnostics</th>
-                <th className="pb-2.5">Created</th>
-                <th className="pb-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.slice(0, visibleLimit).map((scan) => {
-                const pos = queuedPosition.get(scan.id);
-                const isRunning = scan.status === "running";
-                const isQueued = scan.status === "queued";
-                const isFailed = scan.status === "failed";
-                const age = heartbeatOf(scan);
-                const scanStalled = age !== null && age > 90;
-
-                return (
-                  <tr key={scan.id} className="border-t border-border hover:bg-tint">
-                    <td className="py-2.5 font-mono">
-                      <a
-                        href={`/scans/${scan.id}`}
-                        onClick={(event) => event.stopPropagation()}
-                        className="font-medium text-foreground hover:text-accent hover:underline"
-                      >
-                        {scan.input}
-                      </a>
-                      <span className="ml-2 text-[11px] text-muted-dim uppercase tracking-wider">
-                        ({scan.mode})
-                      </span>
-                    </td>
-                    <td className="py-2.5">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[11px] uppercase font-bold tracking-wider ${
-                          isRunning
-                            ? "bg-amber-500/20 text-amber-300"
-                            : scan.status === "done"
-                              ? "bg-emerald-500/20 text-emerald-300"
-                              : isFailed
-                                ? "bg-rose-500/20 text-rose-300"
-                                : "bg-blue-500/20 text-blue-300"
-                        }`}
-                      >
-                        {scan.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 text-muted-dim">
-                      {isQueued && pos !== undefined ? (
-                        <span>
-                          <strong className="text-foreground">#{pos}</strong> (ETA ~
-                          {Math.max(1, Math.round((pos * averageDuration) / 2))}m)
-                        </span>
-                      ) : isQueued ? (
-                        <span>Position unavailable</span>
-                      ) : isRunning ? (
-                        <span className="text-amber-300 font-medium">In Progress</span>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="py-2.5">
-                      {isQueued ? (
-                        <select
-                          value={scan.priority ?? 0}
-                          disabled={busy}
-                          onChange={(event) => void setPriority(scan.id, event.target.value)}
-                          className="rounded border border-border-strong bg-inset px-1.5 py-0.5 text-xs"
-                          title="Higher priority runs earlier in queue"
-                        >
-                          <option value="0">0 (Normal)</option>
-                          <option value="25">25 (Medium)</option>
-                          <option value="50">50 (High)</option>
-                          <option value="75">75 (Urgent)</option>
-                          <option value="100">100 (Immediate)</option>
-                        </select>
-                      ) : (
-                        <span className="text-muted-dim">{scan.priority ?? 0}</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 text-muted-dim">
-                      {scan.retry_count ?? 0}/{scan.max_retries ?? 3}
-                    </td>
-                    <td className="py-2.5">
-                      {scanStalled ? (
-                        <span className="text-rose-400 font-semibold" title="The worker has stopped reporting on this scan">
-                          ⚠ Stalled for {formatAge(age)}
-                        </span>
-                      ) : isQueued && !worker?.ok ? (
-                        <span className="text-amber-300" title="Worker is offline">
-                          ⏸ Waiting (Worker Offline)
-                        </span>
-                      ) : (
-                        <span className="text-muted-dim">
-                          {scan.stage ? STAGE_LABELS[scan.stage] ?? scan.stage : isFailed ? (scan.error ?? "failed") : "queued"}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 text-muted-dim">
-                      <LocalTime value={scan.created_at} />
-                    </td>
-                    <td className="py-2.5 text-right">
-                      {isQueued || isRunning ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void cancelIndividualScan(scan.id)}
-                          className="rounded border border-rose-500/20 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/10"
-                        >
-                          Cancel
-                        </button>
-                      ) : isFailed && (scan.retry_count ?? 0) < (scan.max_retries ?? 3) ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void retryIndividualScan(scan.id)}
-                          className="rounded border border-amber-500/20 px-2 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/10"
-                        >
-                          Retry
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        {visible.length > visibleLimit && (
-          <button
-            type="button"
-            onClick={() => setVisibleLimit((count) => count + 25)}
-            className="btn mx-auto mt-3 flex"
-          >
-            Show {Math.min(25, visible.length - visibleLimit)} more
-          </button>
-        )}
+          <div className="mt-4 overflow-x-auto">
+            <table className="block w-full text-left text-[13px] lg:table">
+              <thead className="hidden text-xs text-muted lg:table-header-group">
+                <tr>
+                  <th className="pb-2 pr-4 font-normal">Scan</th>
+                  <th className="pb-2 pr-4 font-normal">Status</th>
+                  <th className="pb-2 pr-4 font-normal">Progress</th>
+                  <th className="pb-2 pr-4 font-normal">Priority</th>
+                  <th className="hidden pb-2 pr-4 font-normal xl:table-cell">Retries</th>
+                  <th className="pb-2 pr-4 font-normal">Added</th>
+                  <th className="pb-2 font-normal"><span className="sr-only">Action</span></th>
+                </tr>
+              </thead>
+              <tbody className="block lg:table-row-group">
+                {visible.slice(0, visibleLimit).map((scan) => (
+                  <QueueRow
+                    key={scan.id}
+                    scan={scan}
+                    position={queuedPosition.get(scan.id)}
+                    averageDuration={averageDuration}
+                    heartbeatAge={heartbeatOf(scan)}
+                    workerOffline={worker?.ok === false}
+                    busy={busy}
+                    onPriority={(value) => void setPriority(scan.id, value)}
+                    onCancel={() => void cancelIndividualScan(scan.id)}
+                    onRetry={() => void retryIndividualScan(scan.id)}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-xs text-muted">
+            Showing {Math.min(visibleLimit, visible.length)} of {visible.length} loaded scans. The counts above include every scan.
+          </p>
+          {visible.length > visibleLimit && (
+            <button type="button" onClick={() => setVisibleLimit((count) => count + 25)} className="btn mx-auto mt-3 flex">
+              Show {Math.min(25, visible.length - visibleLimit)} more
+            </button>
+          )}
         </>
+      ) : (
+        <Empty icon="queue" className="mt-4" title={`No ${FILTER_WORD[filter]}scans in the loaded list`}>
+          {(filter === "active" || filter === "queued") && queue.queued > 0 && "Older waiting scans may be outside the recent list."}
+        </Empty>
       )}
-      {visible.length === 0 && (
-        <p className="mt-4 rounded-lg border border-dashed border-border-strong px-4 py-6 text-center text-xs text-muted-dim">
-          No {filter === "active" ? "active " : filter === "all" ? "" : `${filter} `}scans in the loaded list.
-          {(filter === "active" || filter === "queued") && queue.queued > 0 && " Older queued scans may be outside the recent list."}
-        </p>
-      )}
-    </section>
+    </Card>
   );
+}
+
+/** Whether the scanning server answers, and when a running scan last reported. */
+function WorkerLine({ worker, heartbeatAge, helpOpen, onToggleHelp }: { worker: WorkerHealth | null; heartbeatAge: number | null; helpOpen: boolean; onToggleHelp: () => void }) {
+  const offline = worker?.ok === false;
+  return (
+    <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${offline ? "w-full rounded-2xl border border-danger/35 bg-danger/10 py-2 pl-3.5 pr-2" : ""}`}>
+      <span className={`flex items-center gap-2 font-medium ${offline ? "text-danger" : ""}`}>
+        <span className={`h-2 w-2 rounded-full ${worker?.ok ? "bg-success" : offline ? "bg-danger" : "bg-muted-dim"}`} />
+        {worker?.ok ? "Worker online" : offline ? "Worker offline" : "Checking the worker"}
+      </span>
+      {worker?.ok && (
+        <span className="text-muted">
+          {worker.latencyMs ?? "—"} ms · {heartbeatAge === null ? "idle" : `last sign of life ${formatAge(heartbeatAge)} ago`}
+        </span>
+      )}
+      {offline && <span>{worker?.error ?? "Scans wait until it is back"}</span>}
+      <button type="button" aria-expanded={helpOpen} onClick={onToggleHelp} className={`btn btn-sm btn-ghost ${offline ? "ml-auto" : "-mr-2"}`}>
+        Restart steps <Icon name="chevron-down" size={13} className={`transition-transform ${helpOpen ? "rotate-180" : ""}`} />
+      </button>
+    </div>
+  );
+}
+
+function WorkerHelp() {
+  return (
+    <div className="tile mt-3 p-4 text-[13px]">
+      <p className="font-medium">Restart the worker</p>
+      <p className="mt-1 text-xs text-muted">If the worker is offline or scans do not move, sign in to the scanning server over SSH and run:</p>
+      <pre className="mt-3 overflow-x-auto rounded-xl bg-tint p-3 font-mono text-xs leading-relaxed">
+{`# 1. Check the service
+sudo systemctl status recon-worker
+
+# 2. Restart it
+sudo systemctl restart recon-worker
+
+# 3. Follow its log
+sudo journalctl -u recon-worker -f`}
+      </pre>
+    </div>
+  );
+}
+
+/** A table row on wide screens, a stacked row on small ones. */
+function QueueRow({
+  scan, position, averageDuration, heartbeatAge, workerOffline, busy, onPriority, onCancel, onRetry,
+}: {
+  scan: Scan; position: number | undefined; averageDuration: number; heartbeatAge: number | null; workerOffline: boolean; busy: boolean;
+  onPriority: (value: string) => void; onCancel: () => void; onRetry: () => void;
+}) {
+  const queued = scan.status === "queued";
+  const retries = `${scan.retry_count ?? 0} of ${scan.max_retries ?? 3}`;
+  const cell = "lg:py-2.5 lg:pr-4";
+  return (
+    <tr className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-t border-border py-3 transition-colors lg:table-row lg:hover:bg-tint">
+      <td className={`${cell} lg:w-full lg:max-w-0 xl:w-2/5`}>
+        <Link href={`/scans/${scan.id}`} title={scan.input} className="block truncate font-mono font-medium hover:text-accent hover:underline">{scan.input}</Link>
+        <span className="block truncate text-xs text-muted">
+          {MODE_LABEL[scan.mode] ?? scan.mode}
+          <span className="lg:hidden"> · <TimeAgo value={scan.created_at} /></span>
+          <span className="xl:hidden"> · {retries} retries</span>
+          {!queued && (scan.priority ?? 0) > 0 && <span className="lg:hidden"> · priority {scan.priority}</span>}
+        </span>
+      </td>
+      <td className={`${cell} justify-self-end`}><StateBadge state={scanState(scan)} /></td>
+      <td className={`${cell} ${queued ? "col-span-2" : "row-start-2"} min-w-0 text-xs lg:min-w-44`}>
+        <Progress scan={scan} position={position} averageDuration={averageDuration} heartbeatAge={heartbeatAge} workerOffline={workerOffline} />
+      </td>
+      <td className={`${cell} ${queued ? "" : "hidden lg:table-cell"}`}>
+        {queued ? (
+          <label className="flex items-center gap-2 text-xs text-muted">
+            <span className="lg:sr-only">Priority</span>
+            <select
+              value={scan.priority ?? 0}
+              disabled={busy}
+              onChange={(event) => onPriority(event.target.value)}
+              className="field field-sm w-auto text-xs"
+              title="Higher priority runs earlier in the queue"
+            >
+              <option value="0">0 (Normal)</option>
+              <option value="25">25 (Medium)</option>
+              <option value="50">50 (High)</option>
+              <option value="75">75 (Urgent)</option>
+              <option value="100">100 (Immediate)</option>
+            </select>
+          </label>
+        ) : (
+          <span className="text-muted">{scan.priority ?? 0}</span>
+        )}
+      </td>
+      <td className={`${cell} hidden whitespace-nowrap text-muted xl:table-cell`}>{retries}</td>
+      <td className={`${cell} hidden whitespace-nowrap text-xs text-muted lg:table-cell`}>
+        <span className="xl:hidden"><TimeAgo value={scan.created_at} /></span>
+        <span className="hidden xl:inline"><LocalTime value={scan.created_at} /></span>
+      </td>
+      <td className={`${queued ? "row-start-3" : "row-start-2"} col-start-2 justify-self-end text-right lg:py-2.5`}>
+        {queued || scan.status === "running" ? (
+          <button type="button" disabled={busy} onClick={onCancel} aria-label={`Cancel the scan of ${scan.input}`} className="btn btn-sm">Cancel</button>
+        ) : scan.status === "failed" && (scan.retry_count ?? 0) < (scan.max_retries ?? 3) ? (
+          <button type="button" disabled={busy} onClick={onRetry} aria-label={`Retry the scan of ${scan.input}`} className="btn btn-sm">Retry</button>
+        ) : null}
+      </td>
+    </tr>
+  );
+}
+
+/** Place in line, current step, or how it ended, with anything wrong underneath. */
+function Progress({ scan, position, averageDuration, heartbeatAge, workerOffline }: {
+  scan: Scan; position: number | undefined; averageDuration: number; heartbeatAge: number | null; workerOffline: boolean;
+}) {
+  const stage = scan.stage && scan.stage !== "done" ? STAGE_LABELS[scan.stage] ?? scan.stage : null;
+  if (scan.status === "queued") {
+    return (
+      <span className="text-muted">
+        {position === undefined ? "Position unknown" : <strong className="font-medium text-foreground">#{position}</strong>}
+        {workerOffline
+          ? <span className="text-warning"> · worker is offline</span>
+          // The worker runs two scans at once.
+          : position !== undefined && ` · starts in about ${formatMinutes(Math.max(1, Math.round((position * averageDuration) / 2)))}`}
+      </span>
+    );
+  }
+  if (scan.status === "running") {
+    return (
+      <>
+        {stage ?? "Starting"}
+        {heartbeatAge !== null && heartbeatAge > 90 && (
+          <span className="block text-danger" title="The worker has stopped reporting on this scan">Stalled for {formatAge(heartbeatAge)}</span>
+        )}
+      </>
+    );
+  }
+  if (scan.status === "failed") {
+    return (
+      <>
+        {stage && <span className="block text-muted">Stopped at {stage}</span>}
+        <span className="block max-w-72 truncate" title={scan.error ?? undefined}>{scan.error ?? "No reason was recorded"}</span>
+      </>
+    );
+  }
+  const duration = scanDuration(scan);
+  return <span className="text-muted">{duration ? `Took ${duration}` : "—"}</span>;
 }

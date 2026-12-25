@@ -4,6 +4,14 @@ import { useEffect, useState } from "react";
 import type { Scan, ScopeEntry } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 import { ScanRow } from "@/components/ScanRow";
+import { Card, CardHeader } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
+import { STAGE_LABELS } from "@/lib/stages";
+
+const MODES = [
+  { id: "passive", label: "Passive scan", about: "Read-only: subdomains, DNS, web probe, technologies and known CVEs by version. Safe on any target." },
+  { id: "full", label: "Full scan (active)", about: "Everything in passive, plus port scan, directory search and vulnerability templates. It actively tests the target." },
+] as const;
 
 export function ScanLauncher({
   targetId,
@@ -20,6 +28,7 @@ export function ScanLauncher({
 }) {
   const [scans, setScans] = useState<Scan[]>(initialScans);
   const [override, setOverride] = useState("");
+  const [mode, setMode] = useState<"passive" | "full">("passive");
   const [launching, setLaunching] = useState<null | "passive" | "full">(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,56 +90,86 @@ export function ScanLauncher({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="rounded-xl border border-border bg-surface p-4">
-        <h3 className="text-sm font-semibold">Run recon on the VM</h3>
-        <p className="mt-0.5 text-xs text-muted-dim">
-          The scan runs on your Oracle recon box and streams results back here.
-        </p>
-
-        <input
-          value={override}
-          onChange={(e) => setOverride(e.target.value)}
-          placeholder={domain || "domain or public IP to scan"}
-          className="mt-3 w-full rounded-lg border border-border-strong bg-inset px-3 py-2 font-mono text-sm"
-        />
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            onClick={() => launch("passive")}
-            disabled={launching !== null || !!activeScan}
-            className="rounded-lg border border-accent/30 bg-accent/15 px-3 py-2 text-xs font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-40"
-          >
-            {launching === "passive" ? "Starting…" : "Passive scan"}
-          </button>
-          <button
-            onClick={() => launch("full")}
-            disabled={launching !== null || !!activeScan || !canFull}
-            title={canFull ? "" : "Mark the target In Scope and add scope entries to enable active scanning"}
-            className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/20 disabled:opacity-40"
-          >
-            {launching === "full" ? "Starting…" : "Full scan (active)"}
-          </button>
-          {activeScan && (
-            <span className="flex items-center gap-1.5 text-xs text-amber-400">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-              {activeScan.status === "queued" ? "Queued…" : `Running: ${activeScan.stage ?? "starting"}`}
+      <Card>
+        <CardHeader
+          icon="scan"
+          title="Run recon on the VM"
+          sub="The scan runs on your Oracle recon box and streams results back here."
+          action={activeScan && (
+            <span role="status" className="badge gap-2.5 border-warning/40 bg-warning/10 px-3 py-1 text-xs text-warning">
+              <span className="pulse-dot h-1.5 w-1.5 rounded-full bg-warning text-warning" />
+              {activeScan.status === "queued" ? "Queued" : `Running: ${activeScan.stage ? STAGE_LABELS[activeScan.stage] ?? activeScan.stage : "starting"}`}
             </span>
           )}
+        />
+
+        <label className="mt-5 block">
+          <span className="text-xs text-muted">Domain or public IP to scan</span>
+          <input
+            value={override}
+            onChange={(e) => setOverride(e.target.value)}
+            placeholder={domain || "example.com"}
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            className="field mt-1.5 font-mono"
+          />
+          <span className="mt-1.5 block text-xs text-muted">
+            {domain ? <>Leave empty to scan <span className="font-mono text-foreground">{domain}</span>.</> : "This target has no domain saved, so enter one here."}
+          </span>
+        </label>
+
+        <fieldset className="mt-5">
+          <legend className="text-xs text-muted">Type of scan</legend>
+          <div className="mt-1.5 grid gap-3 sm:grid-cols-2">
+            {MODES.map((item) => {
+              const blocked = item.id === "full" && !canFull;
+              return (
+                <label
+                  key={item.id}
+                  className={`tile flex gap-3 p-4 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent ${
+                    blocked ? "cursor-not-allowed" : "tile-hover cursor-pointer has-checked:border-accent has-checked:bg-accent/10"
+                  }`}
+                >
+                  <input type="radio" name="scan-mode" value={item.id} checked={mode === item.id} disabled={blocked} onChange={() => setMode(item.id)} className="mt-0.5 h-4 w-4 shrink-0 outline-none" />
+                  <span className="min-w-0">
+                    <span className={`block text-sm font-medium ${blocked ? "text-muted" : ""}`}>{item.label}</span>
+                    <span className="mt-1 block text-xs text-muted">{item.about}</span>
+                    {blocked && (
+                      <span className="mt-2 flex gap-1.5 text-xs text-warning">
+                        <Icon name="lock" size={14} /> Needs the target marked In Scope and at least one scope entry in the allowlist.
+                      </span>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button
+            type="button"
+            onClick={() => void launch(mode)}
+            disabled={launching !== null || !!activeScan || (mode === "full" && !canFull)}
+            className="btn btn-accent"
+          >
+            <Icon name="play" size={14} /> {launching ? "Starting…" : mode === "full" ? "Start full scan" : "Start passive scan"}
+          </button>
+          {activeScan && <p className="text-xs text-muted">Wait for the current scan to end, or stop it below.</p>}
         </div>
-        {!canFull && (
-          <p className="mt-2 text-xs text-muted-dim">
-            Active scan needs the target marked <span className="text-foreground">In Scope</span> and at least one scope entry.
-          </p>
-        )}
-        {error && <p className="mt-2 text-xs text-danger">{error}</p>}
-      </div>
+        {error && <p role="alert" className="mt-3 rounded-xl border border-danger/35 bg-danger/10 px-3 py-2 text-[13px] text-danger [overflow-wrap:anywhere]">{error}</p>}
+      </Card>
 
       {scans.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {scans.map((scan) => (
-            <ScanRow key={scan.id} scan={scan} />
-          ))}
-        </div>
+        <Card>
+          <CardHeader icon="queue" title="Scans of this target" sub="The latest 10, updated while they run" />
+          <div className="mt-5 grid items-start gap-3 xl:grid-cols-2">
+            {scans.map((scan) => (
+              <ScanRow key={scan.id} scan={scan} />
+            ))}
+          </div>
+        </Card>
       )}
     </div>
   );

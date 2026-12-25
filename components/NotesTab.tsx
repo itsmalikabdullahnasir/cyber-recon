@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Card, CardHeader } from "@/components/ui/Card";
 import type { Target } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 
@@ -31,27 +32,27 @@ export function NotesTab({ target }: { target: Target }) {
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-muted-dim">Notes and documentation</p>
-        <div className="flex items-center gap-2">
-          {saved && <span className="text-xs text-emerald-400">Saved</span>}
-          {error && <span className="text-xs text-rose-400">{error}</span>}
-          <button onClick={handleSave} disabled={loading} className="rounded-md bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-on-accent transition-all disabled:opacity-50">
-            {loading ? "Saving..." : "Save"}
-          </button>
-        </div>
-      </div>
+    <Card>
+      <CardHeader
+        icon="note"
+        title="Notes"
+        sub="Methods, tools and what you saw. Everyone on the team can read them."
+        action={
+          <>
+            <span role="status" className="text-xs text-success">{saved ? "Saved" : ""}</span>
+            <button type="button" onClick={handleSave} disabled={loading} className="btn btn-sm btn-accent">{loading ? "Saving…" : "Save notes"}</button>
+          </>
+        }
+      />
+      {error && <p role="alert" className="mt-3 text-[13px] text-danger">Could not save the notes: {error}</p>}
       <textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
-        placeholder="Add notes, methodology, observations..."
+        aria-label="Notes"
+        placeholder="Add notes, methodology, observations"
         rows={18}
-        className="rounded-xl border border-border bg-surface px-4 py-3 font-mono text-xs leading-relaxed outline-none transition-all focus:border-accent/20"
+        className="field mt-4 block font-mono text-[13px] leading-relaxed"
       />
-      <p className="text-[11px] text-muted-dim/50">
-        Document your methodology, tools used, and key observations. Shared between all team members.
-      </p>
-    </div>
+    </Card>
   );
 }

@@ -9,6 +9,7 @@ import { TargetCard } from "@/components/TargetCard";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
 import { ScanStatusIcon } from "@/components/dashboard/RecentScans";
+import { RefreshStatus } from "@/components/dashboard/RefreshStatus";
 import { TimeAgo } from "@/components/LocalTime";
 import type { DashboardInitial } from "@/lib/dashboardShape";
 import { groupBy, useDashboard } from "@/lib/useDashboard";
@@ -16,6 +17,7 @@ import { groupBy, useDashboard } from "@/lib/useDashboard";
 const RISK_FROM = { All: 0, Critical: 80, High: 60, Medium: 40, Low: 20 };
 type Risk = keyof typeof RISK_FROM;
 const PAGE = 24;
+const SCAN_PAGE = 10;
 
 export function TargetsClient({ initial }: { initial: DashboardInitial }) {
   const live = useDashboard(initial);
@@ -24,6 +26,7 @@ export function TargetsClient({ initial }: { initial: DashboardInitial }) {
   const [filter, setFilter] = useState("All");
   const [risk, setRisk] = useState<Risk>("All");
   const [visible, setVisible] = useState(PAGE);
+  const [visibleScans, setVisibleScans] = useState(SCAN_PAGE);
 
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
@@ -51,11 +54,14 @@ export function TargetsClient({ initial }: { initial: DashboardInitial }) {
 
   // Scans run from the console belong to no target, so a search shows them separately.
   const matchingScans = useMemo(
-    () => (q ? scans.filter((scan) => `${scan.input} ${scan.requested_by_email ?? ""}`.toLowerCase().includes(q)).slice(0, 10) : []),
+    () => (q ? scans.filter((scan) => `${scan.input} ${scan.mode} ${scan.status} ${scan.requested_by_email ?? ""}`.toLowerCase().includes(q)) : []),
     [scans, q],
   );
 
-  const reset = () => setVisible(PAGE);
+  const reset = () => {
+    setVisible(PAGE);
+    setVisibleScans(SCAN_PAGE);
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -100,9 +106,9 @@ export function TargetsClient({ initial }: { initial: DashboardInitial }) {
 
       {matchingScans.length > 0 && (
         <Card>
-          <CardHeader icon="scan" title="Matching scans" sub={`Scanned addresses that match “${search.trim()}”`} />
+          <CardHeader icon="scan" title="Matching scans" sub={`${Math.min(visibleScans, matchingScans.length)} of ${matchingScans.length} recent scans that match “${search.trim()}”`} />
           <ul className="mt-3 divide-y divide-border">
-            {matchingScans.map((scan) => (
+            {matchingScans.slice(0, visibleScans).map((scan) => (
               <li key={scan.id}>
                 <Link href={`/scans/${scan.id}`} className="-mx-2 flex items-center gap-3 rounded-xl px-2 py-2.5 hover:bg-tint">
                   <ScanStatusIcon status={scan.status} />
@@ -112,8 +118,12 @@ export function TargetsClient({ initial }: { initial: DashboardInitial }) {
               </li>
             ))}
           </ul>
+          {matchingScans.length > visibleScans && (
+            <button type="button" onClick={() => setVisibleScans((count) => count + SCAN_PAGE)} className="btn mx-auto mt-3 flex">Show more scans</button>
+          )}
         </Card>
       )}
+      <RefreshStatus error={live.dataError} lastUpdated={live.lastUpdated} refreshing={live.refreshing} onRefresh={live.refresh} />
       <LiveToasts toasts={live.toasts} />
     </div>
   );

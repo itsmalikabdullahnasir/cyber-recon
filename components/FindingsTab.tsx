@@ -1,15 +1,22 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import type { Finding, Host, Severity, FindingStatus } from "@/lib/types";
 import { SEVERITY_ORDER } from "@/lib/types";
 import { SeverityBadge } from "@/components/SeverityBadge";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
 
+const LABEL = "flex flex-col gap-1.5 text-xs text-muted";
+
 export function FindingsTab({
-  targetId, hosts, findings,
+  targetId, hosts, findings, total,
 }: {
   targetId: string; hosts: Host[]; findings: Finding[];
+  /** All findings of the target; `findings` holds only the worst of them. */
+  total: number;
 }) {
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
@@ -56,113 +63,133 @@ export function FindingsTab({
     (a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]
   );
 
+  function closeForm() {
+    setAdding(false);
+    resetForm();
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-muted-dim">
-          {findings.length} finding{findings.length !== 1 ? "s" : ""}
-        </p>
-        {!adding && (
-          <button onClick={() => setAdding(true)} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15">
-            + Add finding
-          </button>
-        )}
-      </div>
-
       {adding && (
-        <form onSubmit={handleAdd} className="flex flex-col gap-4 rounded-xl border border-accent/15 bg-surface p-5 animate-fade-in">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">New finding</h3>
-            <button type="button" onClick={() => { setAdding(false); resetForm(); }} className="text-muted-dim hover:text-foreground">✕</button>
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Title <span className="text-rose-400">*</span></label>
-              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Reflected XSS on login form" autoFocus className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none transition-all focus:border-accent/30" />
+        <Card className="animate-fade-in">
+          <CardHeader
+            icon="plus"
+            title="New finding"
+            action={<button type="button" onClick={closeForm} aria-label="Close the form" className="btn btn-sm btn-icon"><Icon name="x" size={14} /></button>}
+          />
+          <form onSubmit={handleAdd} className="mt-5 flex flex-col gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className={LABEL}>
+                <span>Title <span className="text-danger">*</span></span>
+                <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Reflected XSS on login form" autoFocus className="field" />
+              </label>
+              <label className={LABEL}>
+                Type
+                <input type="text" value={type} onChange={(e) => setType(e.target.value)} placeholder="XSS, SQLi, IDOR" className="field" />
+              </label>
+              <label className={LABEL}>
+                Severity
+                <select value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} className="field">
+                  <option>Info</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option>
+                </select>
+              </label>
+              <label className={LABEL}>
+                Status
+                <select value={status} onChange={(e) => setStatus(e.target.value as FindingStatus)} className="field">
+                  <option>New</option><option>Confirmed</option><option>Reported</option><option>Fixed</option><option>False Positive</option>
+                </select>
+              </label>
+              <label className={LABEL}>
+                Host
+                <select value={hostId} onChange={(e) => setHostId(e.target.value)} className="field">
+                  <option value="">Not tied to a host</option>
+                  {hosts.map((h) => (<option key={h.id} value={h.id}>{h.ip}{h.services ? ` (${h.services})` : ""}</option>))}
+                </select>
+              </label>
+              <label className={LABEL}>
+                Found by
+                <input type="text" value={foundBy} onChange={(e) => setFoundBy(e.target.value)} placeholder="You" className="field" />
+              </label>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Type</label>
-              <input type="text" value={type} onChange={(e) => setType(e.target.value)} placeholder="XSS, SQLi, IDOR" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none transition-all focus:border-accent/30" />
+            <label className={LABEL}>
+              Evidence
+              <textarea value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder="Proof of concept, request and response, URLs" rows={3} className="field font-mono" />
+            </label>
+            <label className={LABEL}>
+              Remediation
+              <textarea value={remediation} onChange={(e) => setRemediation(e.target.value)} placeholder="How to fix this" rows={2} className="field" />
+            </label>
+            {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" disabled={loading} className="btn btn-accent">{loading ? "Adding…" : "Add finding"}</button>
+              <button type="button" onClick={closeForm} className="btn">Cancel</button>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Severity</label>
-              <select value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30">
-                <option>Info</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Status</label>
-              <select value={status} onChange={(e) => setStatus(e.target.value as FindingStatus)} className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30">
-                <option>New</option><option>Confirmed</option><option>Reported</option><option>Fixed</option><option>False Positive</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Host</label>
-              <select value={hostId} onChange={(e) => setHostId(e.target.value)} className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30">
-                <option value="">Not tied to a host</option>
-                {hosts.map((h) => (<option key={h.id} value={h.id}>{h.ip}{h.services ? ` (${h.services})` : ""}</option>))}
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Found by</label>
-              <input type="text" value={foundBy} onChange={(e) => setFoundBy(e.target.value)} placeholder="You" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none transition-all focus:border-accent/30" />
-            </div>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Evidence</label>
-            <textarea value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder="PoC, request/response, URLs..." rows={3} className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-xs outline-none transition-all focus:border-accent/30" />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-dim">Remediation</label>
-            <textarea value={remediation} onChange={(e) => setRemediation(e.target.value)} placeholder="How to fix this issue..." rows={2} className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none transition-all focus:border-accent/30" />
-          </div>
-          {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-on-accent transition-all disabled:opacity-50">
-              {loading ? "Adding..." : "Add finding"}
-            </button>
-            <button type="button" onClick={() => { setAdding(false); resetForm(); }} className="rounded-lg border border-border px-5 py-2 text-xs text-muted hover:border-border-strong hover:text-foreground">Cancel</button>
-          </div>
-        </form>
+          </form>
+        </Card>
       )}
 
-      {findings.length === 0 && !adding && (
-        <button onClick={() => setAdding(true)} className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border px-8 py-16 text-center transition-all hover:border-accent/15 hover:bg-surface-hover">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-tint text-xl text-muted-dim">+</div>
-          <p className="text-sm font-medium text-muted">Add your first finding</p>
-          <p className="mt-1 text-xs text-muted-dim">Vulnerabilities, misconfigurations, issues</p>
-        </button>
-      )}
+      <Card>
+        <CardHeader
+          icon="findings"
+          title="Findings"
+          sub={total > findings.length ? (
+            <>
+              The {findings.length.toLocaleString()} riskiest of {total.toLocaleString()}. Reports include all of them, and
+              the <Link href="/findings" className="text-accent hover:underline">findings workbench</Link> can search them.
+            </>
+          ) : `${findings.length} finding${findings.length !== 1 ? "s" : ""}, worst first`}
+          action={!adding && <button type="button" onClick={() => setAdding(true)} className="btn btn-sm btn-accent"><Icon name="plus" size={14} strokeWidth={2.2} /> Add finding</button>}
+        />
 
-      {sortedFindings.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {sortedFindings.map((f) => {
-            const host = hosts.find((h) => h.id === f.host_id);
-            return (
-              <div key={f.id} className="group flex flex-col gap-2 rounded-lg border border-border px-4 py-3 transition-all hover:border-border hover:bg-surface-hover sm:flex-row sm:items-center sm:gap-4">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium">{f.title}</span>
-                    {f.type && <span className="rounded-md border border-border bg-tint px-1.5 py-0.5 text-[11px] text-muted-dim">{f.type}</span>}
-                  </div>
-                  <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted">
-                    {host && <span className="font-mono">{host.ip}</span>}
-                    {f.found_by && <span>by {f.found_by}</span>}
-                    <span>{f.status}</span>
-                  </div>
-                  {f.evidence && <p className="mt-1.5 text-xs text-muted-dim/60 line-clamp-2 font-mono">{f.evidence}</p>}
-                </div>
-                <div className="flex items-center gap-2">
-                  <SeverityBadge value={f.severity} />
-                  <button onClick={() => handleDelete(f.id)} disabled={deletingId === f.id} className="rounded-md p-1.5 text-muted-dim opacity-0 transition-all hover:bg-rose-500/10 hover:text-rose-400 group-hover:opacity-100">
-                    <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+        {findings.length === 0 && !adding && (
+          <Empty icon="shield" className="mt-4" title="No findings yet">
+            Scans list the vulnerabilities and misconfigurations they find here. You can also add your own.
+          </Empty>
+        )}
+
+        {sortedFindings.length > 0 && (
+          <table className="mt-4 w-full table-fixed text-left text-[13px]">
+            <thead className="text-xs text-muted">
+              <tr className="[&>th]:pb-2 [&>th]:pr-4 [&>th]:font-normal">
+                <th scope="col">Finding</th>
+                <th scope="col" className="hidden w-[16%] md:table-cell">Host</th>
+                <th scope="col" className="hidden w-[13%] md:table-cell">Status</th>
+                <th scope="col" className="hidden w-[12%] xl:table-cell">Found by</th>
+                <th scope="col" className="hidden w-[92px] md:table-cell">Severity</th>
+                <th scope="col" className="w-[34px] !pr-0"><span className="sr-only">Delete</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border border-t border-border">
+              {sortedFindings.map((f) => {
+                const host = hosts.find((h) => h.id === f.host_id);
+                return (
+                  <tr key={f.id} className="transition-colors hover:bg-tint [&>td]:break-words [&>td]:py-2.5 [&>td]:pr-4">
+                    <td>
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="min-w-0 text-sm font-medium max-md:w-full">{f.title}</span>
+                        <SeverityBadge value={f.severity} className="md:hidden" />
+                        {f.type && <span className="badge">{f.type}</span>}
+                      </span>
+                      <span className="mt-1 block text-xs text-muted md:hidden">{[host?.ip, f.status].filter(Boolean).join(" · ")}</span>
+                      {f.found_by && <span className="mt-0.5 block text-xs text-muted xl:hidden">by {f.found_by}</span>}
+                      {f.evidence && <span className="mt-1 line-clamp-2 font-mono text-xs text-muted-dim">{f.evidence}</span>}
+                    </td>
+                    <td className="hidden font-mono text-xs text-muted md:table-cell">{host?.ip}</td>
+                    <td className="hidden text-muted md:table-cell">{f.status}</td>
+                    <td className="hidden text-muted xl:table-cell">{f.found_by}</td>
+                    <td className="hidden md:table-cell"><SeverityBadge value={f.severity} /></td>
+                    <td className="!pr-0">
+                      <button type="button" onClick={() => handleDelete(f.id)} disabled={deletingId === f.id} aria-label={`Delete finding ${f.title}`} title="Delete finding" className="btn btn-sm btn-icon btn-ghost hover:text-danger">
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </Card>
     </div>
   );
 }

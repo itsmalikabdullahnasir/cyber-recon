@@ -2,7 +2,12 @@
 
 import { useMemo, useState } from "react";
 import type { Subdomain } from "@/lib/types";
+import { Card, CardHeader, Empty } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
+
+const LABEL = "flex flex-col gap-1.5 text-xs text-muted";
+const STATUS_DOT: Record<Subdomain["status"], string> = { Active: "bg-success", Inactive: "bg-danger", Unknown: "bg-muted-dim" };
 
 export function SubdomainsTab({
   targetId,
@@ -85,105 +90,139 @@ export function SubdomainsTab({
     setLoadingMore(false);
   }
 
+  function closeForm() {
+    setAdding(false);
+    setBulkMode(false);
+    setError(null);
+  }
+
+  const discoveredByField = (
+    <label className={LABEL}>
+      Discovered by
+      <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="subfinder" className="field" />
+    </label>
+  );
+  const formError = error && <p role="alert" className="text-[13px] text-danger">{error}</p>;
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <p className="text-xs font-medium text-muted-dim">
-            {totalCount.toLocaleString()} subdomain{totalCount !== 1 ? "s" : ""}
-          </p>
-          <div className="flex gap-1">
-            {(["All", "Active", "Inactive", "Unknown"] as const).map((f) => (
-              <button key={f} onClick={() => setFilter(f)} className={`rounded px-2 py-0.5 text-[11px] font-medium transition-all ${
-                filter === f ? "bg-accent/10 text-accent" : "text-muted-dim hover:text-foreground"
-              }`}>{f}</button>
-            ))}
-          </div>
-        </div>
-        {!adding && (
-          <div className="flex gap-1.5">
-            <button onClick={() => { setAdding(true); setBulkMode(false); }} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15">
-              + Add
-            </button>
-            <button onClick={() => { setAdding(true); setBulkMode(true); }} className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-all hover:border-border-strong hover:text-foreground">
-              + Bulk add
-            </button>
-          </div>
-        )}
-      </div>
-
-      {adding && !bulkMode && (
-        <form onSubmit={handleAdd} className="flex flex-col gap-3 rounded-xl border border-accent/15 bg-surface p-4 animate-fade-in">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="subdomain.example.com" autoFocus className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-            <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="IP (optional)" className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-            <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="Discovered by" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30" />
-          </div>
-          {error && <p className="text-xs text-rose-400">{error}</p>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50">
-              {loading ? "Adding..." : "Add"}
-            </button>
-            <button type="button" onClick={() => { setAdding(false); setError(null); }} className="rounded-lg border border-border px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
-          </div>
-        </form>
-      )}
-
-      {adding && bulkMode && (
-        <div className="flex flex-col gap-3 rounded-xl border border-accent/15 bg-surface p-4 animate-fade-in">
-          <p className="text-xs text-muted">One per line. Format: <code className="font-mono text-accent">subdomain IP</code> (IP optional)</p>
-          <textarea value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} rows={8} placeholder={"www.example.com 192.168.1.1\nmail.example.com\ndev.example.com 10.0.0.5"} className="rounded-lg border border-border bg-inset px-3 py-2 font-mono text-xs outline-none focus:border-accent/30" />
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <input type="text" value={discoveredBy} onChange={(e) => setDiscoveredBy(e.target.value)} placeholder="Discovered by" className="rounded-lg border border-border bg-inset px-3 py-2 text-sm outline-none focus:border-accent/30 sm:w-48" />
-            {error && <p className="text-xs text-rose-400">{error}</p>}
-          </div>
-          <div className="flex gap-2">
-            <button onClick={handleBulkAdd} disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-4 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50">
-              {loading ? "Adding..." : `Add all`}
-            </button>
-            <button onClick={() => { setAdding(false); setBulkMode(false); setError(null); }} className="rounded-lg border border-border px-4 py-1.5 text-xs text-muted hover:text-foreground">Cancel</button>
-          </div>
-        </div>
-      )}
-
-      {filtered.length === 0 && !adding && (
-        <button onClick={() => setAdding(true)} className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border px-8 py-12 text-center transition-all hover:border-accent/15 hover:bg-surface-hover">
-          <div className="mb-2 text-2xl opacity-20">🌐</div>
-          <p className="text-sm font-medium text-muted">No subdomains discovered</p>
-          <p className="mt-1 text-xs text-muted-dim">Add manually or paste from subfinder/amass</p>
-        </button>
-      )}
-
-      {filtered.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {filtered.map((s) => (
-            <div key={s.id} className="group flex items-center gap-4 rounded-lg border border-border px-4 py-2.5 transition-all hover:border-border hover:bg-surface-hover">
-              <span className={`h-2 w-2 rounded-full ${
-                s.status === "Active" ? "bg-emerald-400" : s.status === "Inactive" ? "bg-rose-400" : "bg-zinc-400"
-              }`} />
-              <div className="min-w-0 flex-1">
-                <span className="font-mono text-sm">{s.name}</span>
-                {s.ip && <span className="ml-2 font-mono text-xs text-muted-dim">{s.ip}</span>}
+      {adding && (
+        <Card className="animate-fade-in">
+          <CardHeader
+            icon="plus"
+            title={bulkMode ? "Add many subdomains" : "New subdomain"}
+            sub={bulkMode ? "One per line" : undefined}
+            action={<button type="button" onClick={closeForm} aria-label="Close the form" className="btn btn-sm btn-icon"><Icon name="x" size={14} /></button>}
+          />
+          {bulkMode ? (
+            <div className="mt-5 flex flex-col gap-4">
+              <label className={LABEL}>
+                <span>The name, then its IP if you know it. Example: <code className="font-mono text-accent">dev.example.com 10.0.0.5</code></span>
+                <textarea value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} rows={8} placeholder={"www.example.com 192.168.1.1\nmail.example.com\ndev.example.com 10.0.0.5"} className="field font-mono" />
+              </label>
+              <div className="sm:max-w-xs">{discoveredByField}</div>
+              {formError}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={handleBulkAdd} disabled={loading} className="btn btn-accent">{loading ? "Adding…" : "Add all"}</button>
+                <button type="button" onClick={closeForm} className="btn">Cancel</button>
               </div>
-              {s.services && <span className="text-xs text-muted">{s.services}</span>}
-              {s.discovered_by && <span className="text-[11px] text-muted-dim">by {s.discovered_by}</span>}
-              <button onClick={() => handleDelete(s.id)} className="rounded p-1 text-muted-dim opacity-0 transition-all hover:bg-rose-500/10 hover:text-rose-400 group-hover:opacity-100">
-                <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" /></svg>
-              </button>
             </div>
+          ) : (
+            <form onSubmit={handleAdd} className="mt-5 flex flex-col gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <label className={LABEL}>
+                  <span>Name <span className="text-danger">*</span></span>
+                  <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="subdomain.example.com" autoFocus className="field font-mono" />
+                </label>
+                <label className={LABEL}>
+                  IP address
+                  <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="Optional" className="field font-mono" />
+                </label>
+                {discoveredByField}
+              </div>
+              {formError}
+              <div className="flex flex-wrap gap-2">
+                <button type="submit" disabled={loading} className="btn btn-accent">{loading ? "Adding…" : "Add subdomain"}</button>
+                <button type="button" onClick={closeForm} className="btn">Cancel</button>
+              </div>
+            </form>
+          )}
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader
+          icon="globe"
+          title="Subdomains"
+          sub={`${totalCount.toLocaleString()} subdomain${totalCount !== 1 ? "s" : ""}, newest first`}
+          action={!adding && (
+            <>
+              <button type="button" onClick={() => { setAdding(true); setBulkMode(true); }} className="btn btn-sm">Add many</button>
+              <button type="button" onClick={() => { setAdding(true); setBulkMode(false); }} className="btn btn-sm btn-accent"><Icon name="plus" size={14} strokeWidth={2.2} /> Add subdomain</button>
+            </>
+          )}
+        />
+        <div className="seg mt-4" role="group" aria-label="Filter subdomains by status">
+          {(["All", "Active", "Inactive", "Unknown"] as const).map((f) => (
+            <button key={f} type="button" aria-pressed={filter === f} data-active={filter === f} onClick={() => setFilter(f)} className="seg-item">{f}</button>
           ))}
         </div>
-      )}
-      {rows.length < totalCount && (
-        <button
-          type="button"
-          onClick={() => void loadMore()}
-          disabled={loadingMore}
-          className="rounded-lg border border-border-strong px-3 py-2 text-xs text-muted hover:bg-surface-hover disabled:opacity-50"
-        >
-          {loadingMore ? "Loading…" : `Load more (${rows.length.toLocaleString()} of ${totalCount.toLocaleString()})`}
-        </button>
-      )}
+
+        {filtered.length === 0 && !adding && (
+          <Empty icon="globe" className="mt-4" title={rows.length ? `No ${filter.toLowerCase()} subdomains among the ${rows.length.toLocaleString()} loaded` : "No subdomains yet"}>
+            {rows.length ? "Choose another status to see the rest." : "Scans add the names they find. You can also paste a list from subfinder or amass."}
+          </Empty>
+        )}
+
+        {filtered.length > 0 && (
+          <table className="mt-3 w-full table-fixed text-left text-[13px]">
+            <thead className="text-xs text-muted">
+              <tr className="[&>th]:pb-2 [&>th]:pr-4 [&>th]:font-normal">
+                <th scope="col">Name</th>
+                <th scope="col" className="hidden w-[104px] md:table-cell">Status</th>
+                <th scope="col" className="hidden w-[16%] md:table-cell">IP address</th>
+                <th scope="col" className="hidden w-[20%] md:table-cell">Services</th>
+                <th scope="col" className="hidden w-[14%] xl:table-cell">Discovered by</th>
+                <th scope="col" className="w-[34px] !pr-0"><span className="sr-only">Delete</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border border-t border-border">
+              {filtered.map((s) => (
+                <tr key={s.id} className="transition-colors hover:bg-tint [&>td]:break-words [&>td]:py-2 [&>td]:pr-4">
+                  <td>
+                    <span className="font-mono">{s.name}</span>
+                    <span className="mt-0.5 block text-xs text-muted md:hidden">
+                      <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${STATUS_DOT[s.status]}`} />
+                      {[s.status, s.ip, s.services].filter(Boolean).join(" · ")}
+                    </span>
+                    {s.discovered_by && <span className="block text-xs text-muted-dim xl:hidden">by {s.discovered_by}</span>}
+                  </td>
+                  <td className="hidden text-muted md:table-cell">
+                    <span className="inline-flex items-center gap-2"><span className={`h-2 w-2 rounded-full ${STATUS_DOT[s.status]}`} />{s.status}</span>
+                  </td>
+                  <td className="hidden font-mono text-xs text-muted md:table-cell">{s.ip}</td>
+                  <td className="hidden text-muted md:table-cell">{s.services}</td>
+                  <td className="hidden text-muted xl:table-cell">{s.discovered_by}</td>
+                  <td className="!pr-0">
+                    <button type="button" onClick={() => handleDelete(s.id)} disabled={deletingId === s.id} aria-label={`Delete subdomain ${s.name}`} title="Delete subdomain" className="btn btn-sm btn-icon btn-ghost hover:text-danger">
+                      <Icon name="trash" size={15} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {rows.length < totalCount && (
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3 border-t border-border pt-4">
+            <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className="btn btn-sm">
+              {loadingMore ? "Loading…" : `Load more (${rows.length.toLocaleString()} of ${totalCount.toLocaleString()})`}
+            </button>
+            {error && !adding && <p role="alert" className="text-xs text-danger">Could not load more: {error}</p>}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

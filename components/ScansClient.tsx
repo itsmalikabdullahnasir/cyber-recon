@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { DashboardQueue } from "@/components/DashboardQueue";
+import { RefreshStatus } from "@/components/dashboard/RefreshStatus";
 import { LiveToasts } from "@/components/LiveToasts";
 import { SearchBar } from "@/components/SearchBar";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
@@ -41,6 +42,7 @@ export function ScansClient({ initial }: { initial: DashboardInitial }) {
   return (
     <div className="flex flex-col gap-4">
       <DashboardQueue queue={live.queue} scans={scans} onRefresh={live.refresh} />
+      <RefreshStatus error={live.dataError} lastUpdated={live.lastUpdated} refreshing={live.refreshing} onRefresh={live.refresh} />
 
       <Card id="recent">
         <CardHeader
