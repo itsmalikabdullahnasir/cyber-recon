@@ -23,7 +23,7 @@ export function FilterChips({
           onClick={() => onSelect(cat)}
           className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-all duration-200 ${
             active === cat
-              ? "border-accent/30 bg-accent/10 text-accent shadow-[0_0_12px_rgba(168,85,247,0.15)]"
+              ? "border-accent/30 bg-accent/10 text-accent"
               : "border-white/5 bg-surface text-muted hover:border-white/10 hover:text-foreground"
           }`}
         >

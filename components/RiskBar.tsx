@@ -5,7 +5,7 @@ const barColors: Record<Likelihood, string> = {
   Info: "bg-zinc-500",
   Low: "bg-indigo-500",
   Medium: "bg-amber-500",
-  High: "bg-pink-500",
+  High: "bg-orange-500",
   Critical: "bg-rose-500",
 };
 

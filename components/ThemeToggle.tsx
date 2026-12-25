@@ -9,7 +9,7 @@ export function ThemeToggle() {
     <button
       onClick={toggle}
       title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-      className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-white/5 bg-surface text-sm transition-all hover:border-white/10 hover:bg-surface-hover hover:shadow-[0_0_8px_rgba(168,85,247,0.1)]"
+      className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-white/5 bg-surface text-sm transition-all hover:border-white/10 hover:bg-surface-hover"
     >
       {theme === "dark" ? (
         <svg className="h-4 w-4 text-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>

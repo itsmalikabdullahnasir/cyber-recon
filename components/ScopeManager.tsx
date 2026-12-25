@@ -13,7 +13,7 @@ const KIND_HELP: Record<ScopeKind, string> = {
 
 const KIND_BADGE: Record<ScopeKind, string> = {
   domain: "border-indigo-500/20 bg-indigo-500/10 text-indigo-400",
-  wildcard: "border-violet-500/20 bg-violet-500/10 text-violet-400",
+  wildcard: "border-blue-500/20 bg-blue-500/10 text-blue-400",
   ip: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
   cidr: "border-cyan-500/20 bg-cyan-500/10 text-cyan-400",
 };

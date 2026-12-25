@@ -51,7 +51,7 @@ export function TopNav({ userEmail }: { userEmail: string }) {
       <div className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center gap-x-3 px-4 pt-2 sm:h-14 sm:flex-nowrap sm:px-6 sm:pt-0">
         {/* Brand */}
         <Link href="/" className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-fuchsia text-white shadow-[0_0_20px_var(--color-accent-glow)]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-white">
             <Icon path={ICONS.shield} size={17} />
           </span>
           <span className="hidden text-sm font-bold tracking-tight sm:block">

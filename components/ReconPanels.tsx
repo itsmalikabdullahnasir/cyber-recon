@@ -60,7 +60,7 @@ export function WhoisPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="WHOIS Lookup" icon="📋">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Lookup"}
         </button>
       </div>
@@ -102,7 +102,7 @@ export function DnsPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="DNS Lookup" icon="🌐">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Resolve"}
         </button>
       </div>
@@ -155,7 +155,7 @@ export function GeoPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="IP Geolocation" icon="🌍">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="1.2.3.4" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Locate"}
         </button>
       </div>
@@ -197,7 +197,7 @@ export function SslPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="SSL Certificate" icon="🔒">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Check"}
         </button>
       </div>
@@ -239,7 +239,7 @@ export function ThreatPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="Threat Intelligence" icon="⚠️">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="IP or domain" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Scan"}
         </button>
       </div>
@@ -273,7 +273,7 @@ export function ReputationPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="Domain Reputation" icon="🛡️">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Check"}
         </button>
       </div>
@@ -327,7 +327,7 @@ export function CategorizationPanel({ defaultTarget }: { defaultTarget?: string 
     <Panel title="Website Categorization" icon="🏷️">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Categorize"}
         </button>
       </div>
@@ -362,7 +362,7 @@ export function AvailabilityPanel({ defaultTarget }: { defaultTarget?: string })
     <Panel title="Domain Availability" icon="✅">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Check"}
         </button>
       </div>
@@ -399,7 +399,7 @@ export function VpnPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="VPN & Proxy Detection" icon="🕵️">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="IP address" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Detect"}
         </button>
       </div>
@@ -431,7 +431,7 @@ export function EmailPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="Email Verification" icon="📧">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="user@example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Verify"}
         </button>
       </div>
@@ -463,7 +463,7 @@ export function ScreenshotPanel({ defaultTarget }: { defaultTarget?: string }) {
     <Panel title="Screenshot Capture" icon="📸">
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+        <button onClick={handleSearch} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
           {loading ? "..." : "Capture"}
         </button>
       </div>

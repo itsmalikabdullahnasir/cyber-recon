@@ -63,7 +63,7 @@ export function FindingsTab({
           {findings.length} finding{findings.length !== 1 ? "s" : ""}
         </p>
         {!adding && (
-          <button onClick={() => setAdding(true)} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15 hover:shadow-[0_0_12px_rgba(168,85,247,0.15)]">
+          <button onClick={() => setAdding(true)} className="rounded-md border border-accent/20 bg-accent/8 px-3 py-1.5 text-xs font-medium text-accent transition-all hover:border-accent/30 hover:bg-accent/15">
             + Add finding
           </button>
         )}
@@ -118,7 +118,7 @@ export function FindingsTab({
           </div>
           {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
           <div className="flex gap-2">
-            <button type="submit" disabled={loading} className="rounded-lg bg-gradient-to-r from-accent to-fuchsia px-5 py-2 text-xs font-semibold text-white transition-all hover:shadow-[0_0_20px_rgba(168,85,247,0.3)] disabled:opacity-50">
+            <button type="submit" disabled={loading} className="rounded-lg bg-accent hover:bg-accent-dim px-5 py-2 text-xs font-semibold text-white transition-all disabled:opacity-50">
               {loading ? "Adding..." : "Add finding"}
             </button>
             <button type="button" onClick={() => { setAdding(false); resetForm(); }} className="rounded-lg border border-white/5 px-5 py-2 text-xs text-muted hover:border-white/10 hover:text-foreground">Cancel</button>

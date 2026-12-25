@@ -55,7 +55,7 @@ export function SecurityHeadersPanel({ defaultTarget }: { defaultTarget?: string
       </div>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Scan"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Scan"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {result?.headers && (
@@ -88,7 +88,7 @@ export function CorsPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">🌐 CORS Tester</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Test"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Test"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {cors && (
@@ -131,7 +131,7 @@ export function WafPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">🛡️ WAF Detection</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Detect"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Detect"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {result?.waf && (
@@ -172,7 +172,7 @@ export function MethodsPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">⚡ HTTP Methods</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Test"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Test"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {m && (
@@ -214,7 +214,7 @@ export function CookiesPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">🍪 Cookie Analyzer</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Analyze"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Analyze"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {result?.cookies && (
@@ -269,7 +269,7 @@ export function TlsPanel({ defaultTarget }: { defaultTarget?: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-dim">🔐 TLS / HSTS</h3>
       <div className="flex gap-2">
         <input value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="https://example.com" className="flex-1 rounded-lg border border-white/5 bg-background px-3 py-2 font-mono text-sm outline-none focus:border-accent/30" />
-        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-gradient-to-r from-accent to-fuchsia px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Analyze"}</button>
+        <button onClick={run} disabled={loading} className="shrink-0 rounded-lg bg-accent hover:bg-accent-dim px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{loading ? "..." : "Analyze"}</button>
       </div>
       {error && <div className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-3 py-2 text-xs text-rose-400">{error}</div>}
       {tls && (
