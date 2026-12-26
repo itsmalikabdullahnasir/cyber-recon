@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,11 +24,14 @@ from urllib.parse import urlsplit
 from ..config import get_settings
 from ..proc import ToolError, installed, iter_jsonl, run_tool
 from . import webutil
-from .browser import write_launcher
+from .browser import stop_browsers, write_launcher
 from .browser_proxy import BrowserProxy
 
 log = logging.getLogger(__name__)
 
+# Slow but light, so it does not queue behind the heavy tools. Only its browser is heavy:
+# one at a time, over all scans.
+_browser_turn = threading.Lock()
 MAX_PAGES = 250
 MAX_BODY = 2_000_000
 MAX_TRAFFIC = 300 * 1024 * 1024
@@ -86,30 +90,43 @@ def crawl(url: str, workdir: Path, name: str, out_of_scope: list[str], cancelled
     folder.mkdir()
     speed = max(1, int(min(rate or s.katana_rate, s.katana_rate)))
 
-    def run(tool: str, seconds: int, extra: list[str], address: str, weight: int) -> Iterator[dict]:
+    def run(tool: str, seconds: int, extra: list[str], address: str) -> Iterator[dict]:
         report = folder / f"{tool}.jsonl"
         args = [s.katana_bin, "-u", url, "-fs", "fqdn", "-cs", _in_scope(url), *(x for p in out_of_scope for x in ("-cos", p)),
                 "-dr",  # a redirect is read, not followed: its target has to pass the same rules as a link
                 "-ef", _FILES, "-rl", str(speed), "-c", str(min(4, speed)), "-p", "1", "-ct", f"{seconds}s",
                 "-mdp", str(MAX_PAGES), "-mrs", str(MAX_BODY), "-timeout", "8", "-retry", "0", "-H", f"User-Agent: {webutil.UA}",
                 "-proxy", f"http://{address}", "-duc", "-silent", "-nc", "-j", "-or", "-o", str(report), *extra]
-        done = run_tool(args, timeout=seconds + 30, workdir=workdir, name=f"{folder.name}-{tool}", weight=weight)
+        done = run_tool(args, timeout=seconds + 30, workdir=workdir, name=f"{folder.name}-{tool}", weight=0)
         if done.returncode and not done.timed_out and not report.exists():
             raise ToolError(f"katana stopped with code {done.returncode}: {done.stderr_tail[-200:]}")
         yield from iter_jsonl(report)
 
     try:
         with BrowserProxy(s.katana_seconds + 30, {port}, MAX_TRAFFIC) as proxy:
-            yield from run("links", s.katana_seconds, ["-d", "3", "-jc", "-jsl", "-kf", "all", "-fx"], proxy.address, 1)
+            yield from run("links", s.katana_seconds, ["-d", "3", "-jc", "-jsl", "-kf", "all", "-fx"], proxy.address)
         # Opening a page in a browser is what ENABLE_SCREENSHOTS allows.
-        if s.enable_screenshots and s.katana_browser_seconds > 0 and installed(s.chromium_bin) and not cancelled():
+        if s.enable_screenshots and s.katana_browser_seconds > 0 and installed(s.chromium_bin):
+            while not _browser_turn.acquire(timeout=1):
+                if cancelled():
+                    return
             try:
+                if cancelled():
+                    return
                 with BrowserProxy(s.katana_browser_seconds + 20, {port}) as proxy:
                     launcher = write_launcher(folder / "browser", s.chromium_bin, proxy.address)
-                    yield from run("browser", s.katana_browser_seconds,
-                                   ["-d", "1", "-hh", "-xhr", "-scp", str(launcher), "-cdd", str(folder / "profile")], proxy.address, 2)
+                    try:
+                        # A list: the turn is over when the browser is, not when the rows are read.
+                        rows = list(run("browser", s.katana_browser_seconds,
+                                        ["-d", "1", "-hh", "-xhr", "-scp", str(launcher), "-cdd", str(folder / "profile")], proxy.address))
+                    finally:
+                        stop_browsers(launcher, proxy.address)
             except ToolError as e:
                 log.warning("katana's browser pass of %s: %s", name, e)
+                return
+            finally:
+                _browser_turn.release()
+            yield from rows
     finally:
         shutil.rmtree(folder, ignore_errors=True)  # pages can hold keys and personal data
         for tool in ("links", "browser"):

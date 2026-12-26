@@ -180,9 +180,15 @@ def _kill(proc: subprocess.Popen) -> None:
 
 def run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None = None,
              weight: int | None = None) -> ToolResult:
-    """Run one tool, waiting for a free slot so parallel scans can't overload the VM."""
+    """Run one tool, waiting for a free slot so parallel scans can't overload the VM.
+
+    weight=0 is for tools that are quick or mostly wait for a site: on a big scan the
+    queue behind nikto and testssl.sh is minutes long, every time."""
     # nuclei and a browser keep a whole CPU busy, so they count double.
-    weight = weight or (2 if args and any(heavy in os.path.basename(str(args[0])).lower() for heavy in ("nuclei", "chrom")) else 1)
+    if weight is None:
+        weight = 2 if args and any(heavy in os.path.basename(str(args[0])).lower() for heavy in ("nuclei", "chrom")) else 1
+    if not weight:
+        return _run_tool(args, max(1, int(min(timeout, _check_time(workdir)))), workdir, name, inactivity_timeout)
     asked = time.monotonic()
     with _tool_slots().take(workdir, weight):
         waited = time.monotonic() - asked

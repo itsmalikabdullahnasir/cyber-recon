@@ -9,7 +9,9 @@ only go out through browser_proxy.
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import signal
 from pathlib import Path
 
 # Settings Chromium reads from a new profile.
@@ -54,6 +56,7 @@ def write_launcher(path: Path, binary: str, proxy: str, *extra: str) -> Path:
     dropped = " | ".join(f"{name} | {name}=*" for name in _DROPPED)
     ours = " ".join(shlex.quote(a) for a in [*safe_args(proxy), *extra])
     path.write_text(f"""#!/bin/bash
+echo $$ >>{shlex.quote(str(path))}.pids
 kept=()
 for arg in "$@"; do
   case "$arg" in
@@ -65,3 +68,23 @@ exec {shlex.quote(binary)} "${{kept[@]}}" {ours}
 """, encoding="utf-8", newline="\n")
     path.chmod(0o700)
     return path
+
+
+def stop_browsers(launcher: Path, proxy: str) -> None:
+    """End what the launcher started and is still there. gowitness and katana give the
+    browser its own process group, so it can outlive them."""
+    try:
+        started = Path(f"{launcher}.pids").read_text(encoding="ascii").split()
+    except OSError:
+        return
+    for pid in map(int, started):
+        try:
+            # The number can belong to another program by now; only ours has this proxy.
+            if f"--proxy-server=http://{proxy}".encode() not in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                continue
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            continue  # it has ended

@@ -8,6 +8,7 @@ proxy that "page.test" is allowed, which production code has no way to do.
 import os
 import socket
 import struct
+import subprocess
 import threading
 import time
 import zlib
@@ -233,13 +234,17 @@ def test_only_websites_are_captured(shoot):
 
 # --- the real thing -------------------------------------------------------------
 @pytest.fixture(params=["chromium", "gowitness"])
-def witness(request):
-    """The program that takes the picture: every promise has to hold for both."""
+def witness(request, tmp_path):
+    """The program that takes the picture: every promise has to hold for both, and no browser may stay behind."""
     if request.param == "chromium":
-        return ""
+        yield ""
+        return
     if not os.access(GOWITNESS, os.X_OK):
         pytest.skip("no gowitness on this machine")
-    return GOWITNESS
+    yield GOWITNESS
+    time.sleep(0.5)
+    left = subprocess.run(["pgrep", "-f", f"user-data-dir={tmp_path}"], capture_output=True, text=True).stdout.split()
+    assert not left, "a browser is still running"
 
 
 def pixels(path):

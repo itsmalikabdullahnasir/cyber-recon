@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from ..config import get_settings
 from ..proc import ToolError, ToolResult, installed, read_jsonl, run_tool
-from .browser import new_profile, safe_args, write_launcher
+from .browser import new_profile, safe_args, stop_browsers, write_launcher
 from .browser_proxy import REFUSED_MARK, BrowserProxy
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,7 @@ def _gowitness(url: str, workdir: Path, tool: str, output: Path, profile: Path, 
             picture.replace(output)
         return result, str(row.get("html") or "").encode("utf-8", "replace")[:200_000], row.get("title")
     finally:
+        stop_browsers(folder / "browser", proxy)
         shutil.rmtree(folder, ignore_errors=True)
         report.unlink(missing_ok=True)
 

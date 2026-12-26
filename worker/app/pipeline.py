@@ -765,7 +765,7 @@ class Pipeline:
         self._checked(m, name)
         url = self._url_for(name, probe)
         read = getattr(self, f"_from_{m.id}", None)
-        if m.tier != ACTIVE or not (m.tools or m.helpers):
+        if m.tier != ACTIVE or not m.tools:
             return self._call(m, url)
         # External tools are the heavy ones: one at a time per server, over all scans.
         with proc.hold_address(self._server_of((name, probe)), self.workdir):
