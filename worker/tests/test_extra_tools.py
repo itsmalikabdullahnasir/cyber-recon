@@ -247,7 +247,7 @@ def test_gowitness_takes_the_picture(tool, tmp_path):
     def fake(args, workdir, name):
         folder = Path(pairs(args, "--screenshot-path")[0])
         seen["launcher"] = Path(pairs(args, "--chrome-path")[0]).read_text()
-        assert (Path(pairs(args, "--chrome-user-data-dir")[0]) / "Default" / "Preferences").exists()
+        assert (Path(pairs(args, "--chrome-user-data-dir")[0]) / "Default" / "Preferences").exists() and pairs(args, "--driver") == ["gorod"]
         (folder / "x.png").write_bytes(b"png")
         Path(pairs(args, "--write-jsonl-file")[0]).write_text(json.dumps({"title": "Admin dashboard", "html": "<p>", "failed": False}))
 

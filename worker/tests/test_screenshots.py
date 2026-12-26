@@ -270,7 +270,10 @@ def pixels(path):
 
 
 @needs_browser
-def test_a_real_page_gives_a_real_picture(shoot, site, witness):
+@pytest.mark.parametrize("again", range(4))  # a program that works most of the time is not good enough
+def test_a_real_page_gives_a_real_picture(shoot, site, witness, again, monkeypatch):
+    if witness:
+        monkeypatch.setattr(screenshot, "_chromium", lambda *a: pytest.fail("gowitness took no picture and Chromium had to step in"))
     site.pages["/"] = f"<!doctype html>{STYLE}<h1>It works</h1><div></div><script>document.body.append(' script ran')</script>"
     image = shoot(f"http://page.test:{site.port}/", gowitness_bin=witness)
     width, height, colours = pixels(image["path"])

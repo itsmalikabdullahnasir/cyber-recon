@@ -8,6 +8,7 @@ deploy/install-chromium.sh checks, and browser.py makes sure gowitness cannot sw
 off. Each page gets a fresh profile that is deleted again.
 """
 
+import logging
 import re
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ from ..config import get_settings
 from ..proc import ToolError, ToolResult, installed, read_jsonl, run_tool
 from .browser import new_profile, safe_args, write_launcher
 from .browser_proxy import REFUSED_MARK, BrowserProxy
+
+log = logging.getLogger(__name__)
 
 
 def classify(title: str | None, url: str) -> str:
@@ -46,7 +49,8 @@ def _gowitness(url: str, workdir: Path, tool: str, output: Path, profile: Path, 
     try:
         launcher = write_launcher(folder / "browser", s.chromium_bin, proxy, "--hide-scrollbars")
         result = run_tool([
-            s.gowitness_bin, "scan", "single", "-u", url, "--chrome-path", str(launcher), "--chrome-proxy", f"http://{proxy}",
+            # Not the usual chromedp driver: with a prepared profile (new_profile) it often waits forever for the picture.
+            s.gowitness_bin, "scan", "single", "-u", url, "--driver", "gorod", "--chrome-path", str(launcher), "--chrome-proxy", f"http://{proxy}",
             "--chrome-user-data-dir", str(profile), "--chrome-window-x", "1440", "--chrome-window-y", "900",
             "--screenshot-path", str(folder), "--screenshot-format", "png", "--delay", "3", "-t", "1", "-T", str(seconds),
             "--write-jsonl", "--write-jsonl-file", str(report), "--skip-network-logs", "--log-scan-errors", "--no-log-color",
@@ -111,6 +115,7 @@ def run(url: str, workdir: Path, name: str, title: str | None = None) -> dict | 
                     "refused": dict(proxy.refused)}
         if final:
             break
+        log.warning("no picture of %s from %s: %s", safe_name, way.__name__.strip("_"), problem)
     output.unlink(missing_ok=True)
     raise ToolError(problem)
 
