@@ -266,6 +266,14 @@
     border: 1px solid var(--color-border-strong); color: var(--color-muted);
   }
 
+  /* The program behind a check: "katana", "ffuf". Dashed = our own code. */
+  .tool-tag {
+    display: inline-block; white-space: nowrap; border-radius: 5px; padding: .06rem .36rem;
+    font-family: var(--font-mono, ui-monospace, monospace); font-size: .6875rem; font-weight: 400; line-height: 1.45;
+    border: 1px solid var(--color-border-strong); background: var(--color-tint); color: var(--color-foreground);
+  }
+  .tool-tag-own { border-style: dashed; background: transparent; color: var(--color-muted); }
+
   /* ---- Tabs and segmented control ---- */
   .seg { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
   .seg-item {

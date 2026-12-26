@@ -18,7 +18,10 @@ from .runners import screenshot
 from .supa import Supabase
 
 
-TOOLS = ("subfinder_bin", "dnsx_bin", "httpx_bin", "nuclei_bin", "nmap_bin", "feroxbuster_bin", "whatweb_bin", "wafw00f_bin", "nikto_bin", "testssl_bin", "chromium_bin")
+TOOLS = ("subfinder_bin", "dnsx_bin", "httpx_bin", "nuclei_bin", "nmap_bin", "feroxbuster_bin", "whatweb_bin", "wafw00f_bin", "nikto_bin", "testssl_bin",
+         "katana_bin", "jsluice_bin", "ffuf_bin", "gowitness_bin", "waymore_bin", "chromium_bin")
+# What deploy/install-tools.sh installed: not every one of its programs can tell its version.
+VERSIONS = "VERSIONS"
 
 
 def _command(args: list[str]) -> list[str]:
@@ -32,7 +35,13 @@ def _command(args: list[str]) -> list[str]:
 
 @lru_cache(maxsize=64)
 def _version(path: str, _changed: float) -> str | None:
-    """Asked once per installed file: eleven programs take seconds to start."""
+    """Asked once per installed file: this many programs take seconds to start."""
+    try:
+        noted = dict(line.split(maxsplit=1) for line in (Path(path).parent / VERSIONS).read_text(encoding="utf-8").splitlines() if " " in line)
+    except OSError:
+        noted = {}
+    if name := noted.get(os.path.basename(path)):
+        return name.strip()[:200]
     lines = _command([path, "--version"])
     line = next((x for x in lines if any(c.isdigit() for c in x)), lines[0] if lines else None)
     return line[:200] if line else None

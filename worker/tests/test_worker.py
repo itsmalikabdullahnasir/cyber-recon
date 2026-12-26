@@ -380,7 +380,7 @@ PUBLIC = {"example.com": ["93.184.216.34"], "www.example.com": ["93.184.216.34"]
 def fake_tools(monkeypatch, tmp_path, cvedb):
     from app import pipeline
     from app.runners import (
-        api_discovery, api_security, ctlogs, dns_zone, dnsx, email_dns, exposure,
+        api_discovery, api_fuzz, api_security, ctlogs, dns_zone, dnsx, email_dns, exposure,
         feroxbuster, nikto, open_redirect, subdomain_takeover, subfinder, testssl,
         wafw00f, wayback, web_headers, well_known, whatweb,
         cloud_storage, crawler, dnsutil, ipv6, js_surface, origin, service_exposure, tls_cert, validator, webutil,
@@ -397,7 +397,7 @@ def fake_tools(monkeypatch, tmp_path, cvedb):
     # and test_new_modules).
     for module in (web_headers, exposure, api_discovery, email_dns, subdomain_takeover, well_known, api_security, open_redirect):
         monkeypatch.setattr(module, "check", lambda what: [])
-    for module in (wayback, js_surface, tls_cert, crawler, validator):
+    for module in (wayback, js_surface, tls_cert, crawler, api_fuzz, validator):
         monkeypatch.setattr(module, "check", lambda what, ctx=None: None)
     monkeypatch.setattr(dns_zone, "check", lambda domain, ctx=None: calls["dns_zone"].append(domain))
     monkeypatch.setattr(ctlogs, "fetch", lambda domain, limit=2000: Result())
@@ -440,7 +440,7 @@ def fake_tools(monkeypatch, tmp_path, cvedb):
 
     def fake_nmap(ip, w):
         calls["nmap"].append(ip)
-        p = Path(w) / "n.xml"
+        p = Path(w) / f"{ip}.xml"  # two addresses are read at the same time
         p.write_text(NMAP_XML)
         return nmap.parse_xml(p)
 

@@ -3,22 +3,28 @@
 Follows links on one site to map its pages, forms and endpoints. It never
 submits a form, never leaves the origin, obeys robots.txt, and does not follow
 links that look like they change something (log out, delete, unsubscribe...).
+Then katana goes deeper by the same rules, and jsluice reads the scripts it finds.
 
 The parsing and the decisions are pure (`parse()`, `Robots`, `is_risky()`,
-`Frontier`, `form_findings()`); `check()` does the HTTP.
+`Frontier`, `form_findings()`, `Deep`); `check()` does the HTTP.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections import Counter, deque
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
-from . import cloud_storage, webutil
-from .js_surface import feed_html, scrub
+from ..config import get_settings
+from ..proc import ToolError, installed
+from . import cloud_storage, katana, webutil
+from .js_surface import _API, Reader, feed_html, scrub
 from .base import Ctx, Result
+
+log = logging.getLogger(__name__)
 
 MAX_PAGES = 60
 MAX_DEPTH = 3
@@ -278,6 +284,81 @@ def form_findings(forms: list[dict]) -> list[dict]:
     return out
 
 
+# --- katana --------------------------------------------------------------------
+_KEEP = {200, 201, 202, 203, 204, 206, 301, 302, 303, 307, 308, 401, 403, 405, 415, 422}
+
+
+class Deep:
+    """What katana's rows say, in the terms of this crawler."""
+
+    def __init__(self, url: str, ctx: Ctx, forms: dict[tuple, dict], buckets: dict[str, dict]):
+        self.host = (urlsplit(url).hostname or "").lower()
+        self.rows: dict[tuple, dict] = {}
+        self.forms, self.buckets = forms, buckets
+        self.requests = 0
+        self.scripts = Reader(url, ctx.apex or ctx.domain, ctx.workdir, self.host, "crawler")
+        # The JavaScript check has read these already.
+        self.read = {e["url"] for e in ctx.endpoints if e.get("kind") == "script" and e.get("source") == "js_surface"}
+
+    def _ours(self, url: str) -> bool:
+        try:
+            u = urlsplit(url)
+            return u.scheme in ("http", "https") and (u.hostname or "").lower() == self.host
+        except ValueError:
+            return False
+
+    def add(self, row: dict) -> None:
+        request, answer = row.get("request") or {}, row.get("response") or {}
+        url, method = str(request.get("endpoint") or ""), str(request.get("method") or "GET").upper()
+        for call in answer.get("xhr_requests") or []:
+            where, how = str(call.get("endpoint") or ""), str(call.get("method") or "GET").upper()
+            if self._ours(where) and not _FILE.search(urlsplit(where).path):
+                self._put(where, how, "api", None)
+        status = answer.get("status_code")
+        if not self._ours(url) or not isinstance(status, int):
+            return
+        self.requests += 1
+        if status not in _KEEP:
+            return
+        headers = {str(k).lower(): str(v) for k, v in (answer.get("headers") or {}).items()}
+        ctype, body, path = headers.get("content-type", "").lower(), str(answer.get("body") or ""), urlsplit(url).path
+        if "javascript" in ctype or (path.endswith((".js", ".mjs")) and "html" not in ctype):
+            self._put(url, method, "script", status)
+            if status == 200 and bare(url) not in self.read:
+                self.read.add(bare(url))
+                self.scripts.add(body, bare(url))
+            return
+        is_api = "json" in ctype or bool(_API.search(path) and "html" not in ctype)
+        self._put(url, method, "api" if is_api else "page" if "html" in ctype or 300 <= status < 400 else "url", status)
+        if "html" in ctype and body:
+            for f in parse(body, url)[1]:
+                self.forms.setdefault((f["method"], bare(f["action"]), tuple(sorted(set(f["fields"])))), f)
+            self.scripts.markup(body)
+
+    def _put(self, url: str, method: str, kind: str, status: int | None) -> None:
+        method = method if method in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") else "GET"
+        row = self.rows.setdefault((method, bare(url)), {"url": bare(url), "kind": kind, "method": method, "params": [],
+                                                         "status": None, "source": "crawler"})
+        row["params"] = sorted(set(row["params"]) | set(params(url)))[:30]
+        row["status"] = row["status"] or status
+
+
+def _go_deeper(url: str, ctx: Ctx, robots: Robots, deep: Deep, not_these: set[str]) -> str | None:
+    """Run katana. Says what went wrong, or None."""
+    rules = katana.robots_patterns(robots.rules)
+    if rules is None:
+        return None  # our own crawler has read what robots.txt leaves open
+    skip = [katana.risky_pattern(_RISKY_WORDS, _RISKY_PARTS), *rules, *map(katana.exactly, sorted(not_these))]
+    rate = 1 / robots.delay if robots.delay else None
+    try:
+        for row in katana.crawl(url, ctx.workdir, re.sub(r"[^a-z0-9._-]", "_", deep.host), skip, ctx.cancelled, rate):
+            deep.add(row)
+    except ToolError as e:
+        log.warning("katana %s: %s", deep.host, e)
+        return "katana did not finish, so the deeper crawl is partial"
+    return None
+
+
 # --- crawl -------------------------------------------------------------------
 def check(url: str, ctx: Ctx | None = None) -> Result:
     host = urlsplit(url).hostname or ""
@@ -291,6 +372,7 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
     buckets: dict[str, dict] = {}
     front = Frontier()
     requests = blocked = risky = failed = 0
+    by_text: set[str] = set()  # only the words on the link say that it does something
 
     with webutil.client(timeout=8) as c:
         rob = webutil.get(c, urljoin(url, "/robots.txt"), max_bytes=500_000, rate=RATE)
@@ -346,6 +428,8 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
                     continue
                 skip = is_risky(target, text)
                 risky += skip
+                if skip and len(by_text) < 200 and not is_risky(target):
+                    by_text.add(target)
                 if skip or depth >= MAX_DEPTH or _FILE.search(urlsplit(target).path) or not front.add(target, depth + 1):
                     if len(others) < MAX_RECORDED:
                         o = others.setdefault(bare(target), {"url": bare(target), "kind": "url", "method": "GET",
@@ -353,14 +437,32 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
                         o["params"] = sorted(set(o["params"]) | set(params(target)))[:30]
 
         left = [u for u, _d in front.queue]
+    deep = None
+    if ctx.workdir and pages and not res.error and not ctx.cancelled() and installed(get_settings().katana_bin):
+        deep = Deep(url, ctx, forms, buckets)
+        res.error = _go_deeper(url, ctx, robots, deep, by_text)
+        deep.scripts.finish()
+        buckets.update(deep.scripts.buckets)
+        res.subdomains = deep.scripts.subdomains()
+        for (method, address), row in deep.rows.items():
+            if method == "GET" and address in pages:
+                pages[address]["params"] = sorted(set(pages[address]["params"]) | set(row["params"]))[:30]
+            else:
+                others.pop(address, None) if method == "GET" else None
+                res.endpoints.append(row)
     for u in left[:MAX_RECORDED]:
         others.setdefault(bare(u), {"url": bare(u), "kind": "url", "method": "GET", "params": params(u), "source": "crawler"})
-    res.endpoints = [*pages.values(), *(o for u, o in others.items() if u not in pages)]
+    known = {e["url"] for e in res.endpoints if e["method"] == "GET"}
+    res.endpoints += [*pages.values(), *(o for u, o in others.items() if u not in pages and u not in known)]
+    if deep:
+        res.endpoints += deep.scripts.endpoints()
     for (method, action, _names), f in forms.items():
         if _origin(action) == origin:
             res.endpoints.append({"url": action, "kind": "form", "method": method if method in ("GET", "POST") else "GET",
                                   "params": sorted(set(f["fields"]))[:30], "source": "crawler"})
-    res.findings = form_findings(list(forms.values()))
-    res.info = {"pages": len(pages), "forms": len(forms), "requests": requests, "skipped_robots": blocked,
+    res.findings = form_findings(list(forms.values())) + (deep.scripts.findings() if deep else [])
+    found = {(e["method"], e["url"]) for e in res.endpoints if e["kind"] == "api"}
+    res.info = {"pages": len(pages) + sum(e["kind"] == "page" for e in (deep.rows.values() if deep else ()) if e["url"] not in pages),
+                "forms": len(forms), "routes": len(found), "requests": requests + (deep.requests if deep else 0), "skipped_robots": blocked,
                 "skipped_risky": risky, "skipped_trap": front.trapped, "skipped_cap": len(left), "buckets": list(buckets.values())}
     return res

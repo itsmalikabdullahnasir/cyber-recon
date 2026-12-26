@@ -61,6 +61,8 @@ class ModuleDef:
     tier: str                     # PASSIVE (safe anywhere) or ACTIVE (scope-gated)
     tools: list[str] = field(default_factory=list)        # Settings attrs holding the binary paths
     tools_any: bool = False       # True: installed if ANY listed tool exists (not all)
+    # Programs the module uses when they are there, and does without when they are not.
+    helpers: list[str] = field(default_factory=list)
     dependencies: list[str] = field(default_factory=list)          # module ids that must run first
     optional_dependencies: list[str] = field(default_factory=list)
     inputs: list[str] = field(default_factory=list)       # context keys it consumes
@@ -167,6 +169,7 @@ MODULES: list[ModuleDef] = [
         description="Reads the site's scripts for API paths, host names and leaked keys.",
         category="Endpoint Intelligence",
         tier=PASSIVE,
+        helpers=["jsluice_bin"],
         dependencies=["httpx"],
         inputs=["live_hosts"],
         outputs=["endpoints", "findings", "subdomains"],
@@ -239,9 +242,11 @@ MODULES: list[ModuleDef] = [
     ModuleDef(
         id="wayback",
         name="Archived URLs",
-        description="Lists old addresses of the site from the Wayback Machine. Never contacts the site.",
+        description="Lists old addresses of the site from public web archives. Never contacts the site.",
         category="Content Discovery",
         tier=PASSIVE,
+        helpers=["waymore_bin"],
+        timeout_setting="waymore_timeout",
         inputs=["domain"],
         outputs=["findings", "endpoints"],
         enable_setting="enable_wayback",
@@ -336,10 +341,12 @@ MODULES: list[ModuleDef] = [
     ModuleDef(
         id="crawler",
         name="Site Crawler",
-        description="Follows links to map pages, forms and parameters. Never submits a form.",
+        description="Follows links and scripts to map pages, forms and API calls. Never submits a form.",
         category="Endpoint Intelligence",
         tier=ACTIVE,
+        helpers=["katana_bin", "jsluice_bin"],
         dependencies=["httpx"],
+        optional_dependencies=["js_surface"],
         inputs=["live_hosts"],
         outputs=["endpoints", "findings"],
         enable_setting="enable_crawler",
@@ -469,6 +476,24 @@ MODULES: list[ModuleDef] = [
         behind_cdn=True,
     ),
     ModuleDef(
+        id="api_fuzz",
+        name="Hidden API Paths",
+        description="Tries usual names, and names the site itself uses, in the API folders that were found.",
+        category="API Security",
+        tier=ACTIVE,
+        tools=["ffuf_bin"],
+        dependencies=["httpx"],
+        optional_dependencies=["js_surface", "wayback", "crawler", "api_discovery"],
+        inputs=["live_hosts", "endpoints"],
+        outputs=["endpoints", "findings"],
+        timeout_setting="ffuf_seconds",
+        enable_setting="enable_api_fuzz",
+        per="host",
+        source="api-fuzz",
+        finding_type="api",
+        behind_cdn=True,
+    ),
+    ModuleDef(
         id="validator",
         name="Double-check Findings",
         description="Repeats the most important findings safely to confirm them.",
@@ -544,12 +569,12 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "CVE hunt", "Finds software versions on sites and open ports, matches them with known CVEs, then tests for the flaws themselves.",
         "httpx", "fingerprint", "nmap", "cve", "nuclei", "validator"),
     "web_app": _workflow(
-        "Web application", "One site in depth: pages, forms, scripts, hidden folders, exposed files, headers and known flaws.",
+        "Web application", "One site in depth: pages, forms, scripts, APIs, hidden folders, exposed files, headers and known flaws.",
         "httpx", "fingerprint", "tls_cert", "js_surface", "cve", "web_headers", "well_known", "crawler", "dirs", "nuclei",
-        "exposure", "open_redirect", "validator"),
+        "exposure", "api_discovery", "open_redirect", "api_fuzz", "validator"),
     "api_check": _workflow(
-        "API check", "Finds API paths, descriptions and GraphQL, then checks for management pages open without a login.",
-        "httpx", "fingerprint", "js_surface", "well_known", "wayback", "crawler", "api_discovery", "api_security", "validator"),
+        "API check", "Finds API paths in scripts, by crawling, in archives and by trying names, then checks what is open without a login.",
+        "httpx", "fingerprint", "js_surface", "well_known", "wayback", "crawler", "api_discovery", "api_security", "api_fuzz", "validator"),
     "leak_check": _workflow(
         "Leaks and exposed data", "Looks for keys in scripts, public .env, .git and backup files, open storage buckets and open databases.",
         "httpx", "js_surface", "well_known", "wayback", "crawler", "nmap", "service_exposure", "exposure", "cloud_storage", "validator"),

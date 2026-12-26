@@ -66,6 +66,13 @@ class Settings:
     screenshot_profile_dir: str = field(default_factory=lambda: os.environ.get("SCREENSHOT_PROFILE_DIR", "").strip())
     enable_screenshots: bool = field(default_factory=lambda: _bool("ENABLE_SCREENSHOTS", False))
     screenshot_max_hosts: int = field(default_factory=lambda: _int("SCREENSHOT_MAX_HOSTS", 20))
+    # Installed by deploy/install-tools.sh. A check that has its own way to do the job
+    # (crawler, JavaScript, archive, screenshots) falls back to it when one is missing.
+    katana_bin: str = field(default_factory=lambda: os.environ.get("KATANA_BIN", "/home/ubuntu/tools/bin/katana"))
+    jsluice_bin: str = field(default_factory=lambda: os.environ.get("JSLUICE_BIN", "/home/ubuntu/tools/bin/jsluice"))
+    ffuf_bin: str = field(default_factory=lambda: os.environ.get("FFUF_BIN", "/home/ubuntu/tools/bin/ffuf"))
+    gowitness_bin: str = field(default_factory=lambda: os.environ.get("GOWITNESS_BIN", "/home/ubuntu/tools/bin/gowitness"))
+    waymore_bin: str = field(default_factory=lambda: os.environ.get("WAYMORE_BIN", "/home/ubuntu/tools/bin/waymore"))
     wordlist: str = field(default_factory=lambda: os.environ.get("WORDLIST", "/usr/share/seclists/Discovery/Web-Content/common.txt"))
 
     # Per-tool enable flags (so a missing binary doesn't fail every scan).
@@ -92,6 +99,7 @@ class Settings:
     enable_tls_cert: bool = field(default_factory=lambda: _bool("ENABLE_TLS_CERT", True))
     enable_crawler: bool = field(default_factory=lambda: _bool("ENABLE_CRAWLER", True))
     enable_ipv6: bool = field(default_factory=lambda: _bool("ENABLE_IPV6", True))
+    enable_api_fuzz: bool = field(default_factory=lambda: _bool("ENABLE_API_FUZZ", True))
     enable_cloud_storage: bool = field(default_factory=lambda: _bool("ENABLE_CLOUD_STORAGE", True))
     enable_service_exposure: bool = field(default_factory=lambda: _bool("ENABLE_SERVICE_EXPOSURE", True))
     enable_validator: bool = field(default_factory=lambda: _bool("ENABLE_VALIDATOR", True))
@@ -104,8 +112,15 @@ class Settings:
     ferox_max_results: int = field(default_factory=lambda: _int("FEROX_MAX_RESULTS", 200))
     ferox_status: str = field(default_factory=lambda: os.environ.get("FEROX_STATUS", "200,204,301,302,307,401,403,405,500"))
 
+    # katana and ffuf: requests per second and how long each may take on one site.
+    katana_rate: int = field(default_factory=lambda: max(1, _int("KATANA_RATE", 8)))
+    katana_seconds: int = field(default_factory=lambda: max(10, _int("KATANA_SECONDS", 120)))
+    katana_browser_seconds: int = field(default_factory=lambda: _int("KATANA_BROWSER_SECONDS", 20))
+    ffuf_rate: int = field(default_factory=lambda: max(1, _int("FFUF_RATE", 20)))
+    ffuf_seconds: int = field(default_factory=lambda: max(10, _int("FFUF_SECONDS", 90)))
+
     # Parallelism. MAX_TOOLS caps external programs across all running scans;
-    # nuclei and Chromium count as two.
+    # nuclei and whatever drives a browser count as two.
     scan_concurrency: int = field(default_factory=lambda: max(1, _int("SCAN_CONCURRENCY", 2)))
     host_parallel: int = field(default_factory=lambda: max(1, _int("HOST_PARALLEL", 4)))
     parallel_stages: bool = field(default_factory=lambda: _bool("PARALLEL_STAGES", True))
@@ -145,6 +160,7 @@ class Settings:
     testssl_timeout: int = field(default_factory=lambda: _int("TESTSSL_TIMEOUT", 900))
     feroxbuster_timeout: int = field(default_factory=lambda: _int("FEROXBUSTER_TIMEOUT", 1200))
     nikto_timeout: int = field(default_factory=lambda: _int("NIKTO_TIMEOUT", 900))
+    waymore_timeout: int = field(default_factory=lambda: _int("WAYMORE_TIMEOUT", 180))
     screenshot_timeout: int = field(default_factory=lambda: _int("SCREENSHOT_TIMEOUT", 45))
 
     # True: nmap only hits IPs that are themselves in a scope 'ip'/'cidr' entry.
@@ -160,7 +176,7 @@ class Settings:
         """Minimal, explicit environment for child processes."""
         home = os.environ.get("HOME", "/home/ubuntu")
         return {
-            "PATH": f"{home}/.pdtm/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH": f"{home}/.pdtm/go/bin:{home}/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME": home,
             "LANG": "C.UTF-8",
         }

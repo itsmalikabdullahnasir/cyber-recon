@@ -22,6 +22,7 @@ from app.runners import browser_proxy, screenshot
 from app.runners.browser_proxy import REFUSED_MARK, BrowserProxy
 
 CHROME = os.environ.get("TEST_CHROMIUM", "/opt/google/chrome/chrome")
+GOWITNESS = os.environ.get("TEST_GOWITNESS", "/home/ubuntu/tools/bin/gowitness")
 needs_browser = pytest.mark.skipif(not os.access(CHROME, os.X_OK), reason="no browser on this machine")
 STYLE = "<style>body{margin:0;background:#0a6;color:#fff;font:60px sans-serif}div{height:300px;background:#fc0}</style>"
 
@@ -168,9 +169,9 @@ def test_proxy_hangs_up_when_the_time_or_the_bytes_are_used_up(monkeypatch, site
 # --- the runner, with a browser that only pretends ------------------------------
 @pytest.fixture
 def shoot(monkeypatch, tmp_path):
-    """shoot(url, fake=None): with a fake, run_tool is replaced by it."""
+    """shoot(url, fake=None): with a fake, run_tool is replaced by it. Chromium alone, unless gowitness_bin is given."""
     def go(url, fake=None, **changes):
-        s = settings(tmp_path, enable_screenshots=True, chromium_bin=CHROME, **changes)
+        s = settings(tmp_path, **{"enable_screenshots": True, "chromium_bin": CHROME, "gowitness_bin": "", **changes})
         monkeypatch.setattr(screenshot, "get_settings", lambda: s)
         monkeypatch.setattr(proc, "get_settings", lambda: s)
         if fake:
@@ -231,6 +232,16 @@ def test_only_websites_are_captured(shoot):
 
 
 # --- the real thing -------------------------------------------------------------
+@pytest.fixture(params=["chromium", "gowitness"])
+def witness(request):
+    """The program that takes the picture: every promise has to hold for both."""
+    if request.param == "chromium":
+        return ""
+    if not os.access(GOWITNESS, os.X_OK):
+        pytest.skip("no gowitness on this machine")
+    return GOWITNESS
+
+
 def pixels(path):
     """(width, height, how many different colours in every tenth row) of an 8-bit PNG without interlacing."""
     data, at, packed = path.read_bytes(), 8, b""
@@ -259,9 +270,9 @@ def pixels(path):
 
 
 @needs_browser
-def test_a_real_page_gives_a_real_picture(shoot, site):
+def test_a_real_page_gives_a_real_picture(shoot, site, witness):
     site.pages["/"] = f"<!doctype html>{STYLE}<h1>It works</h1><div></div><script>document.body.append(' script ran')</script>"
-    image = shoot(f"http://page.test:{site.port}/")
+    image = shoot(f"http://page.test:{site.port}/", gowitness_bin=witness)
     width, height, colours = pixels(image["path"])
     assert (width, height) == (1440, 900) and colours > 3 and image["refused"] == {}
 
@@ -275,7 +286,7 @@ def test_the_installed_browser_starts(monkeypatch, tmp_path):
 @needs_browser
 @pytest.mark.parametrize("how", ["redirect", "meta", "script"])
 @pytest.mark.parametrize("where", ["169.254.169.254/latest/meta-data/", "127.0.0.1:{port}/", "10.0.0.1/", "[::1]:{port}/", "localhost:{port}/"])
-def test_a_page_cannot_send_the_browser_inside(shoot, site, inside, how, where):
+def test_a_page_cannot_send_the_browser_inside(shoot, site, inside, how, where, witness):
     target = "http://" + where.format(port=inside.port)
 
     def redirect(request):
@@ -287,12 +298,12 @@ def test_a_page_cannot_send_the_browser_inside(shoot, site, inside, how, where):
     site.pages["/"] = {"redirect": redirect, "meta": f'<meta http-equiv="refresh" content="0;url={target}">',
                        "script": f"<script>location = '{target}'</script>"}[how]
     with pytest.raises(ToolError, match="may not open|could not show"):
-        shoot(f"http://page.test:{site.port}/")
+        shoot(f"http://page.test:{site.port}/", gowitness_bin=witness)
     assert inside.hits == []
 
 
 @needs_browser
-def test_a_page_cannot_reach_inside_from_within(shoot, site, inside, tmp_path):
+def test_a_page_cannot_reach_inside_from_within(shoot, site, inside, tmp_path, witness):
     """Frames, pictures, fetch, WebSocket, WebTransport, WebRTC, workers, files and downloads at once."""
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("127.0.0.1", 0))
@@ -322,7 +333,7 @@ def test_a_page_cannot_reach_inside_from_within(shoot, site, inside, tmp_path):
           return pc.createOffer().then(o => pc.setLocalDescription(o)) }});
         const a = document.createElement('a'); a.href = '/file'; a.download = 'evil.bin'; document.body.append(a); a.click();
       </script>"""
-    image = shoot(f"http://page.test:{site.port}/")
+    image = shoot(f"http://page.test:{site.port}/", gowitness_bin=witness)
     assert pixels(image["path"])[2] > 3
     assert {at, "169.254.169.254:80", "10.0.0.1:80", f"[::1]:{inside.port}"} <= image["refused"].keys()
     assert inside.hits == []
@@ -337,7 +348,7 @@ def test_a_page_cannot_reach_inside_from_within(shoot, site, inside, tmp_path):
 
 @needs_browser
 @pytest.mark.parametrize("page", ["silent", "endless", "busy", "loop", "dialog"])
-def test_a_page_cannot_hold_the_browser(shoot, site, page):
+def test_a_page_cannot_hold_the_browser(shoot, site, page, witness):
     def drip(request):
         request.send_response(200)
         request.send_header("Content-Type", "text/html")
@@ -357,7 +368,7 @@ def test_a_page_cannot_hold_the_browser(shoot, site, page):
                        "busy": "<h1>x</h1><script>while (true) {}</script>"}[page]
     began = time.monotonic()
     try:
-        print(page, "captured", shoot(f"http://page.test:{site.port}/", screenshot_timeout=14)["bytes"])
+        print(page, "captured", shoot(f"http://page.test:{site.port}/", screenshot_timeout=14, gowitness_bin=witness)["bytes"])
     except ToolError as e:
         print(page, "gave", e)
     took = time.monotonic() - began
