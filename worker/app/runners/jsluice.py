@@ -100,7 +100,7 @@ def read(scripts: list[str], workdir: Path | None, name: str) -> tuple[list[dict
             files.append(str(folder / f"{i}.js"))
             Path(files[-1]).write_text(text, encoding="utf-8", errors="replace")
         for mode, tool in logs.items():
-            done = run_tool([binary, mode, *files], timeout=TIMEOUT, workdir=workdir, name=tool)
+            done = run_tool([binary, mode, *files], timeout=TIMEOUT, workdir=workdir, name=tool, weight=0)
             if done.returncode:
                 log.warning("jsluice %s ended with code %s: %s", mode, done.returncode, done.stderr_tail[-200:])
             for row in iter_jsonl(workdir / f"{tool}.stdout.log"):

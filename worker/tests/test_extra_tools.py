@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -239,6 +240,28 @@ def test_nobody_can_switch_the_sandbox_off(tmp_path):
     assert args[:3] == ["--remote-debugging-port=0", "--user-data-dir=/x y", "about:blank"] and "--incognito" in args
     assert "--proxy-server=http://127.0.0.1:5" in args and "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" in args
     assert not any("sandbox" in a or "evil" in a or "web-security" in a or "site-per-process" in a or a == "--no-proxy-server" for a in args)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs Linux")
+def test_a_browser_does_not_outlive_its_program(tmp_path):
+    stays = tmp_path / "browser"
+    stays.write_text("#!/bin/bash\nsleep 60 &\nwait\n")
+    stays.chmod(0o700)
+    launcher = browser.write_launcher(tmp_path / "l", str(stays), "127.0.0.1:5")
+    ours = subprocess.Popen([launcher], start_new_session=True)
+    other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    pids = tmp_path / "l.pids"
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not (pids.exists() and b"--proxy-server" in Path(f"/proc/{ours.pid}/cmdline").read_bytes()):
+        time.sleep(0.05)
+    with pids.open("a") as f:
+        f.write(f"{other.pid}\n")  # a number that belongs to somebody else by now
+    browser.stop_browsers(launcher, "127.0.0.1:5")
+    try:
+        assert ours.wait(timeout=5) == -9 and other.poll() is None
+    finally:
+        other.kill()
+    browser.stop_browsers(tmp_path / "never started", "127.0.0.1:5")
 
 
 def test_gowitness_takes_the_picture(tool, tmp_path):

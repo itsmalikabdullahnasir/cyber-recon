@@ -238,6 +238,18 @@ def test_one_scan_cannot_take_every_tool_slot(tmp_path):
     assert order[-1] == "a3" and slots.free == 4 and not slots._used
 
 
+def test_a_light_tool_does_not_queue_behind_heavy_ones(monkeypatch, tmp_path):
+    slots = proc.Slots(total=1, per_scan=1)
+    monkeypatch.setattr(proc, "_slots", slots)
+    monkeypatch.setattr(proc, "get_settings", lambda: settings(tmp_path))
+    done = []
+    with slots.take(tmp_path / "heavy", 1):
+        light = threading.Thread(target=lambda: done.append(proc.run_tool([sys.executable, "-c", "pass"], 20, tmp_path, "light", weight=0)), daemon=True)
+        light.start()
+        light.join(20)
+        assert [r.returncode for r in done] == [0]
+
+
 def test_tools_respect_the_time_limit_of_the_scan_and_the_size_limit(monkeypatch, tmp_path):
     monkeypatch.setattr(proc, "get_settings", lambda: settings(tmp_path, max_output_mb=1))
     try:
