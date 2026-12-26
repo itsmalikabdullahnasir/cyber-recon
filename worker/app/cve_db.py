@@ -58,7 +58,7 @@ ALIASES: dict[str, tuple[str | None, str]] = {
     "apache tomcat": ("apache", "tomcat"),
     "apache tomcat/coyote jsp engine": ("apache", "tomcat"),
     "tomcat": ("apache", "tomcat"),
-    "nginx": (None, "nginx"),
+    "nginx": ("f5", "nginx"),
     "openresty": ("openresty", "openresty"),
     "microsoft iis": ("microsoft", "internet_information_services"),
     "microsoft iis httpd": ("microsoft", "internet_information_services"),
@@ -200,8 +200,23 @@ def resolve_product(name: str, cpe: str | None = None) -> tuple[str | None, str,
     return None, re.sub(r"\s+", "_", key), None
 
 
-# The same product under several vendor names: nmap still uses the old ones.
-_SAME_VENDOR = [{"igor_sysoev", "nginx", "f5"}, {"mysql", "oracle"}, {"proftpd", "proftpd_project"}]
+# One product under several (vendor, product) names. nmap still uses old vendors, and the
+# CVE list itself changes names: nginx is "nginx_open_source" there since 2025.
+_SAME: list[set[tuple[str, str]]] = [
+    {("f5", "nginx"), ("f5", "nginx_open_source"), ("nginx", "nginx"), ("igor_sysoev", "nginx")},
+    {("oracle", "mysql"), ("oracle", "mysql_server"), ("mysql", "mysql")},
+    {("proftpd", "proftpd"), ("proftpd_project", "proftpd")},
+    {("nodejs", "node.js"), ("nodejs", "node"), ("nodejs", "nodejs")},
+    {("expressjs", "express"), ("openjsf", "express")},
+    {("drupal", "drupal"), ("drupal", "drupal_core")},
+    {("postgresql", "postgresql"), ("n/a", "postgresql")},
+    {("redis", "redis"), ("redislabs", "redis")},
+    {("isc", "bind"), ("isc", "bind_9")},
+    {("dovecot", "dovecot"), ("open-xchange", "dovecot")},
+    {("grafana", "grafana"), ("grafana", "grafana_oss")},
+    {("angularjs", "angular.js"), ("angularjs", "angularjs"), ("angular", "angular.js")},
+    {("laravel", "laravel"), ("laravel", "framework")},
+]
 
 
 def lookup(conn: sqlite3.Connection, product: str, version: str, vendor: str | None = None, limit: int = 10,
@@ -211,9 +226,8 @@ def lookup(conn: sqlite3.Connection, product: str, version: str, vendor: str | N
         return []
     rows = []
     if vendor:
-        vendors = sorted({vendor}.union(*(group for group in _SAME_VENDOR if vendor in group)))
-        rows = conn.execute(f"select * from cpe_match where product = ? and vendor in ({','.join('?' * len(vendors))})",
-                            (product, *vendors)).fetchall()
+        names = sorted({(vendor, product)}.union(*(group for group in _SAME if (vendor, product) in group)))
+        rows = [r for v, p in names for r in conn.execute("select * from cpe_match where product = ? and vendor = ?", (p, v))]
     if not rows:
         rows = conn.execute("select * from cpe_match where product = ?", (product,)).fetchall()
     ids = {r["cve_id"] for r in rows if version_matches(version, r)}
@@ -357,7 +371,10 @@ def _reported_products(cve: dict) -> list[tuple]:
             if not name or name.lower() in ("n/a", "unknown") or len(name) > 100:
                 continue
             vendor, product, _ = resolve_product(name)
-            vendor = vendor or re.sub(r"\s+", "_", maker.lower()) or "unknown"
+            made_by = ALIASES.get(maker.lower(), (None, ""))[0]
+            if vendor is None or (made_by and made_by != vendor):
+                # The second case is an add-on named after the library: Drupal's theme "Bootstrap".
+                vendor = re.sub(r"\s+", "_", maker.lower()) or "unknown"
             for v in item.get("versions") or []:
                 if v.get("status") != "affected" or v.get("versionType") == "git":
                     continue
