@@ -496,6 +496,7 @@ class Pipeline:
             self._run_module(MODULES_BY_ID["cve"], self._cves_from_ports)
         self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "exposure",
                          "cloud_storage", "api_discovery", "api_security", "open_redirect"])
+        self._run_batch(["api_fuzz"])  # builds on every address the others found
         self._add_found_names()
         self._run_batch(["validator"])
         self._guarded("scoring", self._score_hosts)
@@ -637,7 +638,8 @@ class Pipeline:
             subs = {n: s for n, s in self.subs.items() if s.get("scan_id") == self.scan_id}
             return Ctx(domain=self.domain if self.kind == "domain" else None, apex=self.apex, kind=self.kind,
                        probes=dict(self.probes), subs=subs, hosts=hosts, endpoints=list(self.endpoints),
-                       allowed=self._allowed, allowed_at=self._allowed_at, cancelled=lambda: self._cancel.is_set() or self._out_of_time())
+                       allowed=self._allowed, allowed_at=self._allowed_at, cancelled=lambda: self._cancel.is_set() or self._out_of_time(),
+                       workdir=self.workdir)
 
     def _rank(self, name: str) -> tuple:
         probe = self.probes.get(name) or {}
@@ -762,13 +764,16 @@ class Pipeline:
     def _visit(self, m: ModuleDef, name: str, probe: dict) -> Result:
         self._checked(m, name)
         url = self._url_for(name, probe)
-        if not m.tools:
+        read = getattr(self, f"_from_{m.id}", None)
+        if m.tier != ACTIVE or not (m.tools or m.helpers):
             return self._call(m, url)
         # External tools are the heavy ones: one at a time per server, over all scans.
         with proc.hold_address(self._server_of((name, probe)), self.workdir):
             self._checked(m, name)  # the wait can be long
+            if read is None:
+                return self._call(m, url)
             rows = getattr(runner(m.runner or m.id), m.entry)(name if m.id == "testssl" else url, self.workdir, self._safe(name))
-        res = getattr(self, f"_from_{m.id}")(rows, url)
+        res = read(rows, url)
         res.error = getattr(rows, "note", None)
         return res
 

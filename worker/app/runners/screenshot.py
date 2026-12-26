@@ -1,12 +1,13 @@
-"""Chromium screenshots of already-probed public web hosts.
+"""Screenshots of already-probed public web hosts, taken by gowitness with Chromium
+(or by Chromium alone when gowitness is not installed).
 
 A browser goes wherever a page sends it, so it is not trusted to stay on the public
 internet: all its traffic goes through browser_proxy, which refuses every address that
 is not public. Chromium's own sandbox stays on; it needs the AppArmor profile that
-deploy/install-chromium.sh checks. Each page gets a fresh profile that is deleted again.
+deploy/install-chromium.sh checks, and browser.py makes sure gowitness cannot switch it
+off. Each page gets a fresh profile that is deleted again.
 """
 
-import json
 import re
 import shutil
 import subprocess
@@ -15,14 +16,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..config import get_settings
-from ..proc import ToolError, run_tool
+from ..proc import ToolError, ToolResult, installed, read_jsonl, run_tool
+from .browser import new_profile, safe_args, write_launcher
 from .browser_proxy import REFUSED_MARK, BrowserProxy
-
-# Settings Chromium reads from a new profile.
-_PREFERENCES = {
-    "download_restrictions": 3,  # no downloads
-    "webrtc": {"ip_handling_policy": "disable_non_proxied_udp", "multiple_routes_enabled": False, "nonproxied_udp_enabled": False},
-}
 
 
 def classify(title: str | None, url: str) -> str:
@@ -36,22 +32,48 @@ def classify(title: str | None, url: str) -> str:
 
 
 def browser_args(binary: str, proxy: str, profile: Path, seconds: int) -> list[str]:
-    """Everything except what to do. There is deliberately no --no-sandbox here."""
-    return [
-        binary, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--mute-audio",
-        "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions",
-        "--disable-default-apps", "--metrics-recording-only", "--password-store=basic", "--disable-breakpad",
-        # The proxy is the only way out: no name lookups, no exception for localhost, no UDP.
-        f"--proxy-server=http://{proxy}", "--proxy-bypass-list=<-loopback>",
-        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
-        "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        # No searching the local network, and nothing about the page (its form fields) goes to Google.
-        "--disable-features=MediaRouter,DialMediaRouteProvider,OptimizationHints,AutofillServerCommunication,"
-        "NetworkTimeServiceQuerying,Translate",
-        # The picture shows what is there, also behind a bad certificate. Nothing is ever typed in.
-        "--ignore-certificate-errors",
-        f"--user-data-dir={profile}", f"--timeout={seconds * 1000}",
-    ]
+    """Everything except what to do."""
+    return [binary, *safe_args(proxy), f"--user-data-dir={profile}", f"--timeout={seconds * 1000}"]
+
+
+def _gowitness(url: str, workdir: Path, tool: str, output: Path, profile: Path, proxy: str, seconds: int) -> tuple[ToolResult, bytes, str | None]:
+    """(how it ended, the page as text, its title). The picture is at `output` when it worked."""
+    s = get_settings()
+    folder, report = workdir / f"{tool}-files", workdir / f"{tool}.jsonl"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    report.unlink(missing_ok=True)
+    try:
+        launcher = write_launcher(folder / "browser", s.chromium_bin, proxy, "--hide-scrollbars")
+        result = run_tool([
+            s.gowitness_bin, "scan", "single", "-u", url, "--chrome-path", str(launcher), "--chrome-proxy", f"http://{proxy}",
+            "--chrome-user-data-dir", str(profile), "--chrome-window-x", "1440", "--chrome-window-y", "900",
+            "--screenshot-path", str(folder), "--screenshot-format", "png", "--delay", "3", "-t", "1", "-T", str(seconds),
+            "--write-jsonl", "--write-jsonl-file", str(report), "--skip-network-logs", "--log-scan-errors", "--no-log-color",
+        ], timeout=s.screenshot_timeout, workdir=workdir, name=tool, weight=2)
+        row = next((r for r in read_jsonl(report) if not r.get("failed")), {})
+        picture = next(iter(folder.glob("*.png")), None)
+        if row and picture:
+            picture.replace(output)
+        return result, str(row.get("html") or "").encode("utf-8", "replace")[:200_000], row.get("title")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        report.unlink(missing_ok=True)
+
+
+def _chromium(url: str, workdir: Path, tool: str, output: Path, profile: Path, proxy: str, seconds: int) -> tuple[ToolResult, bytes, str | None]:
+    s = get_settings()
+    dom = workdir / f"{tool}.stdout.log"
+    try:
+        result = run_tool([
+            *browser_args(s.chromium_bin, proxy, profile, seconds),
+            *([] if s.screenshot_profile_dir else ["--incognito"]),  # what a page stores stays in memory
+            "--window-size=1440,900", "--hide-scrollbars", "--virtual-time-budget=8000",
+            "--dump-dom", f"--screenshot={output}", url,
+        ], timeout=s.screenshot_timeout, workdir=workdir, name=tool)
+        return result, dom.read_bytes()[:200_000] if dom.exists() else b"", None
+    finally:
+        dom.unlink(missing_ok=True)
 
 
 def run(url: str, workdir: Path, name: str, title: str | None = None) -> dict | None:
@@ -66,52 +88,52 @@ def run(url: str, workdir: Path, name: str, title: str | None = None) -> dict | 
     port = page.port or (443 if page.scheme == "https" else 80)
     safe_name = re.sub(r"[^a-z0-9._-]", "_", name.lower())[:80] or "page"
     output, tool = workdir / f"screenshot-{safe_name}.png", f"screenshot-{safe_name}"
-    output.unlink(missing_ok=True)
-    # Own profile per page, so screenshots can run side by side.
-    profile = Path(s.screenshot_profile_dir) if s.screenshot_profile_dir else workdir / f"profile-{safe_name}"
-    if not s.screenshot_profile_dir:
-        shutil.rmtree(profile, ignore_errors=True)
-        (profile / "Default").mkdir(parents=True)
-        (profile / "Default" / "Preferences").write_text(json.dumps(_PREFERENCES), encoding="utf-8")
     loading = max(5, s.screenshot_timeout // 2)  # after that the page is shown as far as it got
-    try:
-        with BrowserProxy(loading, {port}) as proxy:
-            result = run_tool([
-                *browser_args(s.chromium_bin, proxy.address, profile, loading),
-                *([] if s.screenshot_profile_dir else ["--incognito"]),  # what a page stores stays in memory
-                "--window-size=1440,900", "--hide-scrollbars", "--virtual-time-budget=8000",
-                "--dump-dom", f"--screenshot={output}", url,
-            ], timeout=s.screenshot_timeout, workdir=workdir, name=tool)
-    finally:
+    where = f"[{page.hostname}]:{port}" if ":" in page.hostname else f"{page.hostname}:{port}"
+    problem = ""
+    # On a busy server gowitness sometimes ends without a picture; then Chromium takes it alone.
+    for way in (_gowitness, _chromium) if installed(s.gowitness_bin) else (_chromium,):
+        output.unlink(missing_ok=True)
+        # Own profile per page, so screenshots can run side by side.
+        profile = Path(s.screenshot_profile_dir) if s.screenshot_profile_dir else workdir / f"profile-{safe_name}"
         if not s.screenshot_profile_dir:
             shutil.rmtree(profile, ignore_errors=True)
-    dom = workdir / f"{tool}.stdout.log"
-    shown = dom.read_bytes()[:200_000] if dom.exists() else b""
-    dom.unlink(missing_ok=True)
+            new_profile(profile)
+        try:
+            with BrowserProxy(loading, {port}) as proxy:
+                result, shown, seen = way(url, workdir, tool, output, profile, proxy.address, loading)
+        finally:
+            if not s.screenshot_profile_dir:
+                shutil.rmtree(profile, ignore_errors=True)
+        problem, final = _problem(result, shown, output, proxy, where, loading)
+        if not problem:
+            return {"path": output, "page_type": classify(seen or title, url), "bytes": output.stat().st_size,
+                    "refused": dict(proxy.refused)}
+        if final:
+            break
+    output.unlink(missing_ok=True)
+    raise ToolError(problem)
 
-    where = f"[{page.hostname}]:{port}" if ":" in page.hostname else f"{page.hostname}:{port}"
-    code = re.search(r"\bERR_[A-Z_]+", result.stderr_tail if "Page load failed" in result.stderr_tail
+
+def _problem(result: ToolResult, shown: bytes, output: Path, proxy: BrowserProxy, where: str, loading: int) -> tuple[str | None, bool]:
+    """(why there is no usable picture, is that about the page and not about the program)."""
+    code = re.search(r"\bERR_[A-Z_]+", result.stderr_tail if re.search("Page load failed|failed to witness", result.stderr_tail)
                      else shown.decode("utf-8", "replace") if b'class="neterror"' in shown else "")
     inside = ", ".join(list(proxy.refused)[:3])
-    problem = None
     if where in proxy.refused:
-        problem = f"the page was not opened: {proxy.refused[where]}"
-    elif where in proxy.failed and where not in proxy.opened:
-        problem = f"no connection to the page: {proxy.failed[where]}"
-    elif REFUSED_MARK.encode() in shown:
-        problem = (f"the page sent the browser to an address it may not open: {inside}" if inside
-                   else f"the page gave no answer in {loading} seconds")
-    elif code:
-        problem = f"the browser could not show the page ({code[0]})" + (f"; not opened: {inside}" if inside else "")
-    elif result.timed_out:
-        problem = f"the page was not ready after {s.screenshot_timeout} seconds"
-    elif result.returncode != 0 or not output.exists() or output.stat().st_size == 0:
-        problem = f"the browser stopped with an error (code {result.returncode}): {_last_line(result.stderr_tail)}"
-    if problem:
-        output.unlink(missing_ok=True)
-        raise ToolError(problem)
-    return {"path": output, "page_type": classify(title, url), "bytes": output.stat().st_size,
-            "refused": dict(proxy.refused)}
+        return f"the page was not opened: {proxy.refused[where]}", True
+    if where in proxy.failed and where not in proxy.opened:
+        return f"no connection to the page: {proxy.failed[where]}", True
+    if REFUSED_MARK.encode() in shown:
+        return (f"the page sent the browser to an address it may not open: {inside}" if inside
+                else f"the page gave no answer in {loading} seconds"), True
+    if code:
+        return f"the browser could not show the page ({code[0]})" + (f"; not opened: {inside}" if inside else ""), True
+    if result.timed_out:
+        return f"the page was not ready after {get_settings().screenshot_timeout} seconds", True
+    if result.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+        return f"the browser stopped with an error (code {result.returncode}): {_last_line(result.stderr_tail)}", False
+    return None, True
 
 
 def _last_line(text: str) -> str:

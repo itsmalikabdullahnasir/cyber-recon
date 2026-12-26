@@ -19,6 +19,8 @@ reconnaissance tools on a controlled VM and writes results to Supabase.
   vulnerability-template stages
 - Live scan progress through Supabase Realtime
 - Search across targets, scans, IPs, hosts, and findings
+- API routes found in scripts, by crawling, in web archives and by trying names
+- The tool behind each check is named wherever the check is shown
 - Certificate, JavaScript, IPv6, cloud storage, DNS configuration and exposed
   service checks, a same-origin crawler, and a non-destructive validator that
   re-checks suspected findings
@@ -43,6 +45,7 @@ Next.js app (local or Vercel)
                        ├─ nmap, nuclei, dnsx, httpx
                        ├─ subfinder, whatweb, wafw00f
                        ├─ feroxbuster, testssl.sh, nikto
+                       ├─ katana, jsluice, ffuf, waymore, gowitness
                        └─ Supabase service-role writes
 ```
 
@@ -168,13 +171,15 @@ Active modules run only on hosts that the engagement group's allowlist covers:
 | Module | Tier | What it does |
 | --- | --- | --- |
 | `ctlogs` | passive | Names and certificate details from public certificate logs |
-| `js_surface` | passive | API paths and source maps in scripts; likely secrets are shown redacted |
+| `wayback` | passive | Old addresses from web archives, with waymore |
+| `js_surface` | passive | API calls, parameters and source maps in scripts, with jsluice; likely secrets are shown redacted |
 | `tls_cert` | passive | Reads each site's certificate |
 | `change_monitor` | passive | Compares with the previous scan; sends no traffic |
 | `dns_zone` | active | Zone transfer, delegation, wildcard and record consistency checks |
 | `ipv6` | active | IPv6 addresses, and which allowlisted hosts answer on them |
 | `service_exposure` | active | Databases and admin services open to everyone |
-| `crawler` | active | Pages, forms and endpoints on the same site; never submits a form |
+| `crawler` | active | Pages, forms and API calls on the same site, with katana and jsluice; never submits a form |
+| `api_fuzz` | active | Tries names in the API folders that were found, with ffuf; GET only |
 | `cloud_storage` | active | Buckets the target itself refers to; one listing request, no file reads |
 | `validator` | active | Confirms suspected findings with a few harmless requests |
 

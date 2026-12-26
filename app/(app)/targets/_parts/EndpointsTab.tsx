@@ -7,20 +7,32 @@ import { TimeAgo } from "@/components/LocalTime";
 import { Pager } from "@/components/SubdomainsTab";
 import { Card, CardHeader, Empty } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
-import { STAGE_LABELS } from "@/lib/stages";
+import { STAGE_LABELS, toolsOf } from "@/lib/stages";
 import { createClient } from "@/lib/supabase/client";
 import type { Endpoint } from "@/lib/types";
 
 const PAGE_SIZE = 50;
 const KINDS: { id: Endpoint["kind"]; label: string; one: string }[] = [
+  { id: "api", label: "API routes", one: "API" },
   { id: "page", label: "Pages", one: "Page" },
   { id: "form", label: "Forms", one: "Form" },
-  { id: "api", label: "API routes", one: "API" },
   { id: "script", label: "Scripts", one: "Script" },
   { id: "sourcemap", label: "Source maps", one: "Source map" },
   { id: "path", label: "Paths", one: "Path" },
-  { id: "url", label: "Archived addresses", one: "Archived" },
+  { id: "url", label: "Other addresses", one: "Address" },
 ];
+
+/** The tools behind the checks that saw this address. */
+function FoundBy({ sources }: { sources: string[] }) {
+  const tools = [...new Set(sources.flatMap((id) => (toolsOf(id).builtIn ? [] : toolsOf(id).names.slice(0, 1))))];
+  if (!sources.length) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1" title={`Found by: ${sources.map((id) => STAGE_LABELS[id] ?? id).join(", ")}`}>
+      <span className="sr-only">Found by </span>
+      {tools.length ? tools.map((tool) => <span key={tool} className="tool-tag">{tool}</span>) : <span className="tool-tag tool-tag-own">built in</span>}
+    </span>
+  );
+}
 
 type Loaded = { key: string; rows: Endpoint[]; total: number; error?: string };
 
@@ -69,10 +81,11 @@ export function EndpointsTab({ targetId }: { targetId: string }) {
           <Icon name="search" size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
           <input type="search" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Search in the address, like login or .json" className="field min-h-10 w-full !pl-10" />
         </label>
-        <select aria-label="Kind" value={kind} onChange={(event) => setParams({ kind: event.target.value, page: null })} className="field min-h-10 w-auto max-sm:flex-1">
-          <option value="">Every kind</option>
-          {KINDS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
+      </div>
+      <div role="group" aria-label="Kind" className="seg mt-3">
+        {[{ id: "", label: "Everything" }, ...KINDS].map((item) => (
+          <button key={item.id} type="button" aria-pressed={kind === item.id} data-active={kind === item.id} onClick={() => setParams({ kind: item.id || null, page: null })} className="seg-item min-h-10">{item.label}</button>
+        ))}
       </div>
       {host && (
         <button type="button" aria-label={`Remove the host filter ${host}`} onClick={() => setParams({ host: null, page: null })} className="badge mt-3 min-h-10 max-w-full bg-tint px-3 text-xs text-foreground hover:border-accent/45">
@@ -102,7 +115,8 @@ export function EndpointsTab({ targetId }: { targetId: string }) {
               <span className="flex flex-wrap items-center gap-2 text-xs text-muted">
                 <span className="badge">{KINDS.find((item) => item.id === row.kind)?.one ?? row.kind}</span>
                 {row.status !== null && <span className="tabular-nums" title="Answer of the server">HTTP {row.status}</span>}
-                <span className="max-md:hidden" title={`Found by ${(row.sources ?? []).map((id) => STAGE_LABELS[id] ?? id).join(", ")}`}>seen <TimeAgo value={row.last_seen} /></span>
+                <FoundBy sources={row.sources ?? []} />
+                <span className="max-md:hidden">seen <TimeAgo value={row.last_seen} /></span>
               </span>
             </li>
           ))}
@@ -116,7 +130,7 @@ export function EndpointsTab({ targetId }: { targetId: string }) {
           title={narrowed ? "Nothing matches" : "No pages or APIs yet"}
           action={narrowed ? <button type="button" onClick={clear} className="btn min-h-10">Clear the filters</button> : <button type="button" onClick={() => setParams({ tab: "scan" }, "push")} className="btn min-h-10">Start a scan</button>}
         >
-          {narrowed ? "Try a shorter search or another kind." : "A passive scan reads scripts and web archives. A full scan also follows the links on each site."}
+          {narrowed ? "Try a shorter search or another kind." : "A passive scan reads scripts and web archives. A full scan also crawls each site and tries hidden API names."}
         </Empty>
       )}
       {pages > 1 && <Pager page={page} pages={pages} busy={loading} onPage={(next) => setParams({ page: next > 1 ? String(next) : null })} />}

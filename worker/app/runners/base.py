@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 def _deny(_name: str) -> bool:
@@ -39,6 +40,8 @@ class Ctx:
     # May this name be contacted at exactly these addresses?
     allowed_at: Callable[[str, list[str]], bool] = _deny_at
     cancelled: Callable[[], bool] = _not_cancelled
+    # The scan's own folder. Modules that start a program need it; None = do without.
+    workdir: Path | None = None
 
 
 @dataclass

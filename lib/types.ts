@@ -276,6 +276,7 @@ export interface ModuleDef {
   tier: "passive" | "active";
   tools: string[];
   tools_any: boolean;
+  helpers?: string[];       // used when installed; the check works without them
   dependencies: string[];
   optional_dependencies: string[];
   inputs: string[];

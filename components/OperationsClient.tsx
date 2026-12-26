@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { LocalTime } from "@/components/LocalTime";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
-import { toolIcon } from "@/lib/stages";
+import { toolIcon, toolUse } from "@/lib/stages";
 import { useWorkerHealth } from "@/lib/useWorkerHealth";
 
 type Diagnostics = {
@@ -188,11 +188,13 @@ function Tools({ tools }: { tools: Diagnostics["tools"] }) {
 function ToolTable({ tools, continued = false }: { tools: Diagnostics["tools"]; continued?: boolean }) {
   return (
     <table className="w-full table-fixed self-start text-left text-sm">
+      {/* Not on the headings: the second table hides those on small screens. */}
+      <colgroup><col className="w-[46%]" /><col /><col className="w-[92px]" /></colgroup>
       <thead className={`text-xs text-muted ${continued ? "max-lg:sr-only" : ""}`}>
         <tr>
-          <th scope="col" className="w-[34%] py-2 font-normal">Tool</th>
+          <th scope="col" className="py-2 font-normal">Tool</th>
           <th scope="col" className="py-2 font-normal">Version</th>
-          <th scope="col" className="w-[104px] py-2 text-right font-normal">State</th>
+          <th scope="col" className="py-2 text-right font-normal">State</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-border border-t border-border">
@@ -202,7 +204,7 @@ function ToolTable({ tools, continued = false }: { tools: Diagnostics["tools"]; 
               : tool.enabled === false ? ["Turned off", ""] : ["Installed", "border-success/35 text-success"];
           return (
           <tr key={tool.name}>
-            <td className="py-2.5 pr-3 font-mono text-[13px]"><span className="flex items-center gap-2.5"><Icon name={toolIcon(tool.name)} size={16} className="text-accent" /><span className="truncate">{tool.name}</span></span></td>
+            <td className="py-2.5 pr-3 font-mono text-[13px]"><span className="flex items-center gap-2.5"><Icon name={toolIcon(tool.name)} size={16} className="text-accent" /><span className="min-w-0"><span className="block truncate">{tool.name}</span><span className="block font-sans text-xs text-muted">{toolUse(tool.name)}</span></span></span></td>
             <td className="truncate py-2.5 pr-3 text-xs text-muted" title={tool.problem ?? tool.version ?? undefined}>{(tool.installed && tool.problem) || tool.version || (tool.installed ? "Version not reported" : "—")}</td>
             <td className="py-2.5 text-right">
               <span className={`badge ${tint}`}>{state}</span>

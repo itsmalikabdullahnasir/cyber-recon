@@ -14,6 +14,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,10 +178,11 @@ def _kill(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
-def run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None = None) -> ToolResult:
+def run_tool(args: list[str], timeout: int, workdir: Path, name: str, inactivity_timeout: int | None = None,
+             weight: int | None = None) -> ToolResult:
     """Run one tool, waiting for a free slot so parallel scans can't overload the VM."""
-    # nuclei and Chromium keep a whole CPU busy, so they count double.
-    weight = 2 if args and any(heavy in os.path.basename(str(args[0])).lower() for heavy in ("nuclei", "chrom")) else 1
+    # nuclei and a browser keep a whole CPU busy, so they count double.
+    weight = weight or (2 if args and any(heavy in os.path.basename(str(args[0])).lower() for heavy in ("nuclei", "chrom")) else 1)
     asked = time.monotonic()
     with _tool_slots().take(workdir, weight):
         waited = time.monotonic() - asked
@@ -273,25 +275,29 @@ def edge_cdn(row: dict) -> str | None:
     return name or "unknown"
 
 
+def installed(path: str) -> bool:
+    return bool(path) and os.access(path, os.X_OK)
+
+
 def write_list(path: Path, items: list[str]) -> Path:
     """Write one validated item per line, for tools that take -l <file>."""
     path.write_text("".join(f"{item}\n" for item in items), encoding="ascii")
     return path
 
 
-def read_jsonl(path: Path) -> list[dict]:
-    rows: list[dict] = []
+def iter_jsonl(path: Path) -> Iterator[dict]:
+    """One row at a time, for reports that are too big to hold at once."""
     if not path.exists():
-        return rows
+        return
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.strip()
-            if not line:
-                continue
             try:
                 obj = json.loads(line)
-            except json.JSONDecodeError:
+            except ValueError:  # an empty line, or one cut off when the tool was stopped
                 continue
             if isinstance(obj, dict):
-                rows.append(obj)
-    return rows
+                yield obj
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return list(iter_jsonl(path))

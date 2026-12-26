@@ -1,12 +1,13 @@
-"""JavaScript surface mapper. PASSIVE tier: reads the landing page and the
-site's own scripts, the same files every visitor's browser loads.
+"""JavaScript surface mapper. PASSIVE tier: reads the landing page, the site's own
+scripts and the parts those load later, the same files a visitor's browser loads.
+jsluice reads the code; our own patterns add what it does not know (axios and similar).
 
 Collects API routes, source-map references, host names under the target's domain
 and storage buckets, and flags values in the exact format of a provider's secret.
 Secrets are only ever kept as "first 4 ... last 4" and are never tried.
 
-`find_routes()`, `find_secrets()`, `find_hostnames()` and `find_sourcemap()` are
-pure; `check()` does the HTTP.
+`find_routes()`, `find_secrets()`, `find_hostnames()`, `find_chunks()` and
+`find_sourcemap()` are pure; `check()` does the HTTP. The crawler uses `Reader` too.
 """
 
 from __future__ import annotations
@@ -23,10 +24,11 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from ..validation import normalize_domain
-from . import cloud_storage, webutil
+from . import cloud_storage, jsluice, webutil
 from .base import Ctx, Result
 
 MAX_SCRIPTS = 25
+MAX_CHUNKS = 15        # parts of the site that its scripts load later
 MAX_SCRIPT_BYTES = 2_000_000
 MAX_MAPS = 10
 MAX_ROUTES = 300
@@ -139,38 +141,45 @@ _STATIC = re.compile(r"\.(?:m?js|cjs|jsx|tsx?|css|scss|map|png|jpe?g|gif|svg|ico
 _LOCAL = re.compile(r"^/(?:usr|home|var|tmp|opt|etc|root|users|node_modules|src|webpack|app/node_modules)/", re.I)
 
 
-def find_routes(text: str, page_url: str) -> list[dict]:
-    """API routes named in a script: [{url, method, params}], same host only."""
+def route(raw: str, page_url: str, called: bool, apex: str | None = None) -> tuple[str, list[str]] | None:
+    """(full address, parameter names) when this text from a script is an API route of
+    this host, or of another host under `apex`."""
+    raw = re.sub(r"\$\{[^}]*\}", "{x}", raw)
+    path, _, query = raw.partition("?")
+    if "://" in path:
+        try:
+            u = urlsplit(path)
+            host = (u.hostname or "").lower()
+        except ValueError:
+            return None
+        if u.scheme not in ("http", "https") or "{" in u.netloc or not (
+                host == (urlsplit(page_url).hostname or "").lower() or (apex and (host == apex or host.endswith("." + apex)))):
+            return None
+        where = u.path
+    else:
+        where = path
+        if not path.startswith("/") and not re.match(r"(?:api|rest|graphql|v\d{1,2})/", path, re.I):
+            return None
+    if (where.startswith("//") or len(where) < 3 or not re.search(r"[a-z]{2}", where, re.I)
+            or _STATIC.search(where) or _LOCAL.match(where) or "/../" in where or where.count("{") > 6):
+        return None
+    if not (_API.search(where) or (called and where.startswith("/"))):
+        return None
+    full = _join(page_url, path if "://" in path else "/" + path.lstrip("/"))
+    names = sorted({k for k, _v in parse_qsl(query, keep_blank_values=True) if re.fullmatch(r"[\w.\[\]-]{1,60}", k)})
+    return (full, names) if full else None
+
+
+def find_routes(text: str, page_url: str, apex: str | None = None) -> list[dict]:
+    """API routes named in a script: [{url, method, params}]."""
     text = text.replace("\\/", "/")
-    host = (urlsplit(page_url).hostname or "").lower()
     out: dict[tuple, dict] = {}
 
     def add(raw: str, method: str, called: bool) -> None:
-        raw = re.sub(r"\$\{[^}]*\}", "{x}", raw)
-        path, _, query = raw.partition("?")
-        if "://" in path:
-            try:
-                u = urlsplit(path)
-                if (u.hostname or "").lower() != host:
-                    return
-            except ValueError:
-                return
-            where = u.path
-        else:
-            where = path
-            if not path.startswith("/") and not re.match(r"(?:api|rest|graphql|v\d{1,2})/", path, re.I):
-                return
-        if (where.startswith("//") or len(where) < 3 or not re.search(r"[a-z]{2}", where, re.I)
-                or _STATIC.search(where) or _LOCAL.match(where) or "/../" in where or where.count("{") > 6):
-            return
-        if not (_API.search(where) or (called and where.startswith("/"))):
-            return
-        full = _join(page_url, path if "://" in path else "/" + path.lstrip("/"))
-        if not full:
-            return
-        params = sorted({k for k, _v in parse_qsl(query, keep_blank_values=True) if re.fullmatch(r"[\w.\[\]-]{1,60}", k)})
-        row = out.setdefault((method, full), {"url": full, "method": method, "params": []})
-        row["params"] = sorted(set(row["params"]) | set(params))[:30]
+        if found := route(raw, page_url, called, apex):
+            full, params = found
+            row = out.setdefault((method, full), {"url": full, "method": method, "params": []})
+            row["params"] = sorted(set(row["params"]) | set(params))[:30]
 
     known = set()
     for m in _CALL.finditer(text):
@@ -189,6 +198,28 @@ def find_routes(text: str, page_url: str) -> list[dict]:
         if m[1] not in known:
             add(m[1], "GET", False)
     return list(out.values())
+
+
+# --- parts that load later --------------------------------------------------
+_CHUNK = re.compile(r"[\"'`]([\w\-./~%@()\[\]]{1,200}\.m?js)[\"'`]")
+
+
+def find_chunks(text: str, script_url: str) -> list[str]:
+    """Scripts of the same site that this script names and loads when they are needed."""
+    out = []
+    for m in _CHUNK.finditer(text.replace("\\/", "/")):
+        ref = m[1]
+        if ref.startswith("static/") and "/_next/" in script_url:  # Next.js
+            full = script_url.split("/_next/")[0] + "/_next/" + ref
+        elif ref.startswith("assets/"):  # Vite
+            full = _join(script_url, "/" + ref)
+        elif ref.startswith(("/", "./", "../")) and not ref.startswith("//"):
+            full = _join(script_url, ref)
+        else:
+            continue
+        if full and _origin(full) == _origin(script_url):
+            out.append(full)
+    return list(dict.fromkeys(out))
 
 
 # --- host names ------------------------------------------------------------
@@ -226,6 +257,20 @@ _SECRETS = [
      "GitHub token in JavaScript", "High"),
     ("supabase-secret", re.compile(r"(?<![A-Za-z0-9])(sb_secret_[A-Za-z0-9_-]{20,200})"), 10,
      "Supabase secret key in JavaScript", "High"),
+    ("gitlab-token", re.compile(r"(?<![\w-])(glpat-[\w-]{20,60})(?![\w-])"), 6,
+     "GitLab token in JavaScript", "High"),
+    ("npm-token", re.compile(r"(?<![A-Za-z0-9_])(npm_[A-Za-z0-9]{36})(?![A-Za-z0-9])"), 4,
+     "npm token in JavaScript", "High"),
+    ("sendgrid-key", re.compile(r"(?<![\w.-])(SG\.[\w-]{22}\.[\w-]{43})(?![\w-])"), 3,
+     "SendGrid API key in JavaScript", "High"),
+    ("openai-key", re.compile(r"(?<![\w-])(sk-(?:proj|svcacct|admin)-[\w-]{40,200})(?![\w-])"), 8,
+     "OpenAI API key in JavaScript", "High"),
+    ("anthropic-key", re.compile(r"(?<![\w-])(sk-ant-[a-z]{3,5}\d{2}-[\w-]{60,200})(?![\w-])"), 13,
+     "Anthropic API key in JavaScript", "High"),
+    ("shopify-token", re.compile(r"(?<![A-Za-z0-9])(shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})(?![A-Za-z0-9])"), 6,
+     "Shopify token in JavaScript", "High"),
+    ("telegram-bot", re.compile(r"(?<![\w:])(\d{8,10}:AA[\w-]{33})(?![\w-])"), 13,
+     "Telegram bot token in JavaScript", "High"),
     ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----((?:\\[rn]|[\sA-Za-z0-9+/=]){64,10000})"), 0,
      "Private key in JavaScript", "High"),
     ("jwt", re.compile(r"(?<![\w-])(eyJ[\w-]{10,2000}\.eyJ[\w-]{10,4000}\.[\w-]{20,1000})"), 0, "", ""),
@@ -315,28 +360,99 @@ def is_sourcemap(status: int, head: str) -> bool:
         re.search(r"\"version\"\s*:\s*3\b|\"mappings\"\s*:|\"sources\"\s*:\s*\[", head))
 
 
+# --- reading scripts -------------------------------------------------------
+class Reader:
+    """Everything a set of scripts gives away. add() each one, then finish()."""
+
+    def __init__(self, page_url: str, apex: str | None, workdir, name: str, source: str):
+        self.page_url, self.apex, self.workdir, self.source = page_url, apex, workdir, source
+        self.name = re.sub(r"[^a-z0-9._-]", "_", f"{source}-{name}".lower())[:100]
+        self.routes: dict[tuple, dict] = {}
+        self.pages: dict[str, dict] = {}
+        self.names: set[str] = set()
+        self.buckets: dict[str, dict] = {}
+        self.secrets: dict[str, dict] = {}
+        self._texts: list[tuple[str, str]] = []
+
+    def markup(self, text: str) -> None:
+        """A page or a header: names and buckets only."""
+        self.names.update(find_hostnames(text, self.apex))
+        for ref in cloud_storage.extract(text):
+            self.buckets.setdefault(cloud_storage.ref_id(ref), ref)
+
+    def add(self, text: str, where: str) -> None:
+        self.markup(text)
+        self._secrets(text, where)
+        joined = jsluice.join_bases(text)
+        for r in find_routes(joined, self.page_url, self.apex):
+            self.route(r["url"], r["method"], r["params"])
+        self._texts.append((joined, where))
+
+    def route(self, url: str, method: str, params) -> None:
+        url = _clean_url(url)
+        method = method if method in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") else "GET"
+        if (method, url) in self.routes or len(self.routes) < MAX_ROUTES:
+            row = self.routes.setdefault((method, url), {"url": url, "method": method, "params": []})
+            row["params"] = sorted(set(row["params"]) | set(params))[:30]
+
+    def _secrets(self, text: str, where: str) -> None:
+        for s in find_secrets(text):
+            seen = self.secrets.setdefault(s["key"], {**s, "where": []})["where"]
+            if where not in seen:
+                seen.append(where)
+
+    def finish(self) -> None:
+        """Let jsluice read all of them at once."""
+        found, keys = jsluice.read([text for text, _ in self._texts], self.workdir, self.name)
+        host = (urlsplit(self.page_url).hostname or "").lower()
+        asked = {_clean_url(hit[0]) for f in found if f["called"] and f["method"] == "GET"
+                 and (hit := route(f["url"], self.page_url, True, self.apex))}
+        for f in found:
+            if f["opened"]:  # location = "/account": a page, not an API
+                full = _join(self.page_url, f["url"]) if re.match(r"/[^/]|https?://", f["url"]) and "{x}" not in f["url"] else None
+                if full and (urlsplit(full).hostname or "").lower() == host and len(self.pages) < MAX_ROUTES:
+                    self.pages.setdefault(_clean_url(full), {"url": _clean_url(full), "kind": "url", "method": "GET", "params": f["params"][:30]})
+                continue
+            if hit := route(f["url"], self.page_url, f["called"], self.apex):
+                # The same address as plain text says nothing about how it is called.
+                if f["called"] or not any((m, _clean_url(hit[0])) in self.routes for m in ("GET", "POST", "PUT", "PATCH", "DELETE")):
+                    self.route(hit[0], f["method"], [*hit[1], *f["params"]])
+                if f["called"] and f["method"] != "GET" and _clean_url(hit[0]) not in asked:
+                    # Our text search files a call it does not understand under GET. jsluice knows better.
+                    self.routes.pop(("GET", _clean_url(hit[0])), None)
+        for i, text in keys:
+            self._secrets(text, self._texts[min(i, len(self._texts) - 1)][1])
+        self._texts = []
+
+    def endpoints(self) -> list[dict]:
+        return [*({**r, "kind": "api", "source": self.source} for r in self.routes.values()),
+                *({**p, "source": self.source} for p in self.pages.values())]
+
+    def subdomains(self) -> list[dict]:
+        return [{"name": n, "source": self.source} for n in sorted(self.names)[:MAX_HOSTNAMES]]
+
+    def findings(self) -> list[dict]:
+        out = []
+        for s in self.secrets.values():
+            public = s["severity"] == "Info"
+            out.append({
+                "title": s["title"], "severity": s["severity"], "key": s["key"], "tag": "js-secret", "cwe": "CWE-798",
+                "affected_url": s["where"][0],
+                "evidence": (f"Value {s['shown']} (middle hidden) is in: {', '.join(s['where'][:5])}. "
+                             + ("Keys of this type are normally public." if public else
+                                "Everyone who opens the site can read it. The key was not tried, so it may already be revoked.")),
+                "remediation": _PUBLIC_FIX if public else _SECRET_FIX,
+            })
+        return out
+
+
 # --- check -----------------------------------------------------------------
 def check(url: str, ctx: Ctx | None = None) -> Result:
     res = Result()
     stop = ctx.cancelled if ctx else (lambda: False)
     apex = (ctx.apex or ctx.domain) if ctx else None
-    routes: dict[tuple, dict] = {}
-    names: set[str] = set()
-    buckets: dict[str, dict] = {}
-    secrets: dict[str, dict] = {}
     maps: list[str] = []
     failed = 0
-
-    def read(text: str, where: str) -> None:
-        for r in find_routes(text, page.url):
-            if len(routes) < MAX_ROUTES:
-                r["url"] = _clean_url(r["url"])
-                routes.setdefault((r["method"], r["url"]), r)
-        names.update(find_hostnames(text, apex))
-        for ref in cloud_storage.extract(text):
-            buckets.setdefault(cloud_storage.ref_id(ref), ref)
-        for s in find_secrets(text):
-            secrets.setdefault(s["key"], {**s, "where": []})["where"].append(where)
 
     with webutil.client(timeout=8) as c:
         page = webutil.get(c, url, max_bytes=MAX_SCRIPT_BYTES, rate=RATE)
@@ -346,15 +462,14 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
         page_url = _clean_url(page.url)
         scripts, inline = parse_page(page.text, page.url)
         # The page itself gives names and buckets (links, images, CSP); its inline scripts give everything.
-        markup = page.text + "\n" + page.headers.get("content-security-policy", "")
-        names.update(find_hostnames(markup, apex))
-        for ref in cloud_storage.extract(markup):
-            buckets.setdefault(cloud_storage.ref_id(ref), ref)
+        found = Reader(page.url, apex, ctx.workdir if ctx else None, urlsplit(url).hostname or "", "js_surface")
+        found.markup(page.text + "\n" + page.headers.get("content-security-policy", ""))
         for text in inline:
-            read(text, page_url)
+            found.add(text, page_url)
 
         checked_maps = 0
-        for src in scripts[:MAX_SCRIPTS]:
+        todo, chunks = scripts[:MAX_SCRIPTS], 0
+        for src in todo:  # grows while it is read: scripts name the parts they load later
             if stop():
                 break
             r = webutil.get(c, src, max_bytes=MAX_SCRIPT_BYTES, rate=RATE)
@@ -363,7 +478,11 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
                 continue
             shown = _clean_url(src)
             res.endpoints.append({"url": shown, "kind": "script", "method": "GET", "status": r.status, "source": "js_surface"})
-            read(r.text, shown)
+            found.add(r.text, shown)
+            for chunk in find_chunks(r.text, r.url):
+                if chunks < MAX_CHUNKS and chunk not in todo and chunk not in scripts:
+                    todo.append(chunk)
+                    chunks += 1
             named = r.headers.get("sourcemap") or r.headers.get("x-sourcemap") or find_sourcemap(r.text)
             if named == "inline":
                 maps.append(f"{shown} (inside the script)")
@@ -377,19 +496,10 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
                         res.endpoints.append({"url": _clean_url(target), "kind": "sourcemap", "method": "GET",
                                               "status": m.status, "source": "js_surface"})
 
-    for r in routes.values():
-        res.endpoints.append({**r, "kind": "api", "source": "js_surface"})
-    res.subdomains = [{"name": n, "source": "js_surface"} for n in sorted(names)[:MAX_HOSTNAMES]]
-    for s in secrets.values():
-        public = s["severity"] == "Info"
-        res.findings.append({
-            "title": s["title"], "severity": s["severity"], "key": s["key"], "tag": "js-secret", "cwe": "CWE-798",
-            "affected_url": s["where"][0],
-            "evidence": (f"Value {s['shown']} (middle hidden) is in: {', '.join(dict.fromkeys(s['where'][:5]))}. "
-                         + ("Keys of this type are normally public." if public else
-                            "Everyone who opens the site can read it. The key was not tried, so it may already be revoked.")),
-            "remediation": _PUBLIC_FIX if public else _SECRET_FIX,
-        })
+    found.finish()
+    res.endpoints += found.endpoints()
+    res.subdomains = found.subdomains()
+    res.findings = found.findings()
     if maps:
         res.findings.append({
             "title": "JavaScript source maps are public", "severity": "Low", "key": "sourcemap", "tag": "js-sourcemap", "cwe": "CWE-540",
@@ -397,8 +507,8 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
             "evidence": f"These source maps rebuild the original source code: {', '.join(maps[:10])}. Their content was not downloaded.",
             "remediation": "Do not publish .map files in production, or upload them only to your error tracker.",
         })
-    res.info = {"scripts": min(len(scripts), MAX_SCRIPTS), "inline_scripts": len(inline), "routes": len(routes),
-                "buckets": list(buckets.values()), "skipped_cap": max(0, len(scripts) - MAX_SCRIPTS)}
+    res.info = {"scripts": len(todo), "inline_scripts": len(inline), "routes": len(found.routes),
+                "buckets": list(found.buckets.values()), "skipped_cap": max(0, len(scripts) - MAX_SCRIPTS)}
     if failed:
         res.error = f"{failed} script(s) did not answer"
     return res

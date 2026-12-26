@@ -13,6 +13,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
 import { downloadFile, toCsv } from "@/lib/csv";
 import type { LogRow } from "@/lib/scanLog";
+import { ToolTags } from "@/components/ToolTags";
 import { groupStages, STAGE_ABOUT, stageIcon } from "@/lib/stages";
 import { createClient } from "@/lib/supabase/client";
 import type { Scan } from "@/lib/types";
@@ -215,7 +216,7 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
     return (
       <li className="flex min-h-11 items-center gap-2.5 px-1 py-2 text-[13px] text-muted">
         <Icon name={stageIcon(id)} size={17} className="text-muted-dim" />
-        <span className="min-w-0 flex-1">{stageLabel(id)}</span>
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">{stageLabel(id)}<ToolTags id={id} className="opacity-70" /></span>
         <StageMark status={active ? "waiting" : "unused"} />
         <span className="pr-6 text-xs">{active ? "Waiting" : "Did not run"}</span>
       </li>
@@ -230,7 +231,7 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
     <li>
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle} className="flex min-h-11 w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 px-1 py-2 text-left hover:bg-tint">
         <Icon name={stageIcon(id)} size={17} className="text-accent" />
-        <span className="min-w-0 flex-1 text-[13px]">{stageLabel(id)}</span>
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">{stageLabel(id)}<ToolTags id={id} /></span>
         <StageMark status={state} />
         <span className="text-xs tabular-nums text-muted"><span className={className}>{label}</span>{count !== undefined && `, ${count.toLocaleString()} found`}</span>
         <Icon name="chevron-down" size={14} className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />

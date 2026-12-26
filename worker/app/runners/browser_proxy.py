@@ -1,4 +1,4 @@
-"""The only way out for the screenshot browser.
+"""The only way out for the browser, katana and ffuf.
 
 A browser follows redirects, scripts and frames wherever a page sends it, so checking
 the first address says nothing about the next one. Chromium therefore gets no network
@@ -40,7 +40,7 @@ class BrowserProxy(socketserver.ThreadingTCPServer):
     block_on_close = False
     request_queue_size = 64
 
-    def __init__(self, seconds: float, extra_ports: set[int] = frozenset()) -> None:
+    def __init__(self, seconds: float, extra_ports: set[int] = frozenset(), max_bytes: int | None = None) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
         self.address = f"127.0.0.1:{self.server_address[1]}"
         self.ports = WEB_PORTS | extra_ports
@@ -48,7 +48,7 @@ class BrowserProxy(socketserver.ThreadingTCPServer):
         self.failed: dict[str, str] = {}     # allowed, but no connection
         self.opened: set[str] = set()
         self._seconds, self._ends = seconds, None  # the clock starts with the first request
-        self._bytes = 0
+        self._bytes, self._max_bytes = 0, max_bytes or MAX_BYTES
         self._sockets: set[socket.socket] = set()
         self._lock = threading.Lock()
 
@@ -85,8 +85,8 @@ class BrowserProxy(socketserver.ThreadingTCPServer):
         left = (self._ends or 0) - time.monotonic()
         if left <= 0:
             raise Refused("the time for this page is used up")
-        if self._bytes > MAX_BYTES:
-            raise Refused(f"the page loaded more than {MAX_BYTES >> 20} MB")
+        if self._bytes > self._max_bytes:
+            raise Refused(f"the page loaded more than {self._max_bytes >> 20} MB")
         return left
 
     def count(self, size: int) -> None:

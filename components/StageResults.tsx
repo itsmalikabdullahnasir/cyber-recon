@@ -119,7 +119,7 @@ const More = ({ total, shown = SHOWN }: { total: number; shown?: number }) => (t
 /** Checks that find names, addresses or software. Their results are the names themselves. */
 const NAME_STAGES = ["subfinder", "ctlogs", "dnsx", "ipv6"];
 /** Checks that find pages, next to any findings they report. */
-const ENDPOINT_STAGES = ["crawler", "js_surface", "wayback", "dirs", "api_discovery", "well_known"];
+const ENDPOINT_STAGES = ["crawler", "js_surface", "wayback", "dirs", "api_discovery", "api_fuzz", "well_known"];
 /** Findings carry the id of their check as `source`, apart from these older names. */
 const OTHER_SOURCES: Record<string, string[]> = {
   cve: ["cve-local"],

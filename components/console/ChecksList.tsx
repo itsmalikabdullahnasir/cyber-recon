@@ -1,3 +1,4 @@
+import { ToolTags } from "@/components/ToolTags";
 import { Icon } from "@/components/ui/Icon";
 import { STAGE_ABOUT, STAGE_LABELS, groupStages, stageIcon } from "@/lib/stages";
 
@@ -17,7 +18,7 @@ export function ChecksList({ checks }: { checks: string[] }) {
                 <li key={id} className="flex gap-2.5">
                   <Icon name={stageIcon(id)} size={16} className="mt-px text-accent" />
                   <span className="min-w-0">
-                    <span className="text-foreground">{STAGE_LABELS[id] ?? id}</span>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5"><span className="text-foreground">{STAGE_LABELS[id] ?? id}</span><ToolTags id={id} /></span>
                     {STAGE_ABOUT[id] && <span className="block text-muted">{STAGE_ABOUT[id]}</span>}
                   </span>
                 </li>

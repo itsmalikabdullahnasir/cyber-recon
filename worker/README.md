@@ -100,7 +100,27 @@ binary: `curl -sL https://raw.githubusercontent.com/epi052/feroxbuster/main/inst
 because it is slow and noisy; `ENABLE_NIKTO=true` turns it on. Ubuntu's packaged nikto is too old to
 write JSON reports: clone https://github.com/sullo/nikto and point `NIKTO_BIN` at it.
 
-### Step 1c — screenshots (optional)
+### Step 1c — katana, jsluice, ffuf, gowitness and waymore
+
+```bash
+bash deploy/install-tools.sh          # ARM64 only; run it again to update
+```
+It puts them in `~/tools/bin` with fixed versions and checks every download against its
+checksum. The worker finds them there by itself.
+
+| Tool | Used by | How it is run |
+| --- | --- | --- |
+| katana | `crawler` | After the worker's own crawl: follows links and reads scripts, then opens the front page in the browser to see which API calls it makes (only with `ENABLE_SCREENSHOTS=true`). GET only, same host, obeys `robots.txt`, stays away from links that log out, delete or buy. |
+| jsluice | `js_surface`, `crawler` | Reads the scripts already downloaded: addresses, methods, parameters, and keys, which are saved shortened. |
+| ffuf | `api_fuzz` | Tries the names in `wordlists/api.txt` in the API folders earlier checks found. GET only; no names that would change something. |
+| gowitness | screenshots | Takes the picture with Chrome (step 1d). If it returns none, the worker asks Chrome itself. |
+| waymore | `wayback` | Asks the Wayback Machine, Common Crawl and urlscan.io. If it fails, the worker asks the Wayback Machine itself. |
+
+katana, ffuf and the browsers go through the filter described in step 1d, so none of them can
+reach an internal address. Without a tool its check goes on with the worker's own code; only
+`api_fuzz` is skipped without ffuf.
+
+### Step 1d — screenshots (optional)
 
 ```bash
 bash deploy/install-chromium.sh       # run it again to update

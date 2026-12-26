@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
-import { groupStages, inRunOrder, STAGE_ABOUT, STAGE_LABELS, stageIcon } from "@/lib/stages";
+import { groupStages, inRunOrder, STAGE_ABOUT, STAGE_LABELS, stageIcon, toolsOf } from "@/lib/stages";
+import { ToolTags } from "@/components/ToolTags";
 import type { ModuleDef, ModuleRegistry, PipelineModule, PipelineProfile } from "@/lib/types";
 
 const START = "basic_passive";
@@ -32,6 +33,7 @@ export function PipelineBuilder() {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [find, setFind] = useState("");
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -137,6 +139,11 @@ export function PipelineBuilder() {
 
   const activeOn = [...on].filter(isActive).length;
   const editing = saved.find((profile) => profile.id === editingId);
+  const wanted = find.trim().toLowerCase();
+  const matches = (id: string) => !wanted || [nameOf(id), STAGE_ABOUT[id] ?? "", ...toolsOf(id).names].some((text) => text.toLowerCase().includes(wanted));
+  const shown = groupStages([...byId.keys(), ...modules.map((module) => module.id), "screenshots"].filter(matches));
+  // Two columns of about the same height, in reading order.
+  const columns = [shown.filter((group) => ["find", "look"].includes(group.id)), shown.filter((group) => !["find", "look"].includes(group.id))].filter((column) => column.length > 0);
   const same = (ids: string[]) => !editing && on.size === ids.length && ids.every((id) => on.has(id));
 
   return (
@@ -146,7 +153,7 @@ export function PipelineBuilder() {
         <ul className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {Object.entries(registry.profiles).map(([key, profile]) => (
             <ProfileTile
-              key={key} name={profile.name} description={profile.description} checks={profile.modules.length}
+              key={key} name={profile.name} description={profile.description} checks={profile.modules.length} ids={profile.modules}
               active={profile.modules.some(isActive)} chosen={same(profile.modules)}
               onOpen={() => open({ name: "", id: null, modules: profile.modules.map((id) => ({ id, enabled: true })) })}
             />
@@ -156,7 +163,7 @@ export function PipelineBuilder() {
             const enabled = list.filter((module) => module.enabled);
             return (
               <ProfileTile
-                key={profile.id} name={profile.name} description={profile.description || "Saved by your team"} checks={enabled.length}
+                key={profile.id} name={profile.name} description={profile.description || "Saved by your team"} checks={enabled.length} ids={enabled.map((module) => module.id)}
                 active={enabled.some((module) => isActive(module.id))} chosen={editingId === profile.id} busy={busy}
                 onOpen={() => open({ name: profile.name, id: profile.id, modules: list })} onDelete={() => void remove(profile)}
               />
@@ -191,31 +198,55 @@ export function PipelineBuilder() {
       {/* Close to the switches, which can be far below the form. */}
       <p role="status" className="card sticky top-3 z-20 border-border-strong bg-surface-raised px-4 py-3 text-[13px] empty:hidden">{note}</p>
 
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="relative min-w-0 flex-1 basis-64 sm:max-w-sm">
+          <span className="sr-only">Find a check or tool</span>
+          <Icon name="search" size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
+          <input type="search" value={find} onChange={(event) => setFind(event.target.value)} placeholder="Find a check or tool, like ffuf" className="field min-h-11 w-full !pl-10" />
+        </label>
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+          <span><span className="tool-tag">nmap</span> the tool it runs</span>
+          <span><span className="tool-tag tool-tag-own">built in</span> our own code</span>
+        </p>
+      </div>
+      {shown.length === 0 && <p className="card p-6 text-center text-sm text-muted">No check or tool is called &quot;{find.trim()}&quot;.</p>}
+
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        {groupStages([...byId.keys(), ...modules.map((module) => module.id)]).map((group) => (
-          <Card key={group.id}>
-            <h2 className="card-title">{group.label}</h2>
-            <p className="mt-0.5 text-xs text-muted">{group.about}</p>
-            <ul className="mt-3 divide-y divide-border">
-              {group.stages.map((id) => (
-                <CheckRow key={id} icon={stageIcon(id)} name={nameOf(id)} about={STAGE_ABOUT[id] ?? byId.get(id)?.description ?? ""} module={byId.get(id)} on={on.has(id)} onToggle={() => toggle(id)} nameOf={nameOf} />
-              ))}
-            </ul>
-          </Card>
+        {columns.map((column) => (
+          <div key={column[0].id} className="grid min-w-0 gap-4">
+            {column.map((group) => (
+              <Card key={group.id}>
+                <h2 className="card-title">{group.label}</h2>
+                <p className="mt-0.5 text-xs text-muted">{group.about}</p>
+                <ul className="mt-3 divide-y divide-border">
+                  {group.stages.map((id) => (id === "screenshots" ? <ScreenshotRow key={id} /> : (
+                    <CheckRow key={id} id={id} icon={stageIcon(id)} name={nameOf(id)} about={STAGE_ABOUT[id] ?? byId.get(id)?.description ?? ""} module={byId.get(id)} on={on.has(id)} onToggle={() => toggle(id)} nameOf={nameOf} />
+                  )))}
+                </ul>
+              </Card>
+            ))}
+          </div>
         ))}
       </div>
     </div>
   );
 }
 
-function ProfileTile({ name, description, checks, active, chosen, onOpen, onDelete, busy }: {
-  name: string; description: string; checks: number; active: boolean; chosen: boolean; onOpen: () => void; onDelete?: () => void; busy?: boolean;
+function ProfileTile({ name, description, checks, ids, active, chosen, onOpen, onDelete, busy }: {
+  name: string; description: string; checks: number; ids: string[]; active: boolean; chosen: boolean; onOpen: () => void; onDelete?: () => void; busy?: boolean;
 }) {
+  const tools = [...new Set(ids.flatMap((id) => (toolsOf(id).builtIn ? [] : toolsOf(id).names)))];
   return (
     <li className={`tile tile-hover relative flex min-w-0 ${chosen ? "border-accent bg-accent/10" : ""}`}>
       <button type="button" aria-pressed={chosen} onClick={onOpen} className="flex min-w-0 flex-1 flex-col items-start rounded-[13px] p-3.5 text-left">
         <span className={`max-w-full text-sm font-medium [overflow-wrap:anywhere] ${onDelete ? "pr-9" : ""}`}>{name}</span>
         <span className="mt-1 line-clamp-2 text-xs text-muted">{description}</span>
+        {tools.length > 0 && (
+          <span className="mt-2 flex flex-wrap gap-1" title={tools.join(", ")}>
+            {tools.slice(0, 5).map((tool) => <span key={tool} className="tool-tag">{tool}</span>)}
+            {tools.length > 5 && <span className="self-center text-xs text-muted">and {tools.length - 5} more</span>}
+          </span>
+        )}
         <span className="mt-auto flex flex-wrap items-center gap-1.5 pt-2.5">
           <span className="badge">{checks} {checks === 1 ? "check" : "checks"}</span>
           {active && <ActiveBadge />}
@@ -230,8 +261,25 @@ function ProfileTile({ name, description, checks, active, chosen, onOpen, onDele
 
 const ActiveBadge = () => <span className="badge border-warning/35 text-warning">Needs permission</span>;
 
-function CheckRow({ icon, name, about, module, on, onToggle, nameOf }: {
-  icon: IconName; name: string; about: string; module?: ModuleDef; on: boolean; onToggle: () => void; nameOf: (id: string) => string;
+/** Not a switch: the worker takes the pictures by itself once it has found live websites. */
+function ScreenshotRow() {
+  return (
+    <li className="flex min-h-14 items-center gap-3 py-2.5">
+      <Icon name={stageIcon("screenshots")} size={19} className="text-accent" />
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-sm font-medium">{STAGE_LABELS.screenshots}</span>
+          <ToolTags id="screenshots" />
+        </span>
+        <span className="mt-0.5 block text-xs text-muted">{STAGE_ABOUT.screenshots}</span>
+      </span>
+      <span className="shrink-0 text-xs text-muted">Every scan</span>
+    </li>
+  );
+}
+
+function CheckRow({ id, icon, name, about, module, on, onToggle, nameOf }: {
+  id: string; icon: IconName; name: string; about: string; module?: ModuleDef; on: boolean; onToggle: () => void; nameOf: (id: string) => string;
 }) {
   return (
     <li>
@@ -240,6 +288,7 @@ function CheckRow({ icon, name, about, module, on, onToggle, nameOf }: {
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-sm font-medium [overflow-wrap:anywhere]">{name}</span>
+            <ToolTags id={id} />
             {module?.tier === "active" && <ActiveBadge />}
             {!module ? <span className="badge">No longer on the server</span>
               : !module.installed ? <span className="badge border-danger/35 text-danger">Not installed</span>
