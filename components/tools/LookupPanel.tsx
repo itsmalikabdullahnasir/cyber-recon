@@ -2,7 +2,7 @@
 
 import { Component, useState, type ReactNode } from "react";
 import { Card, CardHeader } from "@/components/ui/Card";
-import { Icon, type IconName } from "@/components/ui/Icon";
+import { Icon, Spinner, type IconName } from "@/components/ui/Icon";
 
 /** What a check runs against: the field's name, an example, and what to say when it is empty. */
 const ADDRESS = {
@@ -58,7 +58,7 @@ export function LookupCard({ icon, title, about, kind, target, onTarget, onRun, 
       </form>
       {busy && (
         <p role="status" className="mt-3 flex items-center gap-2 text-xs text-muted">
-          <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-tint-strong border-t-accent" />
+          <Spinner size={15} className="text-accent" />
           {busyText ?? "Waiting for an answer. This can take a few seconds."}
         </p>
       )}

@@ -32,7 +32,7 @@ export function ScanChanges({ scanId, targetId, input }: { scanId: string; targe
   return (
     <Card>
       <CardHeader
-        icon="activity"
+        icon="compare"
         title="What changed"
         sub={diff && !diff.baseline ? diffText(diff.counts) || "Nothing, compared with the scan before" : "Compared with the scan before"}
       />
@@ -76,7 +76,7 @@ function CompareScans({ scanId, targetId, input }: { scanId: string; targetId: s
   return (
     <div className="mt-4 border-t border-border pt-4">
       {others === null ? (
-        <button type="button" onClick={() => void open()} className="btn btn-sm min-h-10"><Icon name="layers" size={13} /> Compare with another scan</button>
+        <button type="button" onClick={() => void open()} className="btn btn-sm min-h-10"><Icon name="compare" size={14} /> Compare with another scan</button>
       ) : others.length === 0 ? (
         <p className="text-[13px] text-muted">There is no other finished scan of {input} to compare with yet.</p>
       ) : (

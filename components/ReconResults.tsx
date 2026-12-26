@@ -254,8 +254,8 @@ export function ReconResults({
   if (rows.length === 0) {
     return (
       <Card>
-        <CardHeader icon="layers" title="Hosts and subdomains" />
-        <Empty icon="layers" className="mt-4" title="No results yet">Run a scan to fill this list.</Empty>
+        <CardHeader icon="network" title="Hosts and subdomains" />
+        <Empty icon="network" className="mt-4" title="No results yet">Run a scan to fill this list.</Empty>
       </Card>
     );
   }
@@ -265,7 +265,7 @@ export function ReconResults({
   return (
     <Card>
       <CardHeader
-        icon="layers"
+        icon="network"
         title="Hosts and subdomains"
         sub={`Showing ${shown.length.toLocaleString()} of ${filtered.length.toLocaleString()}, riskiest first`}
         action={

@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Card, CardHeader } from "@/components/ui/Card";
-import { Icon } from "@/components/ui/Icon";
-import { groupStages, inRunOrder, STAGE_ABOUT, STAGE_LABELS } from "@/lib/stages";
+import { Icon, type IconName } from "@/components/ui/Icon";
+import { groupStages, inRunOrder, STAGE_ABOUT, STAGE_LABELS, stageIcon } from "@/lib/stages";
 import type { ModuleDef, ModuleRegistry, PipelineModule, PipelineProfile } from "@/lib/types";
 
 const START = "basic_passive";
@@ -142,7 +142,7 @@ export function PipelineBuilder() {
   return (
     <div className="flex flex-col gap-4">
       <Card>
-        <CardHeader icon="layers" title="Start from" sub="Pick the closest one, then switch checks on or off below" />
+        <CardHeader icon="list-checks" title="Start from" sub="Pick the closest one, then switch checks on or off below" />
         <ul className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {Object.entries(registry.profiles).map(([key, profile]) => (
             <ProfileTile
@@ -156,7 +156,7 @@ export function PipelineBuilder() {
             const enabled = list.filter((module) => module.enabled);
             return (
               <ProfileTile
-                key={profile.id} name={profile.name} description={profile.description || "Your own workflow"} checks={enabled.length}
+                key={profile.id} name={profile.name} description={profile.description || "Saved by your team"} checks={enabled.length}
                 active={enabled.some((module) => isActive(module.id))} chosen={editingId === profile.id} busy={busy}
                 onOpen={() => open({ name: profile.name, id: profile.id, modules: list })} onDelete={() => void remove(profile)}
               />
@@ -198,7 +198,7 @@ export function PipelineBuilder() {
             <p className="mt-0.5 text-xs text-muted">{group.about}</p>
             <ul className="mt-3 divide-y divide-border">
               {group.stages.map((id) => (
-                <CheckRow key={id} name={nameOf(id)} about={STAGE_ABOUT[id] ?? byId.get(id)?.description ?? ""} module={byId.get(id)} on={on.has(id)} onToggle={() => toggle(id)} nameOf={nameOf} />
+                <CheckRow key={id} icon={stageIcon(id)} name={nameOf(id)} about={STAGE_ABOUT[id] ?? byId.get(id)?.description ?? ""} module={byId.get(id)} on={on.has(id)} onToggle={() => toggle(id)} nameOf={nameOf} />
               ))}
             </ul>
           </Card>
@@ -230,12 +230,13 @@ function ProfileTile({ name, description, checks, active, chosen, onOpen, onDele
 
 const ActiveBadge = () => <span className="badge border-warning/35 text-warning">Needs permission</span>;
 
-function CheckRow({ name, about, module, on, onToggle, nameOf }: {
-  name: string; about: string; module?: ModuleDef; on: boolean; onToggle: () => void; nameOf: (id: string) => string;
+function CheckRow({ icon, name, about, module, on, onToggle, nameOf }: {
+  icon: IconName; name: string; about: string; module?: ModuleDef; on: boolean; onToggle: () => void; nameOf: (id: string) => string;
 }) {
   return (
     <li>
       <button type="button" role="switch" aria-checked={on} onClick={onToggle} className="flex min-h-14 w-full items-center gap-3 rounded-lg py-2.5 text-left">
+        <Icon name={icon} size={19} className={`transition-colors ${on ? "text-accent" : "text-muted-dim"}`} />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-sm font-medium [overflow-wrap:anywhere]">{name}</span>

@@ -69,7 +69,7 @@ function HidingRules({ targetId }: { targetId: string }) {
 
   return (
     <Card>
-      <CardHeader icon="filter" title="Hidden findings" sub="Rules that keep known, harmless findings out of the open list" />
+      <CardHeader icon="eye-off" title="Hidden findings" sub="Rules that keep known, harmless findings out of the open list" />
       {message && <p role={message.failed ? "alert" : "status"} className={`mt-4 text-[13px] ${message.failed ? "text-danger" : "text-success"}`}>{message.text}</p>}
       {rules && rules.length === 0 && <p className="mt-4 text-[13px] text-muted">No rules yet. To make one, open a finding and choose &quot;Hide findings like this&quot;.</p>}
       {!!rules?.length && (

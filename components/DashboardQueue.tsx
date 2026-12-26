@@ -167,7 +167,7 @@ export function DashboardQueue({
   return (
     <Card>
       <CardHeader
-        icon="layers"
+        icon="queue"
         title="Queue"
         sub={queue.queued > 0 ? `About ${formatMinutes(estimate)} until it is empty, going by recent scans` : "Nothing is waiting"}
         action={

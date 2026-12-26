@@ -38,7 +38,7 @@ export function TargetChanges({ targetId }: { targetId: string }) {
   return (
     <Card>
       <CardHeader
-        icon="activity"
+        icon="compare"
         title="What changed"
         sub="Every scan is compared with the one before it"
         action={(kind || !!events?.length) && (
@@ -63,7 +63,7 @@ export function TargetChanges({ targetId }: { targetId: string }) {
         {events === null ? !error && <p className="py-10 text-center text-sm text-muted">Loading changes</p>
           : events.length ? <EventsByDay events={events} />
             : (
-              <Empty icon="activity" title={kind ? "No changes of this kind" : "No changes recorded yet"}>
+              <Empty icon="compare" title={kind ? "No changes of this kind" : "No changes recorded yet"}>
                 {kind ? "Choose another kind to see the rest." : "The first scan is the starting point. From the second one on, new names, ports, certificates and findings show up here."}
               </Empty>
             )}

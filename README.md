@@ -153,12 +153,13 @@ should be publicly reachable.
 The New Scan screen uses one **Workflow** selector. Built-in and saved
 workflows show their risk level and module sequence:
 
-- **Basic — Passive**: subdomains, DNS, HTTP probing, fingerprinting, origin
+- **Safe check**: subdomains, DNS, HTTP probing, fingerprinting, origin
   discovery, and CVE matching. Designed for read-only reconnaissance.
-- **Basic — Full (active)**: passive stages plus scoped active modules such as
+- **Full test**: passive stages plus scoped active modules such as
   nmap, directory discovery, and nuclei.
-- **Full — Everything**: includes the available active modules, including the
-  optional TLS audit and Nikto when enabled.
+- **Everything**: all checks, with the slow TLS audit and Nikto when enabled.
+- **For one job**: Asset map, CVE hunt, Web application, API check, Leaks and
+  exposed data, Servers and ports, DNS and email, Certificates and encryption.
 - **Saved workflows**: profiles created in Pipeline Builder.
 
 Passive modules read public sources and visit a site like a browser would.

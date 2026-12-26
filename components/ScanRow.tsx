@@ -117,7 +117,7 @@ export function ScanRow({ scan, assignTargets = [], scanHosts, scanFindings, sca
 
 /** The dashboard's icons, plus the two states it does not tell apart. */
 export function StateIcon({ state, scan }: { state: ScanState; scan: Pick<Scan, "status"> }) {
-  if (state === "stalled") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-danger/20 text-danger"><Icon name="pause" size={12} strokeWidth={2.4} /></span>;
-  if (state === "cancelled") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-tint-strong text-muted"><Icon name="stop" size={12} strokeWidth={2.4} /></span>;
+  if (state === "stalled") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-danger/20 text-danger"><Icon name="findings" size={13} strokeWidth={2.2} /></span>;
+  if (state === "cancelled") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-tint-strong text-muted"><Icon name="stop" size={13} strokeWidth={2.4} /></span>;
   return <ScanStatusIcon status={scan.status} />;
 }

@@ -509,28 +509,59 @@ def resolve_pipeline(ids: Iterable[str]) -> list[str]:
 
 _PASSIVE_IDS = [m.id for m in MODULES if m.tier == PASSIVE]
 
+
+def _workflow(name: str, description: str, *ids: str) -> dict:
+    """A ready-made set for one job. What its checks need is added by itself."""
+    return {"name": name, "description": description, "modules": resolve_pipeline(["dnsx", *ids, "change_monitor"]), "builtin": True}
+
+
 # Built-in profiles are editable starting points for the Pipeline Builder.
 # The slow TLS audit is left out of the standard full scan; users can add it
-# from the module list or load Full — Everything.
+# from the module list or load Everything.
 BUILTIN_PROFILES: dict[str, dict] = {
     "basic_passive": {
-        "name": "Basic — Passive",
+        "name": "Safe check",
         "description": "Looks without touching anything it should not: names, addresses, live sites, software, certificates and known CVEs.",
         "modules": _PASSIVE_IDS,
         "builtin": True,
     },
     "basic_full": {
-        "name": "Basic — Full (active)",
+        "name": "Full test",
         "description": "The passive scan plus active checks on authorized hosts: ports, hidden folders, known flaws, exposed files and APIs.",
         "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto")]),
         "builtin": True,
     },
     "full_all": {
-        "name": "Full — Everything",
+        "name": "Everything",
         "description": "Every check, including the slow TLS audit and the noisy web server test. Load it and remove what you don't want.",
         "modules": [m.id for m in MODULES],
         "builtin": True,
     },
+    "asset_map": _workflow(
+        "Asset map", "Only finds what exists: names, addresses, live sites, real servers and old URLs. Safe on any target.",
+        "subfinder", "ctlogs", "httpx", "fingerprint", "tls_cert", "origin", "wayback"),
+    "cve_hunt": _workflow(
+        "CVE hunt", "Finds software versions on sites and open ports, matches them with known CVEs, then tests for the flaws themselves.",
+        "httpx", "fingerprint", "nmap", "cve", "nuclei", "validator"),
+    "web_app": _workflow(
+        "Web application", "One site in depth: pages, forms, scripts, hidden folders, exposed files, headers and known flaws.",
+        "httpx", "fingerprint", "tls_cert", "js_surface", "cve", "web_headers", "well_known", "crawler", "dirs", "nuclei",
+        "exposure", "open_redirect", "validator"),
+    "api_check": _workflow(
+        "API check", "Finds API paths, descriptions and GraphQL, then checks for management pages open without a login.",
+        "httpx", "fingerprint", "js_surface", "well_known", "wayback", "crawler", "api_discovery", "api_security", "validator"),
+    "leak_check": _workflow(
+        "Leaks and exposed data", "Looks for keys in scripts, public .env, .git and backup files, open storage buckets and open databases.",
+        "httpx", "js_surface", "well_known", "wayback", "crawler", "nmap", "service_exposure", "exposure", "cloud_storage", "validator"),
+    "infrastructure": _workflow(
+        "Servers and ports", "Open ports, the services behind them, IPv6 and known CVEs. For IP addresses and server ranges.",
+        "httpx", "fingerprint", "origin", "ipv6", "nmap", "service_exposure", "cve", "validator"),
+    "dns_mail": _workflow(
+        "DNS and email", "Name server mistakes, forgotten names somebody could take over, and protection against fake email.",
+        "subfinder", "ctlogs", "dnsx", "email_dns", "subdomain_takeover", "dns_zone"),
+    "tls_audit": _workflow(
+        "Certificates and encryption", "Certificate details and a full test of the encryption settings. Slow.",
+        "httpx", "tls_cert", "web_headers", "testssl"),
 }
 
 # "enrich" only refreshes one known host.

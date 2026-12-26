@@ -6,11 +6,14 @@ const CATEGORY_ICON: Record<string, IconName> = {
   Government: "bank",
   CTF: "flag",
   Healthcare: "heart",
-  Finance: "bank",
+  Finance: "money",
   Retail: "cart",
-  Telecom: "activity",
-  Startup: "layers",
+  Telecom: "tower",
+  Startup: "rocket",
+  Other: "folder",
 };
+
+export const CATEGORIES = Object.keys(CATEGORY_ICON);
 
 /** Categories are free text, so anything unknown gets the folder. */
 export function categoryIcon(category: string): IconName {

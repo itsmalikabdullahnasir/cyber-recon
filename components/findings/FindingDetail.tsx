@@ -217,7 +217,7 @@ export function FindingDetail({ finding, members, onClose, onUpdated }: {
               <SuppressForm finding={finding} onDone={() => { onUpdated(); onClose(); }} onCancel={() => setHiding(false)} />
             ) : (
               <div className="flex flex-wrap gap-2">
-                {isOpen(finding) && <button type="button" onClick={() => setHiding(true)} className="btn btn-sm min-h-10"><Icon name="filter" size={13} /> Hide findings like this</button>}
+                {isOpen(finding) && <button type="button" onClick={() => setHiding(true)} className="btn btn-sm min-h-10"><Icon name="eye-off" size={14} /> Hide findings like this</button>}
                 <button type="button" disabled={saving} onClick={remove} className="btn btn-sm btn-ghost min-h-10 hover:text-danger"><Icon name="trash" size={13} /> Delete</button>
               </div>
             )}

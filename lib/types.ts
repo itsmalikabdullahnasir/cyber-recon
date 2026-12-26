@@ -364,30 +364,6 @@ export const STATUS_COLORS: Record<TargetStatus, string> = {
   Done: "border-success/40 bg-success/10 text-success",
 };
 
-export const CATEGORY_ICONS: Record<string, string> = {
-  University: "🎓",
-  Corp: "🏢",
-  Government: "🏛️",
-  CTF: "🏆",
-  Healthcare: "🏥",
-  Finance: "🏦",
-  Retail: "🛒",
-  Telecom: "📡",
-  Startup: "🚀",
-  Other: "📁",
-};
-
-export const ATTACK_VECTOR_ICONS: Record<string, string> = {
-  Network: "🌐",
-  Web: "🕸️",
-  Wireless: "📡",
-  Social: "👥",
-  Physical: "🔑",
-  Cloud: "☁️",
-  API: "⚡",
-  Mobile: "📱",
-};
-
 export const COMMON_PORTS: Record<number, string> = {
   21: "FTP",
   22: "SSH",

@@ -68,7 +68,10 @@ export function UserAvatar({
   const hue = seed % 360;
   const hue2 = (hue + 40) % 360;
   const points = 6 + (seed % 3); // 6–8 lobes
-  const p0 = blobPath(seed, size, points);
+  // At text size a blob reads as a cut-off icon, so small avatars are plain circles.
+  const small = size < 22;
+  const r = size / 2;
+  const p0 = small ? `M0,${r} a${r},${r} 0 1 0 ${size},0 a${r},${r} 0 1 0 ${-size},0 Z` : blobPath(seed, size, points);
   // Two more blobs with the SAME structure (same point count) so the shape can
   // morph smoothly between them when animated.
   const p1 = blobPath((seed ^ 0x5bd1e995) >>> 0, size, points);
@@ -80,8 +83,9 @@ export function UserAvatar({
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
         <defs>
           <radialGradient id={`b-${id}`} cx="35%" cy="30%" r="80%">
-            <stop offset="0%" stopColor={`hsl(${hue2} 85% 66%)`} />
-            <stop offset="100%" stopColor={`hsl(${hue} 68% 44%)`} />
+            {/* oklch keeps the white initial readable (4.5:1) on every hue, yellow too. */}
+            <stop offset="0%" stopColor={`oklch(0.52 0.17 ${hue2})`} />
+            <stop offset="100%" stopColor={`oklch(0.42 0.14 ${hue})`} />
           </radialGradient>
         </defs>
         <path d={p0} fill={`url(#b-${id})`}>
@@ -102,7 +106,7 @@ export function UserAvatar({
           y="52%"
           dominantBaseline="central"
           textAnchor="middle"
-          fontSize={size * 0.42}
+          fontSize={size * (small ? 0.55 : 0.42)}
           fontWeight={700}
           fill="rgba(255,255,255,0.95)"
           fontFamily="var(--font-sans), system-ui, sans-serif"

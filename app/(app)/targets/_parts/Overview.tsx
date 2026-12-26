@@ -34,7 +34,7 @@ export function Overview({ target, data, onOpen }: { target: Target; data: Overv
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader icon="activity" title="What changed" action={events.length > 0 && <button type="button" onClick={() => onOpen("changes")} className="btn btn-sm min-h-10">All changes</button>} />
+          <CardHeader icon="compare" title="What changed" action={events.length > 0 && <button type="button" onClick={() => onOpen("changes")} className="btn btn-sm min-h-10">All changes</button>} />
           {events.length ? (
             <ul className="mt-3 divide-y divide-border">
               {events.map((event) => (
@@ -63,7 +63,7 @@ export function Overview({ target, data, onOpen }: { target: Target; data: Overv
 
       {target.description && (
         <Card>
-          <CardHeader icon="flag" title="About this target" />
+          <CardHeader icon="info" title="About this target" />
           <p className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-relaxed text-muted [overflow-wrap:anywhere]">{target.description}</p>
         </Card>
       )}

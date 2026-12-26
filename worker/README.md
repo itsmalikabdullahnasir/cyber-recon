@@ -100,6 +100,24 @@ binary: `curl -sL https://raw.githubusercontent.com/epi052/feroxbuster/main/inst
 because it is slow and noisy; `ENABLE_NIKTO=true` turns it on. Ubuntu's packaged nikto is too old to
 write JSON reports: clone https://github.com/sullo/nikto and point `NIKTO_BIN` at it.
 
+### Step 1c — screenshots (optional)
+
+```bash
+bash deploy/install-chromium.sh       # run it again to update
+```
+Then set `ENABLE_SCREENSHOTS=true` in `.env`. The script installs Google's signed Chrome
+package (arm64 and amd64; Ubuntu's `chromium-browser` is a snap and does not run inside
+the service), lets the daily system updates keep it current, and starts it once to prove
+that it works with its sandbox on. The worker's `/diagnostics` answer says whether it still starts (`works`, `problem`).
+
+A page can send a browser anywhere, so the browser has no network of its own. All its
+traffic goes through `app/runners/browser_proxy.py`, which looks up each name, refuses it
+when any of its addresses is not public (this machine, the private network, the cloud
+metadata service) and connects to exactly the address it checked. A picture that fails is
+named in the scan log with the reason; the scan goes on. Pictures get at most a quarter
+of a scan's time. The browser also loads what a page includes from other sites, and
+Chrome itself contacts Google when it starts (without telling it which page it opens).
+
 ---
 
 ## Step 2 — Configure secrets
@@ -127,7 +145,7 @@ Fill in:
 .venv/bin/python -m app.cve_db lookup nginx 1.18.0   # sanity check
 ```
 *What this does:* mirrors NVD into `/home/ubuntu/recon/cve.sqlite3`. Scans then
-match `product + version` offline. A nightly timer (Step 6) keeps it fresh with
+match `product + version` offline. A timer (Step 6, every six hours) keeps it fresh with
 incremental pulls. If you skip this, scans still run, but the CVE stage says
 `failed` until the first sync has finished. A sync that stops half way goes on from
 there the next time.
@@ -182,7 +200,7 @@ untested on the machine; the file says how to try them.
 
 ---
 
-## Step 6 — Schedule the nightly CVE sync
+## Step 6 — Schedule the CVE sync
 
 ```bash
 sudo cp deploy/cve-sync.service deploy/cve-sync.timer /etc/systemd/system/
@@ -341,7 +359,9 @@ sudo systemctl restart recon-worker
 - **Monitors** (`scan_schedules`) run passive scans behind everything else.
 - **Disk:** scan folders are deleted after 14 days, except screenshots that are still
   shown. Below 2 GB free no new scan starts.
-- **Logs:** `journalctl -u recon-worker -f`. Per-scan tool output is under
+- **Logs:** the scan page shows what each check did, in plain words (table `scan_logs`,
+  sentences in `app/scanlog.py`). The service log is
+  `journalctl -u recon-worker -f`. Per-scan tool output is under
   `RESULTS_DIR/<scan_id>/`.
 
 ## Adding a check

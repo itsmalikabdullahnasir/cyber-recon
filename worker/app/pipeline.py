@@ -34,6 +34,7 @@ from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
 from .runners import webutil
 from .runners.base import Ctx, Result
+from .scanlog import ScanLog, clean, duration, number
 from .scope import Scope, ScopeReader
 from .supa import RpcMissing, Supabase, now_iso
 from .validation import normalize_domain, normalize_public_ip, parse_target
@@ -153,20 +154,23 @@ class Pipeline:
         self.scope = ScopeReader(db, self.target_id)
         self._pushed = 0.0
         self._dirty = False
-        self._logs: list[dict] = []
+        self.log = ScanLog(self.scan_id, (self.s.supabase_service_key, self.s.worker_secret, self.s.nvd_api_key, self.s.discord_webhook_url))
+        self._hung = False
 
     # -- bookkeeping ---------------------------------------------------------
-    def stage(self, name: str, status: str, /, **info) -> None:
-        """Record where a stage is. A failed write never fails the scan."""
+    def stage(self, name: str, status: str, /, say: str | None = None, **info) -> None:
+        """Record where a stage is. A failed write never fails the scan. `say` is for
+        the log, when the sentence it makes from info would not fit."""
         if status == "running":
             self._checkpoint()
         with self._lock:
             progress = status == "running" and self.stages.get(name, {}).get("status") == "running"
             self.stages[name] = {**{k: v for k, v in info.items() if v is not None}, "status": status, "at": now_iso()}
-            if not progress:
+            if progress:
+                self.log.progress(name, info)
+            else:
                 log.info("scan %s stage %s %s %s", self.scan_id, name, status, info)
-                self._logs.append({"scan_id": self.scan_id, "level": "error" if status == "failed" else "info",
-                                   "stage": name, "message": f"Stage {name} {status}", "metadata": info})
+                self.log.stage(name, status, info, say)
             self._dirty = True
             # Skipped stages come in bunches: the next real write carries them.
             if status in ("skipped", "refused") or (progress and time.monotonic() - self._pushed < PROGRESS_SECONDS):
@@ -203,15 +207,6 @@ class Pipeline:
         except Exception:
             log.exception("progress write failed for %s", self.scan_id)
 
-    def _flush_logs(self) -> None:
-        with self._lock:
-            rows, self._logs = self._logs, []
-        if rows:
-            try:
-                self.db.insert("scan_logs", rows)
-            except Exception:
-                log.warning("scan log write failed for %s", self.scan_id, exc_info=True)
-
     def _stop_tools(self) -> None:
         self._cancel.set()
         proc.cancel(self.workdir)
@@ -241,6 +236,7 @@ class Pipeline:
         while not stop.wait(HEARTBEAT_SECONDS):
             if time.monotonic() > self.ends + OVERRUN_SECONDS:
                 log.error("scan %s hangs far past its time limit, giving up", self.scan_id)
+                self._hung = True
                 self._stop_tools()
                 return  # without a heartbeat the reaper takes the row
             try:
@@ -249,7 +245,7 @@ class Pipeline:
                 elif self._dirty:
                     with self._lock:
                         self._push()
-                self._flush_logs()
+                self.log.flush(self.db)
             except Exception as e:
                 log.warning("heartbeat of %s failed: %s", self.scan_id, e)
 
@@ -339,7 +335,7 @@ class Pipeline:
                     self._end_failed(str(e))
             else:
                 self._end_done()
-            self._flush_logs()
+            self.log.flush(self.db)
         finally:
             stop.set()
             if ticker.is_alive():
@@ -368,11 +364,18 @@ class Pipeline:
         if not rows:
             raise ScanCancelled()
         self.fence["started_at"] = f"eq.{rows[0]['started_at']}"
+        minutes, tries = round((self.ends - self.began) / 60), int(self.scan.get("retry_count") or 0)
+        kind = {"full": "Full scan", "passive": "Passive scan"}.get(self.mode, "Refresh")
+        self.log.add("scan_started", f"{kind} of {self.scan['input']} started: {number(len(self.plan), 'check')}, at most {minutes} minutes."
+                     + (f" This is try {tries + 1}." if tries else ""), mode=self.mode, checks=len(self.plan), minutes=minutes)
 
     def _summary_values(self) -> dict:
         now = now_iso()
         return {"finished_at": now, "last_stage_at": now, "stages": self.stages,
                 "duration_seconds": int(time.monotonic() - self.began), **self._counters()}
+
+    def _took(self) -> str:
+        return duration(time.monotonic() - self.began)
 
     def _close_stages(self, status: str, **info) -> None:
         for stage in self.stages.values():
@@ -403,6 +406,13 @@ class Pipeline:
                                   **({"diff": self.diff} if self.diff else {})}):
             return self._end_stopped()
         live = sum(h.get("status") == "Live" and h.get("scan_id") == self.scan_id for h in self.hosts.values())
+        states = Counter(self.stages[i]["status"] for i in self.plan)
+        words = [f"{states[s]} {text}" for s, text in (("failed", "failed"), ("refused", "not allowed"), ("skipped", "skipped")) if states[s]]
+        self.log.add("scan_done", f"Scan finished in {self._took()}: {number(len(self.subs), 'name')}, {number(live, 'live server')}, "
+                     f"{number(self.findings_new, 'new finding')}, {self.findings_updated} seen again."
+                     + (f" Checks: {states['done']} done, {', '.join(words)}." if words else f" All {states['done']} checks are done."),
+                     "warning" if states["failed"] or states["refused"] else "info",
+                     findings_new=self.findings_new, findings_seen_again=self.findings_updated, live_hosts=live, checks=dict(states))
         summary = f"{self.scan['input']}: {len(self.subs)} subdomains, {live} live hosts, {self.findings_new} new findings"
         if self.findings_reopened:
             summary += f" · {self.findings_reopened} fixed finding(s) seen again and reopened"
@@ -422,6 +432,7 @@ class Pipeline:
 
     def _end_failed(self, error: str) -> None:
         self._close_stages("failed", error=error[:200])
+        self.log.add("scan_failed", f"Scan failed after {self._took()}: {clean(error).rstrip('.')}. What it found until then is kept.", "error", error=error)
         if not self._final_write({"status": "failed", "error": error[:1000], **self._summary_values()}):
             return
         self.db.notify(self.email, f"❌ Scan failed: {self.scan['input']}", error[:300], self.target_id)
@@ -432,11 +443,14 @@ class Pipeline:
         if self.interrupted:
             # Not the scan's fault, so no retry is spent.
             log.info("scan %s goes back to the queue: the worker is stopping", self.scan_id)
+            self.log.add("scan_requeued", f"The scan server is restarting, so this scan stopped after {self._took()}. It starts again by itself.", "warning")
             self._final_write({"status": "queued", "stage": None, "stages": {}, "started_at": None, "completed_stages": 0,
                                "worker_heartbeat_at": None,
                                **({"claimed_by": None, "lease_expires_at": None} if "claimed_by" in self.scan else {})})
             return
         log.info("scan %s was stopped", self.scan_id)
+        self.log.add("scan_stopped", f"The scan hung far past its time limit and was given up after {self._took()}." if self._hung else
+                     f"This run was stopped after {self._took()}. What it found until then is kept.", "error" if self._hung else "warning")
         self._close_stages("skipped", detail="the scan was stopped")
         try:
             # Stop already set the status. This only adds what was found, and only if
@@ -487,15 +501,15 @@ class Pipeline:
         self._guarded("scoring", self._score_hosts)
         self._run_batch(["change_monitor"])
 
-    @staticmethod
-    def _guarded(what: str, fn: Callable[[], None]) -> None:
+    def _guarded(self, what: str, fn: Callable[[], None]) -> None:
         """For housekeeping steps that are not a stage."""
         try:
             fn()
         except ScanCancelled:
             raise
-        except Exception:
+        except Exception as e:
             log.exception("%s failed", what)
+            self.log.add("note", f"{what.capitalize()} did not work: {clean(str(e)).rstrip('.') or type(e).__name__}. The scan goes on.", "warning")
 
     @staticmethod
     def _zone(name: str) -> str:
@@ -553,6 +567,7 @@ class Pipeline:
                 blocked = no[1].startswith("needs \"")
                 self.stage(m.id, no[0], detail=no[1], **({"blocked": True} if blocked else {}))
                 return
+            self.log.begin(m.id)
             (handler or getattr(self, f"_do_{m.id}", self._generic))(m)
         except ScanCancelled:
             raise
@@ -859,9 +874,10 @@ class Pipeline:
         # cloud-metadata address is never contacted.
         public = {n: r for n, r in resolved.items() if r["ips"] and all(normalize_public_ip(ip) for ip in r["ips"])}
         if len(public) < len(resolved) and "dnsx" in self.stages:
-            self.stage("dnsx", self.stages["dnsx"]["status"], **{
-                **{k: v for k, v in self.stages["dnsx"].items() if k not in ("status", "at")},
-                "skipped_private": len(resolved) - len(public)})
+            private = len(resolved) - len(public)
+            self.stages["dnsx"]["skipped_private"], self._dirty = private, True
+            self.log.add("note", f"{number(private, 'name')} left alone, because {'it points' if private == 1 else 'they point'} "
+                         "to a private address.", stage="dnsx", skipped_private=private)
         keep = sorted(names, key=lambda n: (n not in (self.domain, self.apex), n not in resolved, self._rank(n)))
         kept = keep[: max(1, self.s.max_subdomains)]
         cut = len(found) - len(kept)
@@ -964,19 +980,31 @@ class Pipeline:
         loads everything the page asks for."""
         if not self.s.enable_screenshots or not self.probes or self.mode == "enrich":
             return
-        self._guarded("screenshots", self._screenshots)
+        try:
+            self._screenshots()
+        except ScanCancelled:
+            raise
+        except Exception as e:
+            self._checkpoint()
+            log.exception("screenshots failed")
+            self.stage("screenshots", "failed", error=str(e)[:300] or type(e).__name__)
 
     def _screenshots(self) -> None:
         pages, over = self._pick_hosts(list(self.probes.items()), self.s.screenshot_max_hosts)
-        self.stage("screenshots", "running", hosts=len(pages))
-        saved = errors = 0
+        left_out = {"skipped_cap": over} if over else {}
+        # Pictures are extra: they get a quarter of the time, the checks the rest.
+        until = time.monotonic() + (self.ends - time.monotonic()) / 4
+        self.stage("screenshots", "running", hosts=len(pages), **left_out)
+        saved, errors, refused, blocked = 0, [], [], []
 
         def shoot(item: tuple[str, dict]) -> dict | None:
+            if time.monotonic() > until:
+                raise HostSkipped("no time left for pictures")
             self._checked(MODULES_BY_ID["httpx"], item[0])
             return runner("screenshot").run(self._url_for(*item), self.workdir, self._safe(item[0]), item[1].get("title"))
 
-        def captured(_: int, item: tuple[str, dict], image: dict | None, error: Exception | None) -> None:
-            nonlocal saved, errors
+        def captured(i: int, item: tuple[str, dict], image: dict | None, error: Exception | None) -> None:
+            nonlocal saved
             name, probe = item
             try:
                 if error:
@@ -987,12 +1015,22 @@ class Pipeline:
                         "scan_id": self.scan_id, "hostname": name, "url": probe["url"],
                         "page_type": image["page_type"], "image_path": str(image["path"]), "byte_size": image["bytes"]})
                     saved += 1
+                    if image.get("refused"):
+                        blocked.append(f"{name}: {', '.join(list(image['refused'])[:3])}")
+            except HostSkipped as e:
+                refused.append(f"{name}: {e}")
             except Exception as e:
+                self._checkpoint()
                 log.warning("screenshot %s: %s", name, e)
-                errors += 1
+                errors.append(f"{name}: {str(e)[:200]}")
+            if i < len(pages):
+                self.stage("screenshots", "running", done=i, hosts=len(pages), **left_out)
 
         self._each_host(pages, shoot, captured, key=self._server_of)
-        self.stage("screenshots", "done", captured=saved, failed=errors, skipped_cap=over or None)
+        info = {"errors": errors[:10] or None, "refused_hosts": refused[:10] or None, **left_out}
+        if errors and len(errors) + len(refused) == len(pages):
+            return self.stage("screenshots", "failed", error=errors[0], **info)
+        self.stage("screenshots", "done", captured=saved, failed=len(errors) or None, blocked_requests=blocked[:10] or None, **info)
 
     def _do_fingerprint(self, m: ModuleDef) -> None:
         items, over = self._pick_hosts(list(self.probes.items()), self.s.max_heavy_hosts)
@@ -1034,6 +1072,7 @@ class Pipeline:
         if before.get("status") not in ("done", "failed") or not self.s.enable_wafw00f or self._out_of_time():
             return
         info = {k: v for k, v in before.items() if k not in ("status", "at")}
+        said: list[str] = []
 
         def detect() -> None:
             m = replace(MODULES_BY_ID["fingerprint"], tier=ACTIVE, behind_cdn=True)
@@ -1056,15 +1095,17 @@ class Pipeline:
                         self._upsert_hosts({ip: {"waf": waf}})
 
             if items:
-                self.stage("fingerprint", "running", **info)
+                self.stage("fingerprint", "running", say=f"Looking for a firewall in front of {number(len(items), 'site')}.", **info)
                 self._each_host(items, ask, answered, key=self._server_of)
                 info.update(waf=found, **({"waf_failed": failed} if failed else {}))
+                said.append(f"Firewall test finished: found in front of {number(found, 'site')}"
+                            + (f", {number(failed, 'site')} could not be tested." if failed else "."))
 
         try:
             self._guarded("firewall detection", detect)
         finally:
             if self.stages["fingerprint"]["status"] == "running":
-                self.stage("fingerprint", before["status"], **info)
+                self.stage("fingerprint", before["status"], say=(said or ["The firewall test did not finish."])[0], **info)
 
     def _write_tech(self) -> None:
         """Technologies are written once, after every detector had its say."""
@@ -1198,9 +1239,45 @@ class Pipeline:
             for label, version in tech_versions(p["tech"]):
                 vendor, product, _ = cve_db.resolve_product(label)
                 matches.append((label, version, vendor, product, self._host_ip_for(p), name))
-        rows = self._cve_rows(matches)
+        rows = self._cve_rows(matches) + self._dotnet_rows()
         self.covered |= {("cve-local", n) for n in self.probes if n in self._tech_read and n not in self._cves_elsewhere}
         self.stage(m.id, "done", findings=self._save_findings(rows), source="websites")
+
+    def _dotnet_rows(self) -> list[dict]:
+        """ASP.NET sites tell which .NET runtime they use, never the release or its
+        patches. Version matching finds nothing there, so the CVEs attackers use against
+        .NET Framework become one finding per server that asks for a look at the patches."""
+        sites = []
+        for name, p in self.probes.items():
+            versions = {t.partition(":")[2].strip() for t in p["tech"] if t.lower().partition(":")[0].strip() == "microsoft asp.net"}
+            if versions:
+                sites.append((not any(versions), self._rank(name), name, max(versions)))
+        rows = []
+        with cve_db.connect(readonly=True) as conn:
+            kev = cve_db.load_kev(conn)
+            for unsure, _, name, version in sorted(sites):  # sites that name their version speak for the server
+                ip = self._host_ip_for(self.probes[name])
+                if (ip or name, ".net_framework") in self._cves_done:
+                    self._cves_elsewhere.add(name)
+                    continue
+                release, cves = cve_db.dotnet_exploited(conn, version or None, kev)
+                if not cves:
+                    continue
+                self._cves_done.add((ip or name, ".net_framework"))
+                newest, older = cves[0], ", ".join(c["id"] for c in cves[1:])
+                uses = f"uses .NET Framework {release} (runtime {version})" if release else "says it uses ASP.NET"
+                rows.append(self._row({
+                    "title": f"ASP.NET site: check the patch for {newest['id']}", "key": f"{newest['id']}:.net_framework",
+                    "severity": "Medium" if unsure else "High", "cvss": newest["cvss"], "cwe": newest["cwe"], "cve_id": newest["id"],
+                    "evidence": (f"{name} {uses}.\n\n{newest['id']}: {newest['summary']}\n\nAttackers use this flaw (CISA list of exploited flaws). "
+                                 + (f"Older ones they use in .NET Framework: {older}.\n\n" if older else "\n\n")
+                                 + "This is not proof: a site does not tell from outside whether the patch is installed"
+                                 + (", and ASP.NET Core, which can look the same, is not affected." if unsure else ".")),
+                    "remediation": (f"Install the newest Windows and .NET Framework updates on the server. https://nvd.nist.gov/vuln/detail/{newest['id']}\n"
+                                    "A full scan or the CVE hunt workflow also tests for the flaw itself, if nuclei has a check for it."),
+                    "ip": ip, "tags": ["cve", "auto", "unconfirmed"] + ([] if unsure else ["kev"]), "finding_priority": "Medium" if unsure else "High",
+                }, "cve-local", "CVE", name, self.probes[name].get("url")))
+        return rows
 
     def _cves_from_ports(self, m: ModuleDef) -> None:
         if not cve_db.is_ready():
@@ -1218,8 +1295,9 @@ class Pipeline:
                 if product and (cpe_version or version):
                     matches.append((f"{label} ({port['port']}/{port['protocol']})", cpe_version or version, vendor, product, ip, None))
             self.covered.add(("cve-local", ip))
-        saved = self._save_findings(self._cve_rows(matches))
-        self.stage(m.id, "done", findings=(self.stages.get("cve", {}).get("findings") or 0) + saved, source="websites and ports")
+        total = self._save_findings(self._cve_rows(matches)) + (self.stages.get("cve", {}).get("findings") or 0)
+        self.stage(m.id, "done", say=f"{m.name} also looked at the open ports: {number(total, 'finding')} in total.", findings=total,
+                   source="websites and ports")
 
     def _cve_rows(self, matches: list[tuple[str, str, str | None, str, str | None, str | None]]) -> list[dict]:
         """matches: (label, version, vendor, product, ip, name). One finding per server,

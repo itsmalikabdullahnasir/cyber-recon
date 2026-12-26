@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { downloadFile, toCsv } from "@/lib/csv";
 import { SEVERITY_ORDER, type Scan } from "@/lib/types";
+import { CVE_ID } from "@/lib/cve";
 import { Card, Empty } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
 import { BulkBar } from "@/components/findings/BulkBar";
@@ -217,7 +219,9 @@ export function FindingsWorkbench({ targetId }: { targetId?: string }) {
               ) : loading ? (
                 <p className="py-14 text-center text-sm text-muted">Loading findings</p>
               ) : !loaded?.error && (
-                active.length > 0 ? (
+                CVE_ID.test(filters.query.trim().toUpperCase()) ? (
+                  <Empty icon="search" title="No finding names this CVE" action={<Link href={`/cve/${filters.query.trim().toUpperCase()}`} className="btn min-h-10">Look it up</Link>}>See what it is and whether our scans look for it.</Empty>
+                ) : active.length > 0 ? (
                   <Empty icon="search" title="No findings match" action={<button type="button" onClick={clearFilters} className="btn min-h-10">Clear filters</button>}>Change the search or remove a filter to see more.</Empty>
                 ) : filters.view === "attention" ? (
                   <Empty icon="shield" title="Nothing needs your attention" action={<button type="button" onClick={() => change({ view: "all" }, "push")} className="btn min-h-10">See all findings</button>}>

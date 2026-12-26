@@ -1,3 +1,5 @@
+import type { IconName } from "@/components/ui/Icon";
+
 // Pipeline stages in the order they run, with short names for the interface.
 // Keep this in step with MODULES / BUILTIN_PROFILES in
 // worker/app/modules/registry.py: same ids, same execution order.
@@ -40,7 +42,49 @@ export const STAGE_LABELS: Record<string, string> = {
   open_redirect: "Open redirects",
   validator: "Double-check findings",
   change_monitor: "What changed",
+  screenshots: "Screenshots",
 };
+
+/** One icon per check, used wherever a check is listed. No two checks share one. */
+export const STAGE_ICONS: Record<string, IconName> = {
+  subfinder: "network",
+  ctlogs: "scroll",
+  dnsx: "signpost",
+  httpx: "globe",
+  fingerprint: "layers",
+  tls_cert: "award",
+  js_surface: "file-code",
+  origin: "map-pin",
+  cve: "shield-alert",
+  web_headers: "shield",
+  well_known: "audit",
+  email_dns: "mail-check",
+  wayback: "archive",
+  subdomain_takeover: "flag",
+  dns_zone: "settings",
+  ipv6: "binary",
+  nmap: "door",
+  service_exposure: "lock-open",
+  testssl: "lock",
+  crawler: "waypoints",
+  dirs: "folder-search",
+  nuclei: "bug",
+  nikto: "server",
+  exposure: "file-warning",
+  cloud_storage: "cloud",
+  api_discovery: "braces",
+  api_security: "key",
+  open_redirect: "corner-up-right",
+  validator: "check-check",
+  change_monitor: "compare",
+  screenshots: "camera",
+};
+/** A check this app does not know yet gets the general scan icon. */
+export const stageIcon = (id: string): IconName => STAGE_ICONS[id] ?? "scan";
+
+/** The programs on the scan server. Most of them do the work of one check and share its icon. */
+const TOOL_STAGE: Record<string, string> = { feroxbuster: "dirs", whatweb: "fingerprint", chromium: "screenshots" };
+export const toolIcon = (name: string): IconName => (name === "wafw00f" ? "wall" : STAGE_ICONS[TOOL_STAGE[name] ?? name] ?? "tool");
 
 /** What each check does, in plain words. The worker's own text is used for ids missing here. */
 export const STAGE_ABOUT: Record<string, string> = {
@@ -74,6 +118,7 @@ export const STAGE_ABOUT: Record<string, string> = {
   open_redirect: "Checks whether links can send visitors to another site.",
   validator: "Repeats important findings safely to confirm them.",
   change_monitor: "Compares the result with the previous scan.",
+  screenshots: "Takes a picture of each live website.",
 };
 
 export interface StageGroup { id: string; label: string; about: string; stages: string[] }
@@ -81,7 +126,7 @@ export interface StageGroup { id: string; label: string; about: string; stages: 
 /** The same checks sorted by what they are for. */
 export const STAGE_GROUPS: StageGroup[] = [
   { id: "find", label: "Find assets", about: "Which names, addresses and sites exist", stages: ["subfinder", "ctlogs", "dnsx", "httpx", "ipv6", "origin", "wayback"] },
-  { id: "look", label: "Look closer", about: "What runs on them", stages: ["fingerprint", "tls_cert", "js_surface", "well_known", "nmap", "crawler", "dirs", "api_discovery"] },
+  { id: "look", label: "Look closer", about: "What runs on them", stages: ["fingerprint", "tls_cert", "js_surface", "well_known", "nmap", "crawler", "dirs", "api_discovery", "screenshots"] },
   {
     id: "test", label: "Test for problems", about: "What could be abused",
     stages: ["cve", "web_headers", "email_dns", "subdomain_takeover", "dns_zone", "service_exposure", "testssl", "nuclei", "nikto", "exposure", "cloud_storage", "api_security", "open_redirect", "validator"],

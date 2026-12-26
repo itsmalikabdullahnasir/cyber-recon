@@ -128,7 +128,7 @@ export function NewScanCard({
             </div>
             <WorkflowSelect workflows={workflows} value={depth} onChange={onDepth} />
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:col-span-2">
-              <button type="button" onClick={() => check(onSaveOnly)} disabled={busy} className="btn min-h-10"><Icon name="plus" size={14} /> Save for later</button>
+              <button type="button" onClick={() => check(onSaveOnly)} disabled={busy} className="btn min-h-10"><Icon name="bookmark" size={14} /> Save for later</button>
               <p className="min-w-0 flex-1 basis-48 text-xs text-muted">Keeps these targets in the group without scanning them.</p>
             </div>
           </div>

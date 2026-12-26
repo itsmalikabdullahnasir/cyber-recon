@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/ui/Icon";
 import { NAV_ITEMS } from "@/components/shell/nav";
+import { CVE_ID } from "@/lib/cve";
 import { createClient } from "@/lib/supabase/client";
 
 type Hit = { kind: string; id: string; title: string; subtitle: string | null; href: string };
@@ -14,11 +15,18 @@ const KIND: Record<string, { icon: IconName; label: string }> = {
   host: { icon: "server", label: "Host" },
   finding: { icon: "findings", label: "Finding" },
   scan: { icon: "scan", label: "Scan" },
+  cve: { icon: "database", label: "CVE list" },
 };
 
 const pagesFor = (query: string): Hit[] =>
   NAV_ITEMS.filter((item) => `${item.label} ${item.title}`.toLowerCase().includes(query.toLowerCase()))
     .map((item) => ({ kind: "page", id: item.href, title: item.label, subtitle: item.sub, href: item.href }));
+
+/** A whole CVE number can be looked up, also when no finding has it. */
+const cveFor = (query: string): Hit[] => {
+  const id = query.toUpperCase();
+  return CVE_ID.test(id) ? [{ kind: "cve", id, title: id, subtitle: "What it is, and whether our scans look for it", href: `/cve/${id}` }] : [];
+};
 
 /** One box that finds any target, subdomain, host, finding or scan. Ctrl K opens it from anywhere. */
 export function SearchPalette() {
@@ -83,7 +91,7 @@ function SearchBox({ close }: { close: () => void }) {
   }, [text]);
 
   const ready = found?.query === text;
-  const hits = [...(text.length >= 2 && ready ? found.hits : []), ...pagesFor(text)];
+  const hits = [...cveFor(text), ...(text.length >= 2 && ready ? found.hits : []), ...pagesFor(text)];
   const at = Math.min(picked, Math.max(0, hits.length - 1));
 
   function go(hit: Hit) {
@@ -112,7 +120,7 @@ function SearchBox({ close }: { close: () => void }) {
           aria-controls="search-results"
           aria-activedescendant={hits[at] ? `hit-${at}` : undefined}
           aria-label="Search targets, subdomains, hosts, findings and scans"
-          placeholder="Search a domain, IP, finding or scan"
+          placeholder="Search a domain, IP, finding, scan or CVE number"
           value={query}
           onChange={(event) => { setQuery(event.target.value); setPicked(0); }}
           onKeyDown={onKeyDown}

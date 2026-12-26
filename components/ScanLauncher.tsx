@@ -138,7 +138,7 @@ export function ScanLauncher({ targetId, domain, inScope, initialScans }: {
 
       {scans.length > 0 && (
         <Card>
-          <CardHeader icon="queue" title="Scans of this target" sub="The latest 10, updated while they run" />
+          <CardHeader icon="list-checks" title="Scans of this target" sub="The latest 10, updated while they run" />
           <div className="mt-5 grid items-start gap-3 xl:grid-cols-2">
             {scans.map((scan) => <ScanRow key={scan.id} scan={scan} />)}
           </div>

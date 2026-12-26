@@ -54,11 +54,11 @@ export default async function AuditPage() {
       <TeamCard members={(members.data as Member[] | null) ?? []} error={members.error?.message ?? null} />
 
       <Card>
-        <CardHeader icon="audit" title="What happened" sub="Newest first" action={<span className="text-xs text-muted">Latest {logs?.length ?? 0}</span>} />
+        <CardHeader icon="history" title="What happened" sub="Newest first" action={<span className="text-xs text-muted">Latest {logs?.length ?? 0}</span>} />
         {error ? (
           <p role="alert" className="mt-4 text-sm text-danger">Could not load the activity list: {error.message}. Reload the page to try again.</p>
         ) : !logs?.length ? (
-          <Empty icon="audit" className="mt-4" title="No events yet">What your team starts, stops or changes is listed here.</Empty>
+          <Empty icon="history" className="mt-4" title="No events yet">What your team starts, stops or changes is listed here.</Empty>
         ) : (
           <div className="mt-3 overflow-x-auto">
             {/* On a phone each row becomes a small block, so nothing hides behind a sideways scroll. */}

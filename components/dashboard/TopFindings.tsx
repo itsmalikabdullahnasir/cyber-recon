@@ -24,7 +24,7 @@ function worst(findings: AttentionFinding[]) {
 }
 
 const icon = (finding: AttentionFinding): IconName =>
-  finding.cve_id ? "shield" : /tls|ssl|certificate/i.test(finding.title) ? "lock" : /file|director|path|\.env/i.test(finding.title) ? "file" : /cors|header|cookie/i.test(finding.title) ? "globe" : "findings";
+  finding.cve_id ? "shield-alert" : /tls|ssl|certificate/i.test(finding.title) ? "lock" : /file|director|path|\.env/i.test(finding.title) ? "file-warning" : /cors|header|cookie/i.test(finding.title) ? "globe" : "findings";
 
 export function TopFindings({ findings, nameById, order, className = "" }: { findings: AttentionFinding[]; nameById: Map<string, string>; order: number; className?: string }) {
   const rows = worst(findings).slice(0, 5);

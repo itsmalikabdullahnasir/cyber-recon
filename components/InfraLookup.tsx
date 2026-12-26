@@ -17,7 +17,7 @@ type BgpAnswer = {
 export function BgpPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="pipeline" title="BGP and ASN" about="The network an IP address belongs to, and where it is"
+      icon="route" title="BGP and ASN" about="The network an IP address belongs to, and where it is"
       kind="ip" defaultTarget={defaultTarget} request={infra<BgpAnswer>("bgp")}
     >
       {(data) => (
@@ -48,7 +48,7 @@ type CdnAnswer = {
 export function CdnPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="server" title="CDN detection" about="Whether a content network sits in front of the server"
+      icon="cloud" title="CDN detection" about="Whether a content network sits in front of the server"
       kind="domain" defaultTarget={defaultTarget} request={infra<CdnAnswer>("cdn")}
       verdict={({ cdns }) => <Verdict level="none">{cdns?.length ? "CDN found" : "No CDN detected"}</Verdict>}
     >
@@ -87,7 +87,7 @@ type HistoryAnswer = { WhoisRecord?: WhoisFields & { registryData?: WhoisFields 
 export function HistoryPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="clock" title="Domain history" about="Registration dates, registrar and owner on record"
+      icon="history" title="Domain history" about="Registration dates, registrar and owner on record"
       kind="domain" defaultTarget={defaultTarget} request={infra<HistoryAnswer>("history")}
     >
       {(data) => {

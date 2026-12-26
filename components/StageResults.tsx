@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { titleOf } from "@/components/findings/parts";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { CertificateText } from "@/components/SubdomainsTab";
+import { Icon, Spinner, type IconName } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
 import { COMMON_PORTS, SEVERITY_ORDER, type Endpoint, type Finding, type Host, type Scan, type Subdomain } from "@/lib/types";
 
@@ -48,27 +49,23 @@ export function useScanDetails(scan: Scan, wanted: boolean): LoadedDetails {
   return { details, error, retry: () => setTick((value) => value + 1) };
 }
 
-const STAGE_DOT: Record<string, string> = {
-  done: "bg-success",
-  running: "bg-warning animate-pulse",
-  refused: "bg-warning",
-  skipped: "bg-muted-dim",
-  failed: "bg-danger",
-};
-
 /** The worker's word for a check's state, as people say it. */
-export const STAGE_STATUS: Record<string, { label: string; className: string }> = {
-  done: { label: "Done", className: "text-muted" },
-  running: { label: "Running", className: "text-warning" },
-  failed: { label: "Failed", className: "text-danger" },
-  stopped: { label: "Did not finish", className: "text-danger" },
-  skipped: { label: "Skipped", className: "text-muted" },
-  refused: { label: "Not allowed", className: "text-warning" },
+export const STAGE_STATUS: Record<string, { label: string; className: string; icon: IconName | "spinner"; tint: string }> = {
+  waiting: { label: "Waiting", className: "text-muted", icon: "clock", tint: "text-muted-dim" },
+  unused: { label: "Did not run", className: "text-muted", icon: "minus", tint: "text-muted-dim" },
+  done: { label: "Done", className: "text-muted", icon: "circle-check", tint: "text-success" },
+  running: { label: "Running", className: "text-warning", icon: "spinner", tint: "text-warning" },
+  failed: { label: "Failed", className: "text-danger", icon: "circle-x", tint: "text-danger" },
+  stopped: { label: "Did not finish", className: "text-danger", icon: "circle-stop", tint: "text-danger" },
+  skipped: { label: "Skipped", className: "text-muted", icon: "skip", tint: "text-muted-dim" },
+  refused: { label: "Not allowed", className: "text-warning", icon: "ban", tint: "text-warning" },
 };
-export const stageStatus = (status: string | undefined) => STAGE_STATUS[status ?? ""] ?? { label: status ?? "Unknown", className: "text-muted" };
+export const stageStatus = (status: string | undefined) => STAGE_STATUS[status ?? ""] ?? { label: status ?? "Unknown", className: "text-muted", icon: "info" as const, tint: "text-muted-dim" };
 
-export function StageDot({ status }: { status: string }) {
-  return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_DOT[status] ?? "bg-muted-dim"}`} />;
+/** How a check went, as one small icon. */
+export function StageMark({ status }: { status: string }) {
+  const { icon, tint } = stageStatus(status);
+  return icon === "spinner" ? <Spinner size={15} className={tint} /> : <Icon name={icon} size={15} strokeWidth={2} className={tint} />;
 }
 
 /** The most informative count in a stage's payload. */

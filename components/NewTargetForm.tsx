@@ -7,15 +7,13 @@ import { parseTarget } from "@/lib/target";
 import type { Scope, TargetStatus, Priority } from "@/lib/types";
 import {
   TARGET_STATUSES,
-  CATEGORY_ICONS,
   METHODOLOGY_PRESETS,
 } from "@/lib/types";
 import Link from "next/link";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
-import { categoryIcon } from "@/components/ui/category";
+import { CATEGORIES, categoryIcon } from "@/components/ui/category";
 
-const CATEGORIES = Object.keys(CATEGORY_ICONS);
 const LABEL = "flex min-w-0 flex-col gap-1.5 text-xs text-muted";
 
 export function NewTargetForm() {

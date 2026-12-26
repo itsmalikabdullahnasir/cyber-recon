@@ -761,3 +761,29 @@ def test_existing_host_beyond_first_page_is_reused(monkeypatch, tmp_path):
     p.db.tables["hosts"] = [{"id": "h1", "target_id": "t1", "ip": "93.184.216.34"}]
     p._upsert_hosts({"93.184.216.34": {"status": "Live"}})
     assert len(p.db.tables["hosts"]) == 1 and p.db.tables["hosts"][0]["status"] == "Live"
+
+
+def test_dotnet_sites_ask_for_the_patch_of_the_newest_exploited_cve(monkeypatch, tmp_path, cvedb):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    conn = cve_db.connect(cvedb)
+    with conn:
+        for cve, day in (("CVE-2026-142748", "2026-12-08"), ("CVE-2024-29059", "2024-03-23")):
+            conn.execute("insert into cves values (?,?,?,9.8,'CRITICAL',null,'CWE-94','code injection')", (cve, day, day))
+            conn.execute("insert into cpe_match values (?,'microsoft','.net_framework','4.8','*',null,null,null,null)", (cve,))
+            conn.execute("insert into kev values (?)", (cve,))
+    conn.close()
+
+    def site(ip, *tech):
+        return {"tech": list(tech), "url": f"https://{ip}/", "ips": [ip], "is_cdn": False}
+    p.probes = {"a.example.com": site("1.1.1.1", "Microsoft ASP.NET"), "b.example.com": site("1.1.1.1", "IIS:10.0", "Microsoft ASP.NET:4.0.30319"),
+                "c.example.com": site("1.1.1.2", "Microsoft ASP.NET"), "d.example.com": site("1.1.1.3", "IIS:10.0")}
+    p.hosts = {ip: {"id": ip, "ip": ip} for ip in ("1.1.1.1", "1.1.1.2", "1.1.1.3")}
+    sure, unsure = p._dotnet_rows()
+    # One finding per server, from the site that names its runtime.
+    assert (sure["dedupe_key"], sure["severity"], sure["cve_id"]) == ("cve-local|b.example.com|CVE-2026-142748:.net_framework", "High", "CVE-2026-142748")
+    assert "kev" in sure["tags"] and "CVE-2024-29059" in sure["evidence"] and "not proof" in sure["evidence"]
+    assert unsure["dedupe_key"].startswith("cve-local|c.example.com|") and unsure["severity"] == "Medium" and "kev" not in unsure["tags"]
+    assert p._cves_elsewhere == {"a.example.com"}
+    # A second look at the headers must not call this one confirmed.
+    from app.runners import validator
+    assert validator._version(sure, "b.example.com", None, sure["affected_url"], None, None) is None

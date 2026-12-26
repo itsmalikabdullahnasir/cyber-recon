@@ -1,12 +1,13 @@
 """Local CVE database on the VM (SQLite), mirrored from NVD.
 
 Scans never call an API for CVEs: they match product+version against this
-file. A nightly systemd timer runs `python -m app.cve_db sync`, which pulls
+file. A systemd timer (every six hours) runs `python -m app.cve_db sync`, which pulls
 only CVEs modified since the last sync (the first run pulls everything).
 
     python -m app.cve_db sync            # incremental (full on first run)
     python -m app.cve_db sync --full     # rebuild
     python -m app.cve_db lookup nginx 1.18.0
+    python -m app.cve_db show CVE-2021-44228
     python -m app.cve_db stats
 """
 
@@ -17,6 +18,7 @@ import re
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,7 +29,7 @@ from .config import get_settings
 log = logging.getLogger(__name__)
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-PAGE_SIZE = 500  # small pages keep peak RAM low on a 1 GB box
+PAGE_SIZE = 2000  # the most NVD allows: a whole download takes half an hour instead of two
 MAX_INCREMENTAL_DAYS = 119  # NVD caps lastMod ranges at 120 days
 
 SCHEMA = """
@@ -228,6 +230,41 @@ def lookup(conn: sqlite3.Connection, product: str, version: str, vendor: str | N
     return [dict(c) for c in cves[:max(limit, sum(c["id"] in kev for c in cves))]]
 
 
+# What the X-AspNet-Version header can say. It names the runtime, never the release
+# or its patches, so it only narrows down which .NET Framework versions are possible.
+_DOTNET_RELEASES = {"4.0.30319": ("4.x", {"4.6.2", "4.7", "4.7.1", "4.7.2", "4.8", "4.8.1"}), "2.0.50727": ("2.0 to 3.5", {"3.5"})}
+
+
+def dotnet_exploited(conn: sqlite3.Connection, version: str | None, kev: set[str]) -> tuple[str, list[dict]]:
+    """(.NET Framework releases this site may run, attacked CVEs in them, newest first).
+    Without a version the site is only known to use ASP.NET."""
+    release, versions = _DOTNET_RELEASES.get(version or "", ("", set().union(*(v for _, v in _DOTNET_RELEASES.values()))))
+    ids = {r["cve_id"] for r in conn.execute(
+        "select distinct cve_id, version from cpe_match where vendor = 'microsoft' and product = '.net_framework'") if r["version"] in versions} & kev
+    if not ids:
+        return release, []
+    rows = conn.execute(f"select * from cves where id in ({','.join('?' * len(ids))}) order by published desc", sorted(ids))
+    return release, [dict(r) for r in rows]
+
+
+def details(cve_id: str, path: Path | None = None) -> dict | None:
+    """One CVE as this server knows it, for the lookup page. None if it is not in the list."""
+    with closing(connect(path, readonly=True)) as conn:
+        row = conn.execute("select * from cves where id = ?", (cve_id,)).fetchone()
+        if not row:
+            return None
+        products: dict[tuple[str, str], list[str]] = {}
+        for m in conn.execute("select * from cpe_match where cve_id = ? order by vendor, product", (cve_id,)):
+            low, high = m["vsi"] or m["vse"], m["vee"] or m["vei"]
+            text = m["version"] if not _wild(m["version"]) else " ".join(x for x in (
+                f"from {low}" if low else "", f"{'before' if m['vee'] else 'up to'} {high}" if high else "") if x) or "all versions"
+            versions = products.setdefault((m["vendor"], m["product"].replace("\\", "")), [])
+            if text not in versions:
+                versions.append(text)
+        return {**dict(row), "known_exploited": cve_id in load_kev(conn),
+                "products": [{"vendor": v, "product": p, "versions": texts[:20]} for (v, p), texts in list(products.items())[:60]]}
+
+
 def is_ready(path: Path | None = None) -> bool:
     """True once a whole sync has finished. Half a mirror would look like "no known CVEs"."""
     path = path or get_settings().cve_db_path
@@ -301,6 +338,39 @@ def _metric(cve: dict) -> tuple[float | None, str | None, str | None]:
     return None, None, None
 
 
+_VERSION = re.compile(r"v?(\d+(?:[._-]?[0-9a-z]+)*)$", re.I)
+
+
+def _plain_version(value) -> str | None:
+    """"v1.2.3" -> "1.2.3". None for anything that is not one plain version."""
+    m = _VERSION.match(str(value or "").strip())
+    return m[1] if m and len(m[1]) <= 40 else None
+
+
+def _reported_products(cve: dict) -> list[tuple]:
+    """cpe_match rows (without the id) from the `affected` list of the CVE record.
+    Only ranges with a clear end and single versions: "all versions" says nothing."""
+    rows = set()
+    for source in cve.get("affected") or []:
+        for item in source.get("affectedData") or []:
+            name, maker = str(item.get("product") or "").strip(), str(item.get("vendor") or "").strip()
+            if not name or name.lower() in ("n/a", "unknown") or len(name) > 100:
+                continue
+            vendor, product, _ = resolve_product(name)
+            vendor = vendor or re.sub(r"\s+", "_", maker.lower()) or "unknown"
+            for v in item.get("versions") or []:
+                if v.get("status") != "affected" or v.get("versionType") == "git":
+                    continue
+                first = _plain_version(v.get("version"))
+                before, upto = _plain_version(v.get("lessThan")), _plain_version(v.get("lessThanOrEqual"))
+                if before or upto:
+                    start = None if first in (None, "0") else first
+                    rows.add((vendor, product, "*", "*", start, None, None if before else upto, before))
+                elif first and first != "0" and not v.get("lessThan") and not v.get("lessThanOrEqual"):
+                    rows.add((vendor, product, first, "*", None, None, None, None))
+    return sorted(rows, key=str)[:200]
+
+
 def _store(conn: sqlite3.Connection, item: dict) -> None:
     cve = item.get("cve") or {}
     cve_id = cve.get("id")
@@ -324,6 +394,11 @@ def _store(conn: sqlite3.Connection, item: dict) -> None:
         "insert or replace into cves values (?,?,?,?,?,?,?,?)",
         (cve_id, cve.get("published"), cve.get("lastModified"), cvss, severity, vector, cwe, summary[:4000]),
     )
+    # NVD needs weeks to add its own product list to a new CVE. Until then the
+    # versions its reporter gave are used, or new CVEs would never match anything.
+    if not cve.get("configurations"):
+        conn.executemany("insert into cpe_match values (?,?,?,?,?,?,?,?,?)",
+                         [(cve_id, *row) for row in _reported_products(cve)])
     for config in cve.get("configurations") or []:
         for node in config.get("nodes") or []:
             for m in node.get("cpeMatch") or []:
@@ -412,6 +487,7 @@ def main() -> None:
     p_look = sub.add_parser("lookup")
     p_look.add_argument("product")
     p_look.add_argument("version")
+    sub.add_parser("show").add_argument("cve_id")
     sub.add_parser("stats")
     args = parser.parse_args()
 
@@ -431,6 +507,8 @@ def main() -> None:
         with connect(readonly=True) as conn:
             for c in lookup(conn, product, args.version, vendor, limit=25):
                 print(f"{c['id']:18} {c['cvss'] or '-':>4} {c['severity'] or '':9} {c['summary'][:90]}")
+    elif args.cmd == "show":
+        print(json.dumps(details(args.cve_id.upper()), indent=2) if is_ready() else "the CVE list is not downloaded yet")
     elif args.cmd == "stats":
         with connect(readonly=True) as conn:
             n = conn.execute("select count(*) from cves").fetchone()[0]

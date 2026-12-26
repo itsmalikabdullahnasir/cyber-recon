@@ -14,6 +14,7 @@ from pathlib import Path
 from . import cve_db
 from .config import get_settings
 from .jobs import pending_count
+from .runners import screenshot
 from .supa import Supabase
 
 
@@ -35,6 +36,19 @@ def _version(path: str, _changed: float) -> str | None:
     lines = _command([path, "--version"])
     line = next((x for x in lines if any(c.isdigit() for c in x)), lines[0] if lines else None)
     return line[:200] if line else None
+
+
+@lru_cache(maxsize=2)
+def _browser_problem(path: str, _changed: float, _ten_minutes: int) -> str | None:
+    """A browser can be installed and still not start (sandbox, missing library), so
+    it is really started, at most every ten minutes."""
+    return screenshot.launch_problem(path)
+
+
+def _browser(s, path: str, installed: bool) -> dict:
+    """What screenshots need: switched on, installed, and able to start."""
+    problem = _browser_problem(path, os.stat(path).st_mtime, int(time.time() // 600)) if installed else "not installed"
+    return {"enabled": s.enable_screenshots, "works": problem is None, "problem": problem}
 
 
 def _service_time() -> str | None:
@@ -71,7 +85,8 @@ def snapshot() -> dict:
         path = str(getattr(s, attribute))
         installed = os.access(path, os.X_OK)
         tools.append({"name": attribute.removesuffix("_bin"), "path": path, "installed": installed,
-                      "version": _version(path, os.stat(path).st_mtime) if installed else None})
+                      "version": _version(path, os.stat(path).st_mtime) if installed else None,
+                      **(_browser(s, path, installed) if attribute == "chromium_bin" else {})})
     cve = {"ready": False, "last_sync": None, "age_hours": None}
     try:
         with cve_db.connect(readonly=True) as conn:

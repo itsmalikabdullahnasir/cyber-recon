@@ -4,12 +4,12 @@ export type TargetTab = "overview" | "assets" | "findings" | "pages" | "changes"
 
 /** `scan` and `tools` are opened by the buttons in the header instead. */
 export const TABS: { id: TargetTab; label: string; icon: IconName }[] = [
-  { id: "overview", label: "Overview", icon: "home" },
+  { id: "overview", label: "Overview", icon: "overview" },
   { id: "assets", label: "Assets", icon: "globe" },
   { id: "findings", label: "Findings", icon: "findings" },
-  { id: "pages", label: "Pages & APIs", icon: "file" },
-  { id: "changes", label: "Changes", icon: "activity" },
-  { id: "settings", label: "Settings", icon: "edit" },
+  { id: "pages", label: "Pages & APIs", icon: "window" },
+  { id: "changes", label: "Changes", icon: "compare" },
+  { id: "settings", label: "Settings", icon: "settings" },
 ];
 
 /** Names from before the tabs were merged, for saved links. */

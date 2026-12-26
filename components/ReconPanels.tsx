@@ -52,7 +52,7 @@ export function WhoisPanel({ defaultTarget }: PanelProps) {
 export function DnsPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="globe" title="DNS records" about="Addresses, mail servers and other records the domain publishes"
+      icon="signpost" title="DNS records" about="Addresses, mail servers and other records the domain publishes"
       kind="domain" defaultTarget={defaultTarget} request={whois<object>("dns")}
     >
       {(data) => <Answer value={data} />}
@@ -69,7 +69,7 @@ type GeoAnswer = {
 export function GeoPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="flag" title="IP location" about="Where the address is, and which provider runs it"
+      icon="map-pin" title="IP location" about="Where the address is, and which provider runs it"
       kind="ip" defaultTarget={defaultTarget} request={whois<GeoAnswer>("geo")}
     >
       {(data) => {
@@ -110,7 +110,7 @@ type SslAnswer = CertificateFields & {
 export function SslPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="lock" title="SSL certificate" about="Who issued the certificate, and when it ends"
+      icon="award" title="SSL certificate" about="Who issued the certificate, and when it ends"
       kind="domain" defaultTarget={defaultTarget} request={whois<SslAnswer>("ssl")}
     >
       {(data) => {
@@ -139,7 +139,7 @@ export function SslPanel({ defaultTarget }: PanelProps) {
 export function ThreatPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="findings" title="Threat intelligence" about="Reports of attacks, malware or spam from this address"
+      icon="siren" title="Threat intelligence" about="Reports of attacks, malware or spam from this address"
       kind="host" defaultTarget={defaultTarget} request={whois<object>("threat")}
     >
       {(data) => <Answer value={data} />}
@@ -190,7 +190,7 @@ export function ReputationPanel({ defaultTarget }: PanelProps) {
 export function CategorizationPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="layers" title="Website category" about="What kind of site this is, like shop, news or bank"
+      icon="tag" title="Website category" about="What kind of site this is, like shop, news or bank"
       kind="domain" defaultTarget={defaultTarget} request={whois<object>("categorization")}
     >
       {(data) => <Answer value={data} />}
@@ -221,7 +221,7 @@ export function AvailabilityPanel({ defaultTarget }: PanelProps) {
 export function VpnPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="eye" title="VPN and proxy" about="Whether the address belongs to a VPN, proxy or Tor"
+      icon="eye-off" title="VPN and proxy" about="Whether the address belongs to a VPN, proxy or Tor"
       kind="ip" defaultTarget={defaultTarget} request={whois<object>("vpn")}
     >
       {(data) => <Answer value={data} />}
@@ -233,7 +233,7 @@ export function VpnPanel({ defaultTarget }: PanelProps) {
 export function EmailPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="message" title="Email address" about="Whether the mailbox exists and can receive mail"
+      icon="mail" title="Email address" about="Whether the mailbox exists and can receive mail"
       kind="email" defaultTarget={defaultTarget} request={whois<object>("email")}
     >
       {(data) => <Answer value={data} />}

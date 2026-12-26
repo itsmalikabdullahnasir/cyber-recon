@@ -5,7 +5,7 @@ import type { Activity } from "@/lib/types";
 export function ActivityFeed({ activities, order, className = "" }: { activities: Activity[]; order: number; className?: string }) {
   return (
     <Card order={order} className={`flex flex-col ${className}`}>
-      <CardHeader icon="note" title="Activity" action={<span className="text-xs text-muted">{activities.length} latest</span>} />
+      <CardHeader icon="history" title="Activity" action={<span className="text-xs text-muted">{activities.length} latest</span>} />
       {activities.length === 0 ? (
         <p className="m-auto py-10 text-sm text-muted">Nothing has happened yet.</p>
       ) : (
