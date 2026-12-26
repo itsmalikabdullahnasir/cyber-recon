@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
@@ -7,18 +8,8 @@ import { CVE_ID, type CveAnswer } from "@/lib/cve";
 import { createClient } from "@/lib/supabase/server";
 import { getUser } from "@/lib/supabase/user";
 import type { Severity } from "@/lib/types";
-
-async function askWorker(id: string): Promise<CveAnswer | null> {
-  const url = process.env.RECON_WORKER_URL?.replace(/\/$/, "");
-  const secret = process.env.RECON_WORKER_SECRET;
-  if (!url || !secret) return null;
-  try {
-    const response = await fetch(`${url}/cve/${id}`, { headers: { "X-Worker-Secret": secret }, signal: AbortSignal.timeout(10_000), cache: "no-store" });
-    return response.ok ? await response.json() : null;
-  } catch {
-    return null;
-  }
-}
+import { askWorker } from "./ask";
+import { PublicRecord } from "./PublicRecord";
 
 const SEVERITIES: Severity[] = ["Low", "Medium", "High", "Critical"];
 const day = (value: string | null) => (value ? value.slice(0, 10) : "unknown");
@@ -30,7 +21,7 @@ export default async function CvePage({ params }: { params: Promise<{ id: string
   if (!(await getUser())) redirect("/login");
   const supabase = await createClient();
   const [answer, found] = await Promise.all([
-    askWorker(id),
+    askWorker<CveAnswer>(`/cve/${id}`, 10),
     supabase.from("findings").select("id", { count: "exact", head: true }).or(`cve_id.eq.${id},title.ilike.%${id}%`),
   ]);
   const cve = answer?.cve;
@@ -50,7 +41,7 @@ export default async function CvePage({ params }: { params: Promise<{ id: string
         {!answer && <p role="alert" className="mt-4 text-sm text-warning">The scan server did not answer, so its CVE list could not be read. Reload the page to try again.</p>}
         {answer && !cve && (
           <p className="mt-4 text-sm">
-            This CVE is not in our list. The list was updated {Math.round(answer.list_age_hours ?? 0)} hours ago. Check the number, or look at the public page below.
+            This CVE is not in our own list yet, so scans cannot find it. The list was updated {Math.round(answer.list_age_hours ?? 0)} hours ago.
           </p>
         )}
         {cve && (
@@ -66,12 +57,17 @@ export default async function CvePage({ params }: { params: Promise<{ id: string
         <a href={`https://nvd.nist.gov/vuln/detail/${id}`} target="_blank" rel="noreferrer" className="btn btn-sm mt-4"><Icon name="external" size={14} /> Public page (NVD)</a>
       </Card>
 
+      <Suspense fallback={<p role="status" className="card p-5 text-sm text-muted">Reading fixed versions and links from the public list...</p>}>
+        <PublicRecord id={id} cve={cve ?? null} />
+      </Suspense>
+
       <Card>
         <CardHeader icon="findings" title="On your targets" />
         <p className="mt-4 text-sm">
           {found.error ? "The findings could not be read. Reload the page to try again."
             : matched ? `${matched.toLocaleString()} ${matched === 1 ? "finding names" : "findings name"} this CVE.`
-              : "No finding names this CVE yet. Targets scanned before it was in our list need a new scan."}
+              : cve && !cve.products.length && !answer.active_test ? "No finding names this CVE. Our scans cannot see it from outside, so check the version on the machine itself."
+                : "No finding names this CVE yet. Targets scanned before it was in our list need a new scan."}
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           {matched > 0 && <Link href={`/findings?view=all&closed=1&q=${id}`} className="btn btn-sm btn-accent">Show them</Link>}
@@ -84,7 +80,7 @@ export default async function CvePage({ params }: { params: Promise<{ id: string
           <CardHeader icon="scan" title="How our scans look for it" />
           <ul className="mt-4 flex flex-col gap-2.5 text-sm">
             <Way ok={cve.products.length > 0}>
-              {cve.products.length ? "Scans that look for known CVEs compare the software they find with the list below." : "The list has no versions for this CVE yet, so versions alone cannot show it."}
+              {cve.products.length ? "Scans that look for known CVEs compare the software they find with the list below." : "Our list has no program versions for this CVE. That is normal for flaws in Windows itself or in devices: a scan from outside cannot see if the update is installed."}
             </Way>
             <Way ok={answer.active_test}>
               {answer.active_test ? "A full test, or the CVE hunt workflow, also tries a check made for this CVE." : "There is no active test for it on the scan server yet."}
