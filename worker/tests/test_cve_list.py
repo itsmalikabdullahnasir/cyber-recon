@@ -61,6 +61,28 @@ def test_the_list_of_nvd_replaces_the_one_of_the_reporter(db):
     assert [r["product"] for r in conn.execute("select product from cpe_match")] == [".net_framework"]
 
 
+def cpe(vendor, product, before):
+    return [{"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": f"cpe:2.3:a:{vendor}:{product}:*:*:*:*:*:*:*:*", "versionEndExcluding": before}]}]}]
+
+
+@pytest.mark.parametrize("name, vendor, product", [
+    ("nginx", "f5", "nginx_open_source"), ("mysql", "oracle", "mysql_server"), ("node.js", "nodejs", "node"), ("isc bind", "isc", "bind_9")])
+def test_a_product_is_found_under_its_other_names(db, name, vendor, product):
+    conn, _ = db
+    cve_db._store(conn, item("CVE-2026-100005", configurations=cpe(vendor, product, "2.0")))
+    cve_db._store(conn, item("CVE-2026-100006", configurations=cpe(vendor, product + "_plugin", "2.0")))
+    assert ids(conn, name, "1.9") == ["CVE-2026-100005"]
+    assert ids(conn, name, "2.0") == []
+
+
+def test_an_add_on_named_after_a_library_is_not_the_library(db):
+    conn, _ = db
+    versions = [{"version": "0", "lessThan": "9.0", "status": "affected"}]
+    cve_db._store(conn, item("CVE-2026-100007", [{"vendor": "Drupal", "product": "Bootstrap", "versions": versions}]))
+    cve_db._store(conn, item("CVE-2026-100008", [{"vendor": "Bootstrap", "product": "Bootstrap", "versions": versions}]))
+    assert ids(conn, "bootstrap", "3.3.7") == ["CVE-2026-100008"]
+
+
 def test_dotnet_release_narrows_the_exploited_cves(db):
     conn, _ = db
     cve_db._store(conn, item("CVE-2026-142748", configurations=framework("3.5", "4.8")))
