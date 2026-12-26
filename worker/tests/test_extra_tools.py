@@ -357,6 +357,22 @@ def test_checks_with_a_way_of_their_own_do_not_need_the_program(tmp_path):
     assert not _installed(s, MODULES_BY_ID["api_fuzz"])
 
 
+@pytest.mark.parametrize("printed, version", [
+    (["[\x1b[34mINF\x1b[0m] Current Version: v2.17.0"], "2.17.0"),
+    (["Nmap version 7.94SVN ( https://nmap.org )"], "7.94SVN"),
+    (["\x1b[1;97m______", "( Woof! )", "~ WAFW00F : v2.2.0 ~"], "2.2.0"),
+    (["\x1b[1m", "#####", "testssl.sh version 3.3dev from https://testssl.sh/dev/"], "3.3dev"),
+    (["Nikto 2.6.1 (LW 2.5)"], "2.6.1"),
+    (["Google Chrome 159.0.8154.112"], "159.0.8154.112"),
+    (["-check6    Check if IPv6 is working"], None),
+    ([], None),
+])
+def test_a_version_is_only_the_number(tmp_path, monkeypatch, printed, version):
+    monkeypatch.setattr(diagnostics, "_command", lambda args: printed)
+    diagnostics._version.cache_clear()
+    assert diagnostics._version(str(tmp_path / "tool"), 1.0) == version
+
+
 def test_versions_come_from_the_installer(tmp_path):
     (tmp_path / "VERSIONS").write_text("jsluice v0.1\nwaymore 9.1\n")
     assert diagnostics._version(str(tmp_path / "waymore"), 1.0) == "9.1"

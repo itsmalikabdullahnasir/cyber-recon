@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,8 @@ TOOLS = ("subfinder_bin", "dnsx_bin", "httpx_bin", "nuclei_bin", "nmap_bin", "fe
          "katana_bin", "jsluice_bin", "ffuf_bin", "gowitness_bin", "waymore_bin", "chromium_bin")
 # What deploy/install-tools.sh installed: not every one of its programs can tell its version.
 VERSIONS = "VERSIONS"
+_COLOURS = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_NUMBER = re.compile(r"(?<![\w.])v?(\d+\.\d[\w.+-]*)")
 
 
 def _command(args: list[str]) -> list[str]:
@@ -42,9 +45,10 @@ def _version(path: str, _changed: float) -> str | None:
         noted = {}
     if name := noted.get(os.path.basename(path)):
         return name.strip()[:200]
-    lines = _command([path, "--version"])
-    line = next((x for x in lines if any(c.isdigit() for c in x)), lines[0] if lines else None)
-    return line[:200] if line else None
+    # The number alone: around it are colours, links and, for wafw00f, a drawing of a dog.
+    lines = _command([path, "-Version" if "nikto" in os.path.basename(path) else "--version"])
+    found = next(filter(None, (_NUMBER.search(_COLOURS.sub("", line)) for line in lines)), None)
+    return found[1][:60] if found else None
 
 
 @lru_cache(maxsize=2)
