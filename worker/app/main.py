@@ -13,6 +13,7 @@ hand to try something must not take scans away from the real one.
 
 import hmac
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,6 +23,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
+from . import cve_db
 from .config import get_settings
 from .diagnostics import bundle, snapshot
 from .jobs import Poller
@@ -107,6 +109,19 @@ def get_screenshot(screenshot_id: uuid.UUID) -> FileResponse:
     if root not in path.parents or path.suffix.lower() != ".png" or not path.is_file():
         raise HTTPException(status_code=404, detail="screenshot unavailable")
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+@app.get("/cve/{cve_id}", dependencies=[Depends(require_secret)])
+def cve(cve_id: str) -> dict:
+    """What the CVE list on this server knows about one CVE."""
+    cve_id = cve_id.upper()
+    if not re.fullmatch(r"CVE-\d{4}-\d{4,10}", cve_id):
+        raise HTTPException(status_code=400, detail="not a CVE id")
+    if not cve_db.is_ready():
+        raise HTTPException(status_code=503, detail="the CVE list is not downloaded yet")
+    templates, year = Path(get_settings().nuclei_templates), cve_id.split("-")[1]
+    return {"cve": cve_db.details(cve_id), "list_age_hours": cve_db.age_hours(),
+            "active_test": any((templates / kind / "cves" / year / f"{cve_id}.yaml").is_file() for kind in ("http", "network", "javascript"))}
 
 
 @app.get("/modules", dependencies=[Depends(require_secret)])

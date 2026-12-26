@@ -34,7 +34,7 @@ export function ScansTab({ group, busy, onRunFailed }: { group: GroupScansState;
   return (
     <Card>
       <CardHeader
-        icon="queue"
+        icon="list-checks"
         title="Scans"
         sub={counts && total > 0 ? [
           counts.running && `${counts.running.toLocaleString()} running`, counts.queued && `${counts.queued.toLocaleString()} waiting`,

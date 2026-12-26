@@ -49,7 +49,7 @@ export function NextSteps({ attention, scans, queue, order }: { attention: Atten
   const steps = hydrated ? stepsFor(attention, scans, queue, worker !== null && !worker.ok) : null;
   return (
     <Card order={order} className="flex flex-col">
-      <CardHeader icon="check" title="What to do next" />
+      <CardHeader icon="list-checks" title="What to do next" />
       {steps === null ? (
         <div className="mt-3 flex flex-col gap-2" aria-hidden>{[0, 1].map((row) => <div key={row} className="tile shimmer h-14" />)}</div>
       ) : steps.length === 0 ? (

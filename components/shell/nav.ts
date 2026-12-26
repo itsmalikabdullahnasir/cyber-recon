@@ -7,7 +7,7 @@ export const NAV: NavItem[][] = [
   [
     { href: "/", label: "Home", icon: "home", title: "Home", sub: "Start a scan and see what needs you" },
     { href: "/console", label: "New scan", icon: "scan", title: "New scan", sub: "Type a domain or IP address, choose how deep to look, and start" },
-    { href: "/scans", label: "Scans", icon: "queue", title: "Scans", sub: "What is running, what is waiting, and what finished" },
+    { href: "/scans", label: "Scans", icon: "list-checks", title: "Scans", sub: "What is running, what is waiting, and what finished" },
     { href: "/findings", label: "Findings", icon: "findings", title: "Findings", sub: "What the scans found, worst first" },
     { href: "/targets", label: "Targets", icon: "target", title: "Targets", sub: "Everything you scan, with its hosts and risk" },
   ],

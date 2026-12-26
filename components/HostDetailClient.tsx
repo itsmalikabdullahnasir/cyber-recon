@@ -200,7 +200,7 @@ function OpenPorts({ host, listed, services }: { host: Host; listed: string; ser
   const ports = host.ports ?? [];
   return (
     <Card>
-      <CardHeader icon="lock" title="Open ports" sub={host.ports_scanned_at ? <>Scanned <LocalTime value={host.ports_scanned_at} /></> : "What the last port scan found"} action={ports.length > 0 ? <span className="text-xs text-muted">{ports.length} open</span> : undefined} />
+      <CardHeader icon="door" title="Open ports" sub={host.ports_scanned_at ? <>Scanned <LocalTime value={host.ports_scanned_at} /></> : "What the last port scan found"} action={ports.length > 0 ? <span className="text-xs text-muted">{ports.length} open</span> : undefined} />
       {ports.length > 0 ? (
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[440px] text-left text-[13px]">
@@ -225,7 +225,7 @@ function OpenPorts({ host, listed, services }: { host: Host; listed: string; ser
           </table>
         </div>
       ) : !listed && (
-        <Empty icon="lock" className="mt-4" title="No open ports recorded">
+        <Empty icon="door" className="mt-4" title="No open ports recorded">
           {host.is_cdn ? "This address belongs to a CDN, so its ports say nothing about the target and are not scanned." : host.ports_scanned_at ? "The last port scan found nothing open." : "Only a full scan checks ports. Start one from the target page."}
         </Empty>
       )}
@@ -261,7 +261,7 @@ function HostFindings({ host, findings }: { host: Host; findings: FindingRow[] }
         <ul className="mt-3 divide-y divide-border">
           {shown.map((finding) => (
             <li key={finding.id}>
-              <button type="button" onClick={() => setOpened(finding)} className={`-mx-2 flex w-[calc(100%+1rem)] flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl px-2 py-3 text-left transition-colors hover:bg-tint ${isOpen(finding) ? "" : "opacity-65"}`}>
+              <button type="button" onClick={() => setOpened(finding)} className={`-mx-2 flex w-[calc(100%+1rem)] flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl px-2 py-3 text-left transition-colors hover:bg-tint ${isOpen(finding) ? "" : "text-muted"}`}>
                 <span className="min-w-0 flex-1 basis-60 break-words text-sm font-medium">{titleOf(finding)}</span>
                 <TrustBadges finding={finding} />
                 {finding.status !== "New" && <StatusBadge value={finding.status} />}
@@ -283,7 +283,7 @@ function ChangeHistory({ history }: { history: HostHistoryItem[] }) {
   return (
     <Card>
       <CardHeader
-        icon="clock"
+        icon="history"
         title="Change history"
         sub="A snapshot is saved each time ports, services or risk change"
         action={history.length > 0 ? <span className="text-xs text-muted">{history.length} {history.length === 1 ? "snapshot" : "snapshots"}</span> : undefined}
@@ -324,7 +324,7 @@ function ChangeHistory({ history }: { history: HostHistoryItem[] }) {
           </table>
         </div>
       ) : (
-        <Empty icon="clock" className="mt-4" title="No snapshots yet">
+        <Empty icon="history" className="mt-4" title="No snapshots yet">
           The first one is saved when a scan sees a change on this host.
         </Empty>
       )}
@@ -346,7 +346,7 @@ function Names({ names, targetId }: { names: HostName[]; targetId: string }) {
               <Link href={`/targets/${targetId}?tab=assets&q=${encodeURIComponent(name.name)}`} className="break-all font-mono text-[13px] hover:text-accent hover:underline">{name.name}</Link>
               {name.http_title && <p className="mt-0.5 break-words text-xs text-muted">{name.http_title}</p>}
               {!!name.cnames?.length && <p className="mt-0.5 break-all text-xs text-muted">Points to {name.cnames.join(", ")}</p>}
-              {name.cert && <p className="mt-0.5 flex items-start gap-1.5 text-xs text-muted"><Icon name="lock" size={12} className="mt-0.5" /><span className="min-w-0 break-words"><CertificateText cert={name.cert} /></span></p>}
+              {name.cert && <p className="mt-0.5 flex items-start gap-1.5 text-xs text-muted"><Icon name="award" size={13} className="mt-0.5" /><span className="min-w-0 break-words"><CertificateText cert={name.cert} /></span></p>}
             </li>
           ))}
         </ul>
@@ -359,7 +359,7 @@ function Names({ names, targetId }: { names: HostName[]; targetId: string }) {
 function TargetScans({ scans, targetName }: { scans: Scan[]; targetName?: string }) {
   return (
     <Card>
-      <CardHeader icon="queue" title="Scans of this target" sub={scans.length ? `Latest ${scans.length}${targetName ? ` for ${targetName}` : ""}` : undefined} />
+      <CardHeader icon="list-checks" title="Scans of this target" sub={scans.length ? `Latest ${scans.length}${targetName ? ` for ${targetName}` : ""}` : undefined} />
       {scans.length ? (
         <ul className="mt-2 divide-y divide-border">
           {scans.map((scan) => (

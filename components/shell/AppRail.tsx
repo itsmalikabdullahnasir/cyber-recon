@@ -11,7 +11,7 @@ export function AppRail() {
   const pathname = usePathname();
   return (
     <aside className="card fixed bottom-5 left-5 top-5 z-40 hidden w-[68px] flex-col items-center rounded-[24px] py-3 md:flex xl:w-[204px] xl:items-stretch xl:px-3">
-      <Link href="/" aria-label="Cyber Recon, home" className="flex items-center gap-3 rounded-2xl">
+      <Link href="/" aria-label="Cyber Recon, home" className="flex items-center gap-3 rounded-2xl [@media(max-height:560px)]:hidden">
         <span className="btn-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"><Icon name="shield" size={21} /></span>
         <span className="hidden font-display text-[17px] font-medium xl:block">Cyber Recon</span>
       </Link>

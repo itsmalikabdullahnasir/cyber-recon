@@ -262,7 +262,7 @@ export function ReportActions({ target }: { target: Target }) {
     { icon: "copy", label: "Copy a short summary", about: "For a chat or an email", onPick: () => void withData(copySummary) },
     { icon: "findings", label: "All findings", about: "CSV with evidence and how to fix each one", onPick: () => void withData(exportFindings) },
     { icon: "server", label: "All hosts", about: "CSV, one row per host", onPick: () => void withData(exportHosts) },
-    { icon: "check", label: "Fixed and still open", about: "Plain text list", onPick: () => void withData(exportProgress) },
+    { icon: "list-checks", label: "Fixed and still open", about: "Plain text list", onPick: () => void withData(exportProgress) },
   ];
 
   return (
@@ -278,7 +278,7 @@ function ReportMenu({ busy, items }: {
   busy: boolean; items: { icon: IconName; label: string; about: string; onPick: () => void }[];
 }) {
   const [open, setOpen] = useState(false);
-  const [alignRight, setAlignRight] = useState(false);
+  const [shift, setShift] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
@@ -308,8 +308,9 @@ function ReportMenu({ busy, items }: {
         disabled={busy}
         aria-expanded={open}
         onClick={(event) => {
-          // The menu is 288px wide; open it leftwards when it would leave the screen.
-          setAlignRight(event.currentTarget.getBoundingClientRect().left + 300 > window.innerWidth);
+          // The menu is 288px wide; open it leftwards when it would leave the screen, but never past the left edge.
+          const { left, width } = event.currentTarget.getBoundingClientRect();
+          setShift(left + 300 > window.innerWidth ? Math.max(12 - left, width - 288) : 0);
           setOpen(!open);
         }}
         className="btn min-h-10"
@@ -318,7 +319,7 @@ function ReportMenu({ busy, items }: {
         <Icon name="chevron-down" size={14} className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
-        <ul className={`card animate-fade-in absolute top-full z-50 mt-2 w-72 border-border-strong p-1.5 ${alignRight ? "right-0" : "left-0"}`}>
+        <ul style={{ left: shift }} className="card animate-fade-in absolute top-full z-50 mt-2 w-72 border-border-strong p-1.5">
           {items.map((item) => (
             <li key={item.label}>
               <button

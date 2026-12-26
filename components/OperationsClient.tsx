@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { LocalTime } from "@/components/LocalTime";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
+import { toolIcon } from "@/lib/stages";
 import { useWorkerHealth } from "@/lib/useWorkerHealth";
 
 type Diagnostics = {
@@ -14,7 +15,8 @@ type Diagnostics = {
   queue_depth: number | null;
   cve_database: { ready: boolean; last_sync: string | null; age_hours: number | null };
   last_successful_scheduled_job: string | null;
-  tools: { name: string; installed: boolean; version: string | null }[];
+  /** `enabled` and `problem` only for the browser: it can be installed and still not start. */
+  tools: { name: string; installed: boolean; version: string | null; enabled?: boolean; problem?: string | null }[];
 };
 
 const size = (bytes: number | null) => (bytes == null ? "—" : `${(bytes / 1024 ** 3).toFixed(1)} GB`);
@@ -77,10 +79,10 @@ export function OperationsClient() {
           <>
             <Gauge icon="cpu" title="CPU" value={data.cpu.load_1m?.toFixed(2) ?? "—"} rest={`load on ${data.cpu.cores ?? "—"} cores`} used={percent(data.cpu.load_1m, data.cpu.cores)} />
             <Gauge
-              icon="gauge" title="Memory" value={size(data.memory.available_bytes)} rest={`free of ${size(data.memory.total_bytes)}`}
+              icon="memory" title="Memory" value={size(data.memory.available_bytes)} rest={`free of ${size(data.memory.total_bytes)}`}
               used={data.memory.total_bytes == null || data.memory.available_bytes == null ? null : percent(data.memory.total_bytes - data.memory.available_bytes, data.memory.total_bytes)}
             />
-            <Gauge icon="folder" title="Disk" value={size(data.disk.free_bytes)} rest={`free of ${size(data.disk.total_bytes)}`} used={percent(data.disk.total_bytes - data.disk.free_bytes, data.disk.total_bytes)} />
+            <Gauge icon="disk" title="Disk" value={size(data.disk.free_bytes)} rest={`free of ${size(data.disk.total_bytes)}`} used={percent(data.disk.total_bytes - data.disk.free_bytes, data.disk.total_bytes)} />
             <Card className="flex flex-col">
               <CardHeader icon="queue" title="Queue" />
               <p className="numeral mt-auto pt-5 text-[30px] sm:text-[40px]">{data.queue_depth?.toLocaleString() ?? "?"}</p>
@@ -147,7 +149,7 @@ function CveDatabase({ cve, lastJob }: { cve: Diagnostics["cve_database"]; lastJ
   return (
     <Card className="flex flex-col max-sm:col-span-2">
       <CardHeader
-        icon="shield"
+        icon="database"
         title="CVE database"
         action={<span className={`badge ${cve.ready ? "border-success/35 text-success" : "border-danger/35 text-danger"}`}>{cve.ready ? "Ready" : "Not ready"}</span>}
       />
@@ -190,19 +192,24 @@ function ToolTable({ tools, continued = false }: { tools: Diagnostics["tools"]; 
         <tr>
           <th scope="col" className="w-[34%] py-2 font-normal">Tool</th>
           <th scope="col" className="py-2 font-normal">Version</th>
-          <th scope="col" className="w-[84px] py-2 text-right font-normal">State</th>
+          <th scope="col" className="w-[104px] py-2 text-right font-normal">State</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-border border-t border-border">
-        {tools.map((tool) => (
+        {tools.map((tool) => {
+          const [state, tint] = !tool.installed ? ["Missing", "border-danger/35 text-danger"]
+            : tool.problem ? ["Not working", "border-danger/35 text-danger"]
+              : tool.enabled === false ? ["Turned off", ""] : ["Installed", "border-success/35 text-success"];
+          return (
           <tr key={tool.name}>
-            <td className="truncate py-2.5 pr-3 font-mono text-[13px]">{tool.name}</td>
-            <td className="truncate py-2.5 pr-3 text-xs text-muted" title={tool.version ?? undefined}>{tool.version ?? (tool.installed ? "Version not reported" : "—")}</td>
+            <td className="py-2.5 pr-3 font-mono text-[13px]"><span className="flex items-center gap-2.5"><Icon name={toolIcon(tool.name)} size={16} className="text-accent" /><span className="truncate">{tool.name}</span></span></td>
+            <td className="truncate py-2.5 pr-3 text-xs text-muted" title={tool.problem ?? tool.version ?? undefined}>{(tool.installed && tool.problem) || tool.version || (tool.installed ? "Version not reported" : "—")}</td>
             <td className="py-2.5 text-right">
-              <span className={`badge ${tool.installed ? "border-success/35 text-success" : "border-danger/35 text-danger"}`}>{tool.installed ? "Installed" : "Missing"}</span>
+              <span className={`badge ${tint}`}>{state}</span>
             </td>
           </tr>
-        ))}
+          );
+        })}
       </tbody>
     </table>
   );

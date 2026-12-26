@@ -62,7 +62,7 @@ export function EndpointsTab({ targetId }: { targetId: string }) {
 
   return (
     <Card>
-      <CardHeader icon="file" title="Pages & APIs" sub={loaded ? `${total.toLocaleString()} ${narrowed ? "match" : "found so far"}` : "Loading"} />
+      <CardHeader icon="window" title="Pages & APIs" sub={loaded ? `${total.toLocaleString()} ${narrowed ? "match" : "found so far"}` : "Loading"} />
       <div className="mt-4 flex flex-wrap gap-2">
         <label className="relative min-w-0 flex-1 basis-56">
           <span className="sr-only">Search addresses</span>
@@ -111,7 +111,7 @@ export function EndpointsTab({ targetId }: { targetId: string }) {
         <p className="py-14 text-center text-sm text-muted">Loading pages</p>
       ) : !loaded?.error && (
         <Empty
-          icon="file"
+          icon="window"
           className="mt-4"
           title={narrowed ? "Nothing matches" : "No pages or APIs yet"}
           action={narrowed ? <button type="button" onClick={clear} className="btn min-h-10">Clear the filters</button> : <button type="button" onClick={() => setParams({ tab: "scan" }, "push")} className="btn min-h-10">Start a scan</button>}

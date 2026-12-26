@@ -7,15 +7,17 @@ import { canRepeat, useScanActions } from "@/components/changes/useScanActions";
 import { LocalTime, useHydrated } from "@/components/LocalTime";
 import { ModeBadge, scanDuration, scanState, scanStory, stageLabel, StateBadge } from "@/components/ScanBadges";
 import { StateIcon } from "@/components/ScanRow";
-import { StageBody, stageCount, StageDot, stageStatus, useScanDetails, type LoadedDetails } from "@/components/StageResults";
+import { StageBody, stageCount, StageMark, stageStatus, useScanDetails, type LoadedDetails } from "@/components/StageResults";
+import { ScanLog as LogView } from "@/components/scans/ScanLog";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
 import { downloadFile, toCsv } from "@/lib/csv";
-import { groupStages, STAGE_ABOUT } from "@/lib/stages";
+import type { LogRow } from "@/lib/scanLog";
+import { groupStages, STAGE_ABOUT, stageIcon } from "@/lib/stages";
 import { createClient } from "@/lib/supabase/client";
 import type { Scan } from "@/lib/types";
 
-export type ScanLog = { id?: string | number; level?: string | null; stage?: string | null; message: string; created_at: string };
+export type ScanLog = LogRow;
 export type ScanWithTarget = Scan & { targets?: { name: string } | null };
 type Stage = Scan["stages"][string];
 
@@ -212,7 +214,10 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
   if (!stage) {
     return (
       <li className="flex min-h-11 items-center gap-2.5 px-1 py-2 text-[13px] text-muted">
-        <StageDot status="skipped" /> <span className="min-w-0 flex-1">{stageLabel(id)}</span> <span className="text-xs">{active ? "Waiting" : "Did not run"}</span>
+        <Icon name={stageIcon(id)} size={17} className="text-muted-dim" />
+        <span className="min-w-0 flex-1">{stageLabel(id)}</span>
+        <StageMark status={active ? "waiting" : "unused"} />
+        <span className="pr-6 text-xs">{active ? "Waiting" : "Did not run"}</span>
       </li>
     );
   }
@@ -224,11 +229,12 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
   return (
     <li>
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle} className="flex min-h-11 w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 px-1 py-2 text-left hover:bg-tint">
-        <StageDot status={state === "stopped" ? "failed" : state} />
+        <Icon name={stageIcon(id)} size={17} className="text-accent" />
         <span className="min-w-0 flex-1 text-[13px]">{stageLabel(id)}</span>
+        <StageMark status={state} />
         <span className="text-xs tabular-nums text-muted"><span className={className}>{label}</span>{count !== undefined && `, ${count.toLocaleString()} found`}</span>
         <Icon name="chevron-down" size={14} className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />
-        {note && !open && <span className={`basis-full truncate pl-4 text-xs ${state === "failed" ? "text-danger" : "text-muted"}`}>{note}</span>}
+        {note && !open && <span className={`basis-full truncate pl-[27px] text-xs ${state === "failed" ? "text-danger" : "text-muted"}`}>{note}</span>}
       </button>
       {open && (
         <div id={panel} className="mb-3 rounded-xl bg-tint p-3.5 text-xs">
@@ -240,29 +246,16 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
   );
 }
 
-const LEVEL_TEXT: Record<string, string> = { info: "text-muted", warning: "text-warning", error: "text-danger" };
-
 function Log({ logs, error, active, startOpen }: { logs: ScanLog[]; error?: string; active: boolean; startOpen: boolean }) {
   return (
     <Fold
       icon="terminal"
       title="Log"
-      sub={error ? "Could not be loaded" : `${logs.length.toLocaleString()} ${logs.length === 1 ? "line" : "lines"}, newest first${active ? ", live" : ""}`}
+      sub={error ? "Could not be loaded" : `Newest first${active ? ", live" : ""}`}
       startOpen={startOpen}
     >
       {error && <p role="alert" className="mt-4 text-[13px] text-danger">Could not load the older lines: {error}. Reload the page to try again.</p>}
-      {logs.length ? (
-        <ol className="tile mt-4 max-h-96 divide-y divide-border overflow-y-auto font-mono text-xs leading-relaxed" tabIndex={0} aria-label="Log lines">
-          {logs.map((log, index) => (
-            <li key={log.id ?? `${log.created_at}-${index}`} className="flex flex-wrap items-baseline gap-x-3 px-3 py-2 sm:flex-nowrap">
-              <span className="w-[84px] shrink-0 text-[11px] text-muted-dim"><LocalTime value={log.created_at} show="time" /></span>
-              {log.level && log.level !== "info" && <span className={`shrink-0 ${LEVEL_TEXT[log.level] ?? "text-muted"}`}>{log.level}</span>}
-              {log.stage && <span className="shrink-0 text-muted sm:w-40 sm:truncate" title={log.stage}>{stageLabel(log.stage)}</span>}
-              <span className="min-w-0 basis-full break-words [overflow-wrap:anywhere] sm:flex-1 sm:basis-0">{log.message}</span>
-            </li>
-          ))}
-        </ol>
-      ) : !error && <p className="mt-4 text-[13px] text-muted">{active ? "The first lines appear when the scan starts." : "The scan server wrote nothing for this scan. Old logs are cleaned up after a while."}</p>}
+      {(logs.length > 0 || !error) && <LogView logs={logs} active={active} />}
     </Fold>
   );
 }

@@ -59,9 +59,10 @@ class Settings:
     wafw00f_bin: str = field(default_factory=lambda: os.environ.get("WAFW00F_BIN", "/usr/bin/wafw00f"))
     nikto_bin: str = field(default_factory=lambda: os.environ.get("NIKTO_BIN", "/usr/bin/nikto"))
     testssl_bin: str = field(default_factory=lambda: os.environ.get("TESTSSL_BIN", "/home/ubuntu/testssl.sh/testssl.sh"))
-    # Chromium is deliberately opt-in: it may load page assets and should only
-    # be enabled for engagements where visual capture has been approved.
-    chromium_bin: str = field(default_factory=lambda: os.environ.get("CHROMIUM_BIN", "/usr/bin/chromium-browser"))
+    # Screenshots are opt-in: a browser also loads what a page includes from other
+    # sites. deploy/install-chromium.sh installs it; its traffic goes through
+    # runners/browser_proxy.py, which refuses internal addresses.
+    chromium_bin: str = field(default_factory=lambda: os.environ.get("CHROMIUM_BIN", "/opt/google/chrome/chrome"))
     screenshot_profile_dir: str = field(default_factory=lambda: os.environ.get("SCREENSHOT_PROFILE_DIR", "").strip())
     enable_screenshots: bool = field(default_factory=lambda: _bool("ENABLE_SCREENSHOTS", False))
     screenshot_max_hosts: int = field(default_factory=lambda: _int("SCREENSHOT_MAX_HOSTS", 20))

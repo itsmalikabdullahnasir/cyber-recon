@@ -63,7 +63,8 @@
   --radius-card: 20px;
 }
 
-/* ---- Light theme -------------------------------------------------------- */
+/* ---- Light theme: what everyone sees until they choose dark -------------- */
+/* The status colours keep 4.5:1 on their own tint, also on a card with a glow. */
 .light {
   --color-background: #f1e8ee;
   --color-foreground: #22151f;
@@ -76,7 +77,7 @@
   --color-border: rgba(74, 30, 64, 0.13);
   --color-border-strong: rgba(74, 30, 64, 0.24);
   --color-muted: #5f4d5a;
-  --color-muted-dim: #756270;
+  --color-muted-dim: #6b5866;
   --color-accent: #8a3f7c;
   --color-accent-dim: #6f3063;
   --color-accent-deep: #e3c6dc;
@@ -91,15 +92,15 @@
   --color-heat-4: #7b356e;
   --color-on-heat-low: #3a1f33;
   --color-on-heat-high: #ffffff;
-  --color-sev-critical: #c81e2c;
-  --color-sev-high: #a4470a;
-  --color-sev-medium: #8a6100;
-  --color-sev-low: #1f6aa5;
-  --color-sev-info: #6b5b67;
-  --color-danger: #c81e2c;
-  --color-success: #0a7046;
-  --color-warning: #8a6100;
-  --color-info: #1f6aa5;
+  --color-sev-critical: #ad1523;
+  --color-sev-high: #8f3c08;
+  --color-sev-medium: #765200;
+  --color-sev-low: #195a8d;
+  --color-sev-info: #62525e;
+  --color-danger: #ad1523;
+  --color-success: #08623d;
+  --color-warning: #765200;
+  --color-info: #195a8d;
 
   /* Status text uses pale shades made for the dark theme; darken them on white. */
   --color-rose-100: #9f1239; --color-rose-200: #9f1239; --color-rose-300: #be123c; --color-rose-400: #be123c;
@@ -201,11 +202,13 @@
   .card-hover:hover { border-color: var(--color-border-strong); background-color: var(--color-surface-hover); }
   /* The one card in a group that should be seen first. */
   .card-glow {
+    --glow: 72%;
     background:
-      radial-gradient(120% 130% at 100% 0%, color-mix(in srgb, var(--color-accent-deep) 72%, transparent) 0%, transparent 62%),
+      radial-gradient(120% 130% at 100% 0%, color-mix(in srgb, var(--color-accent-deep) var(--glow), transparent) 0%, transparent 62%),
       var(--color-surface);
     border-color: var(--color-border-strong);
   }
+  .light .card-glow { --glow: 50%; }
   /* A tile or list row inside a card. */
   .tile { background: var(--color-inset); border: 1px solid var(--color-border); border-radius: 14px; }
   .tile-hover { transition: border-color .15s ease, background-color .15s ease; }

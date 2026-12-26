@@ -1,46 +1,64 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from "react";
 
 type Theme = "dark" | "light";
 
-const ThemeContext = createContext<{ theme: Theme; toggle: () => void }>({
-  theme: "dark",
-  toggle: () => {},
-});
+const listeners = new Set<() => void>();
+/** The choice made on this page. It also counts when the browser does not allow saving. */
+let chosen: Theme | null = null;
+
+/** Light, unless this browser saved "dark". */
+function readTheme(): Theme {
+  if (chosen) return chosen;
+  try {
+    return localStorage.getItem("theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+const showTheme = () => document.documentElement.classList.toggle("light", readTheme() === "light");
+
+/** Another tab changed the theme (the key is null when it cleared everything). */
+function onStorage(event: StorageEvent) {
+  if (event.key !== "theme" && event.key !== null) return;
+  chosen = null;
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void) {
+  if (!listeners.size) window.addEventListener("storage", onStorage);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) window.removeEventListener("storage", onStorage);
+  };
+}
+
+function toggle() {
+  chosen = readTheme() === "dark" ? "light" : "dark";
+  try {
+    localStorage.setItem("theme", chosen);
+  } catch {
+    // Not saved, so the next visit starts light again.
+  }
+  listeners.forEach((listener) => listener());
+}
+
+const ThemeContext = createContext<{ theme: Theme; toggle: () => void }>({ theme: "light", toggle });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>("dark");
+  // The server's HTML is light, so taking it over has to start from light as well.
+  const theme = useSyncExternalStore<Theme>(subscribe, readTheme, () => "light");
 
-  useEffect(() => {
-    const saved = localStorage.getItem("theme") as Theme | null;
-    if (saved === "dark" || saved === "light") {
-      // Reconcile React state with the browser-only persisted theme on mount.
-      // The old code set only the DOM class, so `theme` stayed "dark" and the
-      // first toggle click was a no-op (it re-applied the theme already showing).
-      // A one-time setState here to sync with localStorage (unavailable during
-      // SSR, so it can't be a lazy initializer) is the documented-acceptable
-      // use of setState in an effect.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setTheme(saved);
-      document.documentElement.classList.toggle("light", saved === "light");
-    }
-  }, []);
+  // Reads the choice again instead of using `theme`, which is still "light" in that
+  // first step. The script in app/layout.tsx has already set the class by then.
+  useLayoutEffect(() => {
+    showTheme();
+  }, [theme]);
 
-  const toggle = () => {
-    setTheme((prev) => {
-      const next: Theme = prev === "dark" ? "light" : "dark";
-      document.documentElement.classList.toggle("light", next === "light");
-      localStorage.setItem("theme", next);
-      return next;
-    });
-  };
-
-  return (
-    <ThemeContext.Provider value={{ theme, toggle }}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  return <ThemeContext.Provider value={{ theme, toggle }}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

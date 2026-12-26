@@ -1,5 +1,5 @@
 import { Icon } from "@/components/ui/Icon";
-import { STAGE_ABOUT, STAGE_LABELS, groupStages } from "@/lib/stages";
+import { STAGE_ABOUT, STAGE_LABELS, groupStages, stageIcon } from "@/lib/stages";
 
 /** "See the 13 checks": what a scan does, sorted by purpose, closed until someone asks. */
 export function ChecksList({ checks }: { checks: string[] }) {
@@ -12,11 +12,14 @@ export function ChecksList({ checks }: { checks: string[] }) {
         {groupStages(checks).map((group) => (
           <section key={group.id}>
             <h4 className="text-[13px] font-medium">{group.label}</h4>
-            <ul className="mt-1.5 flex flex-col gap-1.5 text-xs">
+            <ul className="mt-2 flex flex-col gap-2 text-xs">
               {group.stages.map((id) => (
-                <li key={id}>
-                  <span className="text-foreground">{STAGE_LABELS[id] ?? id}</span>
-                  {STAGE_ABOUT[id] && <span className="block text-muted">{STAGE_ABOUT[id]}</span>}
+                <li key={id} className="flex gap-2.5">
+                  <Icon name={stageIcon(id)} size={16} className="mt-px text-accent" />
+                  <span className="min-w-0">
+                    <span className="text-foreground">{STAGE_LABELS[id] ?? id}</span>
+                    {STAGE_ABOUT[id] && <span className="block text-muted">{STAGE_ABOUT[id]}</span>}
+                  </span>
                 </li>
               ))}
             </ul>

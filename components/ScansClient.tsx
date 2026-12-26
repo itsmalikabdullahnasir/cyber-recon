@@ -46,7 +46,7 @@ export function ScansClient({ initial }: { initial: DashboardInitial }) {
 
       <Card id="recent">
         <CardHeader
-          icon="queue"
+          icon="list-checks"
           title="Recent scans"
           sub={rows.length ? `${Math.min(visible, rows.length)} of ${rows.length}, select one to see what happened` : undefined}
           action={

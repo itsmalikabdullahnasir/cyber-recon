@@ -17,7 +17,7 @@ const headerChecks = ({ headers }: HeadersAnswer): Check[] =>
 export function SecurityHeadersPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="audit" title="Security headers" about="Six response headers that protect visitors"
+      icon="shield" title="Security headers" about="Six response headers that protect visitors"
       kind="url" defaultTarget={defaultTarget} request={scan<HeadersAnswer>("headers")}
       verdict={(data) => <Tally checks={headerChecks(data)} />}
     >
@@ -56,7 +56,7 @@ type WafAnswer = { waf: ReturnType<typeof detectWaf> };
 export function WafPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="shield" title="WAF detection" about="Signs of a web application firewall in front of the site"
+      icon="wall" title="WAF detection" about="Signs of a web application firewall in front of the site"
       kind="url" defaultTarget={defaultTarget} request={scan<WafAnswer>("waf")}
       verdict={({ waf }) => <Verdict level="none">{waf.length ? "Firewall found" : "No WAF detected"}</Verdict>}
     >
@@ -114,7 +114,7 @@ type CookiesAnswer = { cookies: ReturnType<typeof analyzeCookies> };
 export function CookiesPanel({ defaultTarget }: PanelProps) {
   return (
     <LookupPanel
-      icon="database" title="Cookies" about="Safety flags on the cookies the site sets"
+      icon="cookie" title="Cookies" about="Safety flags on the cookies the site sets"
       kind="url" defaultTarget={defaultTarget} request={scan<CookiesAnswer>("cookies")}
       verdict={({ cookies }) => {
         const weak = cookies.filter((cookie) => cookie.issues.length).length;

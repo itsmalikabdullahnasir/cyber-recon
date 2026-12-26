@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { TimeAgo } from "@/components/LocalTime";
 import { Card, CardHeader } from "@/components/ui/Card";
-import { Icon } from "@/components/ui/Icon";
+import { Icon, Spinner } from "@/components/ui/Icon";
 import { SEVERITY_CHIP, riskWord } from "@/lib/severity";
 import { STAGE_LABELS } from "@/lib/stages";
 import type { Scan } from "@/lib/types";
@@ -18,9 +18,9 @@ const TABS = [
 
 export function ScanStatusIcon({ status }: { status: Scan["status"] }) {
   if (status === "done") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-accent text-on-accent"><Icon name="check" size={13} strokeWidth={2.4} /></span>;
-  if (status === "failed") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-danger/20 text-danger"><Icon name="x" size={12} strokeWidth={2.4} /></span>;
-  if (status === "running") return <span className="h-[22px] w-[22px] shrink-0 animate-spin rounded-full border-2 border-tint-strong border-t-warning" />;
-  return <span className="h-[22px] w-[22px] shrink-0 rounded-full border-2 border-border-strong" />;
+  if (status === "failed") return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-danger/20 text-danger"><Icon name="x" size={13} strokeWidth={2.4} /></span>;
+  if (status === "running") return <Spinner size={22} strokeWidth={2.2} className="text-warning" />;
+  return <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-tint-strong text-muted"><Icon name="clock" size={14} strokeWidth={2} /></span>;
 }
 
 export function RecentScans({ scans, summaryById, riskById, nameById, order, className = "" }: {
@@ -33,7 +33,7 @@ export function RecentScans({ scans, summaryById, riskById, nameById, order, cla
   return (
     <Card order={order} className={`flex flex-col ${className}`}>
       <CardHeader
-        icon="queue"
+        icon="list-checks"
         title="Recent scans"
         action={
           <Link href="/scans" className="btn btn-sm">View all</Link>

@@ -103,7 +103,7 @@ function Product({ name, rows, onOpen, onChanged }: { name: string; rows: Findin
           </ul>
           <div className="flex flex-wrap gap-2">
             {!all && rows.length > 10 && <button type="button" onClick={() => setAll(true)} className="btn btn-sm min-h-10">Show all {rows.length}</button>}
-            {oneTarget && !hiding && <button type="button" onClick={() => setHiding(true)} className="btn btn-sm min-h-10"><Icon name="check" size={13} /> Already patched, hide these</button>}
+            {oneTarget && !hiding && <button type="button" onClick={() => setHiding(true)} className="btn btn-sm min-h-10"><Icon name="eye-off" size={14} /> Already patched, hide these</button>}
           </div>
           {hiding && <SuppressForm finding={rows[0]} title={name} anyHost onDone={onChanged} onCancel={() => setHiding(false)} />}
         </div>
