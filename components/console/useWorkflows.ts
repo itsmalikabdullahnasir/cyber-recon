@@ -25,7 +25,7 @@ export const DEPTHS = [
 
 export const DEFAULT_DEPTH: string = DEPTHS[1].id;
 
-export type Workflow = { id: string; name: string; full: boolean; own: boolean; about?: string | null };
+export type Workflow = { id: string; name: string; full: boolean; own: boolean; checks: number; about?: string | null };
 
 const enabledIds = (modules: PipelineModule[] | null) =>
   (Array.isArray(modules) ? modules : []).filter((module) => module?.enabled).map((module) => module.id);
@@ -60,9 +60,9 @@ export function useWorkflows() {
   /** Everything beyond the three choices: other built-in workflows, then saved ones. */
   const custom = useMemo<Workflow[]>(() => [
     ...Object.entries(registry?.profiles ?? {})
-      .map(([key, profile]) => ({ id: `builtin:${key}`, name: profile.name, about: profile.description, own: false, full: profile.modules.some((id) => active.has(id)) }))
+      .map(([key, profile]) => ({ id: `builtin:${key}`, name: profile.name, about: profile.description, own: false, checks: profile.modules.length, full: profile.modules.some((id) => active.has(id)) }))
       .filter((workflow) => !DEPTHS.some((depth) => depth.id === workflow.id)),
-    ...(registry ? saved : []).map((profile) => ({ id: profile.id, name: profile.name, about: profile.description, own: true, full: enabledIds(profile.modules).some((id) => active.has(id)) })),
+    ...(registry ? saved : []).map((profile) => ({ id: profile.id, name: profile.name, about: profile.description, own: true, checks: enabledIds(profile.modules).length, full: enabledIds(profile.modules).some((id) => active.has(id)) })),
   ], [active, registry, saved]);
 
   const planFor = useCallback((id: string): ScanPlan => {
@@ -82,7 +82,11 @@ export function useWorkflows() {
     };
   }, [active, registry, saved]);
 
-  return { registry, custom, failed, reload: load, planFor };
+  /** A choice that came with a link: "wait" while the list loads, "gone" when nobody has it (any more). */
+  const stateOf = (id: string): "ok" | "wait" | "gone" =>
+    DEPTHS.some((depth) => depth.id === id) || custom.some((workflow) => workflow.id === id) ? "ok" : registry || failed ? "gone" : "wait";
+
+  return { registry, custom, failed, reload: load, planFor, stateOf };
 }
 
 export type Workflows = ReturnType<typeof useWorkflows>;

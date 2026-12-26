@@ -26,14 +26,16 @@ const TABS = [
   { id: "allowlist", label: "Allowlist" },
 ] as const;
 
-export function ConsoleClient({ consoleTargetId, userEmail, groups: initialGroups, initialScans }: {
+export function ConsoleClient({ consoleTargetId, userEmail, groups: initialGroups, initialScans, workflow }: {
   consoleTargetId: string; userEmail: string; groups: Group[]; initialScans: Scan[];
+  /** The workflow a link asked for. */
+  workflow?: string;
 }) {
   const [groups, setGroups] = useState(initialGroups);
   const [groupId, setGroupId] = useState(consoleTargetId);
   const [newGroup, setNewGroup] = useState("");
   const [input, setInput] = useState("");
-  const [depth, setDepth] = useState(DEFAULT_DEPTH);
+  const [depth, setDepth] = useState(workflow || DEFAULT_DEPTH);
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("scans");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
@@ -48,8 +50,8 @@ export function ConsoleClient({ consoleTargetId, userEmail, groups: initialGroup
   const isNew = groupId === NEW_GROUP;
   const current = groups.find((item) => item.id === groupId);
   const fullBlocked = current?.scope === "Out of Scope" ? "This group is marked Out of Scope. Change that on its page first" : undefined;
-  // A custom workflow with active tests stays selectable; the server gives the same answer for it.
-  const plan = workflows.planFor(fullBlocked && depth === "builtin:basic_full" ? DEFAULT_DEPTH : depth);
+  const wanted = workflows.planFor(workflows.stateOf(depth) === "gone" ? DEFAULT_DEPTH : depth);
+  const plan = fullBlocked && wanted.mode === "full" ? workflows.planFor(DEFAULT_DEPTH) : wanted;
   const options = [
     { id: consoleTargetId, name: groups.find((item) => item.id === consoleTargetId)?.name ?? "Scan Console" },
     ...groups.filter((item) => item.id !== consoleTargetId).map(({ id, name }) => ({ id, name })),

@@ -1,10 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChecksList } from "@/components/console/ChecksList";
-import { DepthChoice } from "@/components/console/DepthChoice";
+import { ScanChoice } from "@/components/console/ScanChoice";
 import { DEFAULT_DEPTH, useWorkflows, type ScanPlan } from "@/components/console/useWorkflows";
-import { WorkflowSelect } from "@/components/console/WorkflowSelect";
 import { ScanRow } from "@/components/ScanRow";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
@@ -108,22 +106,18 @@ export function ScanLauncher({ targetId, domain, inScope, initialScans }: {
         />
         <form onSubmit={start} className="mt-5 flex flex-col gap-4">
           {!home && address}
-          <div>
-            <DepthChoice value={depth} onChange={setDepth} legend="How deep?" name={`depth-${targetId}`} fullBlocked={fullBlocked} />
-            {plan.checks && <div className="mt-1"><ChecksList key={plan.id} checks={plan.checks} /></div>}
-          </div>
+          <ScanChoice value={depth} onChange={setDepth} plan={plan} workflows={workflows} legend="How deep?" name={`depth-${targetId}`} fullBlocked={fullBlocked} />
           <button type="submit" disabled={starting} className="btn btn-accent min-h-11 w-full sm:w-fit sm:min-w-40">
             <Icon name="play" size={14} /> {starting ? "Starting…" : "Start scan"}
           </button>
-          <details className="group border-t border-border pt-2">
-            <summary className="flex min-h-10 w-fit list-none items-center gap-1.5 rounded-lg text-[13px] text-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
-              <Icon name="chevron-right" size={15} className="transition-transform group-open:rotate-90" /> Advanced
-            </summary>
-            <div className="mt-2 grid gap-4 sm:grid-cols-2">
-              {home && address}
-              <WorkflowSelect workflows={workflows} value={depth} onChange={setDepth} />
-            </div>
-          </details>
+          {home && (
+            <details className="group border-t border-border pt-2">
+              <summary className="flex min-h-10 w-fit list-none items-center gap-1.5 rounded-lg text-[13px] text-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <Icon name="chevron-right" size={15} className="transition-transform group-open:rotate-90" /> Scan another address
+              </summary>
+              <div className="mt-2 max-w-md">{address}</div>
+            </details>
+          )}
         </form>
         {ask && (
           <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-3 text-[13px]">

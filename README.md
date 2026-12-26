@@ -153,8 +153,8 @@ should be publicly reachable.
 
 ## Scan workflows
 
-The New Scan screen uses one **Workflow** selector. Built-in and saved
-workflows show their risk level and module sequence:
+The New Scan screen lists three depths, the workflows your team saved, and the
+ready-made ones. Each says how many checks it runs and whether it needs permission:
 
 - **Safe check**: subdomains, DNS, HTTP probing, fingerprinting, origin
   discovery, and CVE matching. Designed for read-only reconnaissance.

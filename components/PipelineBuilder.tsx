@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
 import { groupStages, inRunOrder, STAGE_ABOUT, STAGE_LABELS, stageIcon, toolsOf } from "@/lib/stages";
@@ -22,7 +22,7 @@ async function ask(url: string, init?: RequestInit) {
  * Builds a workflow: a named set of checks. The order is fixed, because each
  * check uses what earlier ones found. Checks that need each other switch together.
  */
-export function PipelineBuilder() {
+export function PipelineBuilder({ edit }: { edit?: string }) {
   const [registry, setRegistry] = useState<ModuleRegistry | null>(null);
   const [saved, setSaved] = useState<PipelineProfile[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -41,15 +41,27 @@ export function PipelineBuilder() {
       const [answer, profiles]: [ModuleRegistry, { profiles?: PipelineProfile[] }] = await Promise.all([ask("/api/modules"), ask("/api/pipelines")]);
       setRegistry(answer);
       setSaved(profiles.profiles ?? []);
-      setModules((answer.profiles[START]?.modules ?? []).map((id) => ({ id, enabled: true })));
+      const asked = profiles.profiles?.find((profile) => profile.id === edit);
+      if (asked) {
+        setName(asked.name);
+        setEditingId(asked.id);
+      }
+      setModules(asked ? (Array.isArray(asked.modules) ? asked.modules : []).filter((module) => module?.id) : (answer.profiles[START]?.modules ?? []).map((id) => ({ id, enabled: true })));
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Unknown error");
     }
-  }, []);
+  }, [edit]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 0);
     return () => clearTimeout(timer);
   }, [load]);
+
+  // "Change its checks" on New scan leads here: go straight to that workflow, below the list to start from.
+  const form = useRef<HTMLDivElement>(null);
+  const jump = !!registry && !!edit && editingId === edit;
+  useEffect(() => {
+    if (jump) form.current?.scrollIntoView({ block: "start" });
+  }, [jump]);
 
   const byId = useMemo(() => new Map((registry?.modules ?? []).map((module) => [module.id, module])), [registry]);
   const on = useMemo(() => new Set(modules.filter((module) => module.enabled).map((module) => module.id)), [modules]);
@@ -113,7 +125,7 @@ export function PipelineBuilder() {
       setEditingId(profile.id);
       setChanged(false);
       setNote(null);
-      setNotice({ kind: "ok", text: `"${profile.name}" is saved. Pick it under Advanced when you start a scan.` });
+      setNotice({ kind: "ok", text: `"${profile.name}" is saved. You can pick it on New scan now.` });
     } catch (error) {
       setNotice({ kind: "err", text: `Not saved: ${error instanceof Error ? error.message : "unknown error"}` });
     } finally {
@@ -172,6 +184,7 @@ export function PipelineBuilder() {
         </ul>
       </Card>
 
+      <div ref={form} className="scroll-mt-4">
       <Card>
         <CardHeader
           icon="pipeline"
@@ -185,6 +198,7 @@ export function PipelineBuilder() {
           </label>
           <button type="submit" disabled={busy} className="btn btn-accent min-h-11 max-sm:flex-1">{busy ? "Saving…" : editing ? "Save changes" : "Save workflow"}</button>
           {editing && <button type="button" onClick={() => void save(true)} disabled={busy} className="btn min-h-11 max-sm:flex-1">Save as new</button>}
+          {editing && !changed && <Link href={`/console?workflow=${editing.id}`} className="btn min-h-11 max-sm:flex-1"><Icon name="play" size={14} /> Scan with it</Link>}
         </form>
         {notice && <p role={notice.kind === "ok" ? "status" : "alert"} className={`mt-3 text-[13px] [overflow-wrap:anywhere] ${notice.kind === "ok" ? "text-success" : "text-danger"}`}>{notice.text}</p>}
         {activeOn > 0 && (
@@ -192,8 +206,9 @@ export function PipelineBuilder() {
             <Icon name="lock" size={14} className="mt-px" /> Active tests only run on targets you have permission to test.
           </p>
         )}
-        <p className="mt-3 text-xs text-muted">The scan server runs the checks in the right order by itself. Use your workflow under Advanced on <Link href="/console" className="text-accent underline-offset-4 hover:underline">New scan</Link>.</p>
+        <p className="mt-3 text-xs text-muted">The scan server runs the checks in the right order by itself. Saved workflows are listed on <Link href="/console" className="text-accent underline-offset-4 hover:underline">New scan</Link>.</p>
       </Card>
+      </div>
 
       {/* Close to the switches, which can be far below the form. */}
       <p role="status" className="card sticky top-3 z-20 border-border-strong bg-surface-raised px-4 py-3 text-[13px] empty:hidden">{note}</p>

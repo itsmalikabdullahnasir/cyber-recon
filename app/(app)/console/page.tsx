@@ -5,7 +5,7 @@ import { getUser } from "@/lib/supabase/user";
 
 export const dynamic = "force-dynamic";
 
-export default async function ConsolePage() {
+export default async function ConsolePage({ searchParams }: { searchParams: Promise<{ [key: string]: string | string[] | undefined }> }) {
   const supabase = await createClient();
 
   const user = await getUser();
@@ -57,5 +57,6 @@ export default async function ConsolePage() {
     supabase.from("targets").select("id, name, scope, is_console").order("created_at", { ascending: false }),
   ]);
 
-  return <ConsoleClient consoleTargetId={target.id} userEmail={user.email ?? ""} groups={groups ?? []} initialScans={scans ?? []} />;
+  const { workflow } = await searchParams;
+  return <ConsoleClient workflow={typeof workflow === "string" ? workflow : undefined} consoleTargetId={target.id} userEmail={user.email ?? ""} groups={groups ?? []} initialScans={scans ?? []} />;
 }

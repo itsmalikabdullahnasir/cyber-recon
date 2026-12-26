@@ -1,11 +1,9 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ChecksList } from "@/components/console/ChecksList";
-import { DepthChoice } from "@/components/console/DepthChoice";
-import { WorkflowSelect } from "@/components/console/WorkflowSelect";
+import { ScanChoice } from "@/components/console/ScanChoice";
 import { describeInput, type Parsed } from "@/components/console/parse";
-import { DEPTHS, type ScanPlan, type Workflows } from "@/components/console/useWorkflows";
+import type { ScanPlan, Workflows } from "@/components/console/useWorkflows";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon } from "@/components/ui/Icon";
 
@@ -29,7 +27,7 @@ export function NewScanCard({
   const advanced = useRef<HTMLDetailsElement>(null);
   const [missing, setMissing] = useState<"target" | "group" | null>(null);
   const isNew = groupId === NEW_GROUP;
-  const custom = !DEPTHS.some((item) => item.id === depth);
+  const loading = workflows.stateOf(depth) === "wait";
   const total = parsed.targets.length;
 
   function check(action: () => void) {
@@ -87,19 +85,10 @@ export function NewScanCard({
           )}
         </div>
 
-        <div>
-          <DepthChoice name="console-depth" legend="2. How deep?" value={depth} onChange={onDepth} fullBlocked={fullBlocked} />
-          {custom && (
-            <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
-              <span>Using your workflow <b className="font-medium text-foreground">{plan.name}</b>.</span>
-              <button type="button" onClick={() => onDepth(DEPTHS[1].id)} className="min-h-8 text-accent underline underline-offset-4">Use Safe check instead</button>
-            </p>
-          )}
-          {plan.checks && <div className="mt-1"><ChecksList key={plan.id} checks={plan.checks} /></div>}
-        </div>
+        <ScanChoice name="console-depth" legend="2. How deep?" value={depth} onChange={onDepth} plan={plan} workflows={workflows} fullBlocked={fullBlocked} />
 
         <div className="mt-auto flex flex-col gap-2">
-          <button type="submit" disabled={busy} className="btn btn-accent min-h-12 w-full text-sm sm:w-fit sm:min-w-44 sm:px-8">
+          <button type="submit" disabled={busy || loading} className="btn btn-accent min-h-12 w-full text-sm sm:w-fit sm:min-w-44 sm:px-8">
             <Icon name="play" size={15} /> {busy ? "Starting…" : total > 1 ? `Start ${total.toLocaleString()} scans` : "Start scan"}
           </button>
           <p className="text-xs text-muted">Results are saved in <b className="font-medium text-foreground">{isNew ? newGroup.trim() || "a new group" : groupName}</b>.</p>
@@ -126,10 +115,10 @@ export function NewScanCard({
                 </label>
               )}
             </div>
-            <WorkflowSelect workflows={workflows} value={depth} onChange={onDepth} />
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:col-span-2">
+            <div className="flex min-w-0 flex-col items-start gap-1.5">
+              <span className="text-xs text-muted">Not now</span>
               <button type="button" onClick={() => check(onSaveOnly)} disabled={busy} className="btn min-h-10"><Icon name="bookmark" size={14} /> Save for later</button>
-              <p className="min-w-0 flex-1 basis-48 text-xs text-muted">Keeps these targets in the group without scanning them.</p>
+              <p className="text-xs text-muted">Keeps these targets in the group without scanning them.</p>
             </div>
           </div>
         </details>
