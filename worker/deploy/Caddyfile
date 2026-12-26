@@ -28,7 +28,7 @@
 	# secret header, which the worker itself checks).
 	@reads {
 		method GET
-		path /modules /queue /diagnostics /diagnostics/bundle /screenshots/*
+		path /modules /queue /diagnostics /diagnostics/bundle /screenshots/* /cve/*
 	}
 	handle @reads {
 		reverse_proxy 127.0.0.1:8000
