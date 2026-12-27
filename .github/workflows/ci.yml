@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # the tests load TypeScript directly, see tests/setup.mjs
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build # also checks the types
+        env:
+          # Stand-ins: the build needs values but never connects.
+          NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: not-a-real-key
+
+  worker:
+    name: Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12" # the same as on the server
+          cache: pip
+          cache-dependency-path: worker/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q -rs -p no:cacheprovider
+
+  database:
+    name: Database
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Kept out of package.json on purpose, see supabase/tests/README.md.
+      - run: npm install --prefix "$RUNNER_TEMP/pglite" --no-audit --no-fund --ignore-scripts @electric-sql/pglite@0.3.16
+      - run: node supabase/tests/run.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/pglite
