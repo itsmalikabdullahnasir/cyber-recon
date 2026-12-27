@@ -11,6 +11,15 @@ from ..proc import ToolError, ToolRows, run_tool
 # testssl severities we keep as findings (OK/INFO/WARN dropped as noise).
 KEEP = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 _VOLATILE = re.compile(r"cert_(expirationStatus|notAfter|notBefore|validityPeriod|serialNumber|fingerprint)|HTTP_clock_skew", re.I)
+# The overall letter grade is a summary of the checks below, not a problem of its
+# own. "overall_grade: M/T" (capped because a certificate's name does not match or
+# it is not trusted) was the top Critical finding on every host; drop it, since the
+# real issues are already reported as their own findings.
+_SUMMARY = re.compile(r"^overall_grade", re.I)
+# A certificate that only fails because its name does not match the host, or
+# because it is self-signed, is expected and low-value when probing many hosts or
+# an IP directly. Keep it, but not as High/Critical noise at the top of the list.
+_EXPECTED_CERT = re.compile(r"does not match|no SAN|self[- ]signed", re.I)
 
 
 def title(f: dict) -> str:
@@ -59,14 +68,20 @@ def run(host: str, workdir: Path, name: str) -> ToolRows:
         findings.note = "testssl stopped before finishing; results are partial"
 
     for rec in records if isinstance(records, list) else []:
+        rid = str(rec.get("id", "tls"))
+        if _SUMMARY.match(rid):
+            continue  # the overall grade summarises the findings below; not an issue of its own
         severity = str(rec.get("severity", "")).upper()
         if severity not in KEEP:
             continue
+        finding = str(rec.get("finding", ""))[:500]
+        if rid.startswith("cert") and _EXPECTED_CERT.search(finding):
+            severity = "LOW"  # a name mismatch or self-signed cert is expected noise across many hosts
         findings.append({
-            "id": str(rec.get("id", "tls")),
-            "key": str(rec.get("id", "tls")),
+            "id": rid,
+            "key": rid,
             "severity": severity,
-            "finding": str(rec.get("finding", ""))[:500],
+            "finding": finding,
             "cve": (rec.get("cve") or "").split(" ")[0] or None,
         })
     return findings

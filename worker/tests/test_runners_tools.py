@@ -143,6 +143,22 @@ def test_testssl_titles_do_not_change_from_day_to_day():
     assert testssl.title({"id": "cert_chain", "finding": "3 certificates (3)"}) == "TLS cert_chain: 3 certificates"
 
 
+def test_testssl_drops_the_grade_and_calms_cert_mismatch(tool, tmp_path):
+    tool(testssl, json.dumps([
+        {"id": "overall_grade", "severity": "CRITICAL", "finding": "M"},
+        {"id": "overall_grade_cap_reasons_1", "severity": "HIGH", "finding": "cert does not match"},
+        {"id": "cert_trust", "severity": "HIGH", "finding": "certificate does not match supplied URI (same w/o SNI)"},
+        {"id": "cert_chain_of_trust", "severity": "HIGH", "finding": "passed."},
+        {"id": "BREACH", "severity": "MEDIUM", "finding": "vulnerable", "cve": "CVE-2013-3587"},
+    ]))
+    rows = testssl.run("a.example.com", tmp_path, "a")
+    by_id = {f["id"]: f["severity"] for f in rows}
+    assert "overall_grade" not in by_id and "overall_grade_cap_reasons_1" not in by_id  # the summary grade is dropped
+    assert by_id["cert_trust"] == "LOW"            # a name mismatch is expected noise, not High
+    assert by_id["cert_chain_of_trust"] == "HIGH"  # a real chain problem keeps its severity
+    assert by_id["BREACH"] == "MEDIUM"
+
+
 def test_testssl_keeps_finished_records_of_a_cut_report(tool, tmp_path):
     rec = {"id": "BREACH", "severity": "MEDIUM", "finding": "vulnerable", "cve": "CVE-2013-3587"}
     tool(testssl, "[" + json.dumps(rec) + ',\n{"id": "LUCKY13", "sever', KILLED)

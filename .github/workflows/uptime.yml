@@ -1,0 +1,39 @@
+name: Uptime
+
+# A free health check: every 15 minutes it loads the site and (if a worker URL
+# secret is set) the worker's /health. A failed run emails the repository owner,
+# so an outage is noticed without any paid monitor. Run it by hand from the
+# Actions tab to test it. GitHub pauses the schedule after 60 days with no
+# repository activity; re-enable it from the Actions tab if that happens.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Website is up
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 --retry 2 --retry-delay 5 https://cyber-recon-two.vercel.app/login)
+          echo "site /login -> $code"
+          [ "$code" = 200 ] || { echo "::error::The website returned HTTP $code"; exit 1; }
+
+      - name: Worker is healthy
+        # Optional. Set the WORKER_HEALTH_URL repository secret to the worker's
+        # /health URL to enable this step (kept out of the file so the worker
+        # address is not public; the secret is masked in the logs).
+        env:
+          URL: ${{ secrets.WORKER_HEALTH_URL }}
+        run: |
+          if [ -z "$URL" ]; then echo "WORKER_HEALTH_URL not set; skipping the worker check."; exit 0; fi
+          body=$(curl -sS --max-time 20 --retry 2 --retry-delay 5 "$URL") || { echo "::error::The worker did not answer"; exit 1; }
+          echo "$body" | grep -q '"ok":true' || { echo "::error::The worker is not healthy: $body"; exit 1; }
+          echo "$body" | grep -q '"db_ok":true' || { echo "::error::The worker cannot reach the database: $body"; exit 1; }
+          echo "worker ok"
