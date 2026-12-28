@@ -33,8 +33,12 @@ def _host(url: str) -> str:
         return ""
 
 
-def parse(records, url: str) -> list[tuple[str, str | None]]:
-    """[(product, version_or_None)] from the records that belong to `url`'s host."""
+def parse(records, url: str, min_certainty: int = 100) -> list[tuple[str, str | None]]:
+    """[(product, version_or_None)] from the records that belong to `url`'s host.
+
+    whatweb marks a hesitant detection with a ``certainty`` below 100 ("probably"
+    is 75, "maybe" is 25); those guesses are left out, because a wrong product here
+    becomes a wrong CVE and can aim an active tool (wpscan) at the wrong stack."""
     tech: dict[tuple[str, str | None], None] = {}
     for rec in records if isinstance(records, list) else []:
         # whatweb logs one record per redirect hop, including other sites.
@@ -48,6 +52,9 @@ def parse(records, url: str) -> list[tuple[str, str | None]]:
                     if m:
                         tech[(m.group(1).strip(), m.group(2))] = None
             if product not in NOT_TECH:
+                certainty = detail.get("certainty")
+                if isinstance(certainty, (int, float)) and certainty < min_certainty:
+                    continue  # a guess, not a finding: too weak to trust
                 for v in detail.get("version") or [None]:
                     tech[(product, str(v) if v else None)] = None
     return list(tech)
@@ -69,4 +76,4 @@ def run(url: str, workdir: Path, name: str) -> list[tuple[str, str | None]]:
         records = json.loads(out.read_text(encoding="utf-8", errors="replace").strip() or "[]")
     except json.JSONDecodeError:
         raise ToolError("whatweb stopped before finishing its report") from None
-    return parse(records, url)
+    return parse(records, url, s.whatweb_min_certainty)

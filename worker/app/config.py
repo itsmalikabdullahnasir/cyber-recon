@@ -174,6 +174,10 @@ class Settings:
     # Kill an active tool that produces no output for this long (likely WAF/Cloudflare).
     waf_inactivity_timeout: int = field(default_factory=lambda: _int("WAF_INACTIVITY_TIMEOUT", 90))
     whatweb_timeout: int = field(default_factory=lambda: _int("WHATWEB_TIMEOUT", 120))
+    # whatweb tags an unsure detection with a certainty below 100 ("probably"=75,
+    # "maybe"=25). Those guesses are dropped: a wrong product here becomes a wrong
+    # CVE and could aim an active tool at the wrong stack. Lower it to keep guesses.
+    whatweb_min_certainty: int = field(default_factory=lambda: _int("WHATWEB_MIN_CERTAINTY", 100))
     wafw00f_timeout: int = field(default_factory=lambda: _int("WAFW00F_TIMEOUT", 120))
     testssl_timeout: int = field(default_factory=lambda: _int("TESTSSL_TIMEOUT", 900))
     feroxbuster_timeout: int = field(default_factory=lambda: _int("FEROXBUSTER_TIMEOUT", 1200))

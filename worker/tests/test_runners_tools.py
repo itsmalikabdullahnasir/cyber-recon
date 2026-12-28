@@ -181,6 +181,28 @@ def test_whatweb_ignores_other_sites_and_page_facts(tool, tmp_path):
     assert "--follow-redirect=same-site" in calls[0]
 
 
+def test_whatweb_drops_a_hesitant_guess_but_keeps_a_sure_detection(tool, tmp_path):
+    # The real int.bahria.edu.pk case: an ASP.NET/IIS site that whatweb only
+    # "probably" (certainty 75) thought was WordPress. The guess must not be recorded
+    # -- otherwise it drives a wrong CVE and aims wpscan at the wrong stack.
+    tool(whatweb, json.dumps([{"target": "https://site.example.com", "plugins": {
+        "WordPress": {"certainty": 75},
+        "ASP_NET": {"version": ["4.0.30319"]},
+        "Microsoft-IIS": {"version": ["10.0"]},
+        "Bootstrap": {},
+    }}]))
+    tech = whatweb.run("https://site.example.com", tmp_path, "a")
+    assert ("WordPress", None) not in tech
+    assert ("ASP_NET", "4.0.30319") in tech and ("Microsoft-IIS", "10.0") in tech
+    assert ("Bootstrap", None) in tech  # no certainty key means whatweb is sure
+
+
+def test_whatweb_parse_can_be_told_to_keep_guesses():
+    records = [{"target": "https://s.example.com", "plugins": {"WordPress": {"certainty": 75}}}]
+    assert whatweb.parse(records, "https://s.example.com") == []  # default drops it
+    assert whatweb.parse(records, "https://s.example.com", min_certainty=50) == [("WordPress", None)]
+
+
 def test_wafw00f_does_not_follow_redirects(tool, tmp_path):
     calls = tool(wafw00f, '[{"detected": true, "firewall": "ModSecurity", "manufacturer": "SpiderLabs"}]')
     assert wafw00f.run("https://a.example.com", tmp_path, "a") == "ModSecurity (SpiderLabs)"
