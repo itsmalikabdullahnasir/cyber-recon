@@ -67,6 +67,10 @@ class Settings:
     whatweb_bin: str = field(default_factory=lambda: os.environ.get("WHATWEB_BIN", "/usr/bin/whatweb"))
     wafw00f_bin: str = field(default_factory=lambda: os.environ.get("WAFW00F_BIN", "/usr/bin/wafw00f"))
     nikto_bin: str = field(default_factory=lambda: os.environ.get("NIKTO_BIN", "/usr/bin/nikto"))
+    wpscan_bin: str = field(default_factory=lambda: os.environ.get("WPSCAN_BIN", "/usr/local/bin/wpscan"))
+    # Optional WPScan API token: without it, enumeration still works but the known-
+    # vulnerability lookups for core/plugins/themes are limited. Never logged.
+    wpscan_api_token: str = field(default_factory=lambda: os.environ.get("WPSCAN_API_TOKEN", "").strip())
     testssl_bin: str = field(default_factory=lambda: os.environ.get("TESTSSL_BIN", "/home/ubuntu/testssl.sh/testssl.sh"))
     # Screenshots are opt-in: a browser also loads what a page includes from other
     # sites. deploy/install-chromium.sh installs it; its traffic goes through
@@ -90,6 +94,7 @@ class Settings:
     enable_testssl: bool = field(default_factory=lambda: _bool("ENABLE_TESTSSL", True))
     enable_feroxbuster: bool = field(default_factory=lambda: _bool("ENABLE_FEROXBUSTER", True))
     enable_nikto: bool = field(default_factory=lambda: _bool("ENABLE_NIKTO", False))  # noisy/slow: off by default
+    enable_wpscan: bool = field(default_factory=lambda: _bool("ENABLE_WPSCAN", True))  # only fires where WordPress is detected
     # Lightweight Python-only modules (HTTP/DNS, no external binary). On by default.
     enable_web_headers: bool = field(default_factory=lambda: _bool("ENABLE_WEB_HEADERS", True))
     enable_exposure: bool = field(default_factory=lambda: _bool("ENABLE_EXPOSURE", True))
@@ -173,6 +178,7 @@ class Settings:
     testssl_timeout: int = field(default_factory=lambda: _int("TESTSSL_TIMEOUT", 900))
     feroxbuster_timeout: int = field(default_factory=lambda: _int("FEROXBUSTER_TIMEOUT", 1200))
     nikto_timeout: int = field(default_factory=lambda: _int("NIKTO_TIMEOUT", 900))
+    wpscan_timeout: int = field(default_factory=lambda: _int("WPSCAN_TIMEOUT", 600))
     waymore_timeout: int = field(default_factory=lambda: _int("WAYMORE_TIMEOUT", 180))
     screenshot_timeout: int = field(default_factory=lambda: _int("SCREENSHOT_TIMEOUT", 45))
 

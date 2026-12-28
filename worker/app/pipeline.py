@@ -498,7 +498,7 @@ class Pipeline:
         self._run_batch(["nmap"])
         if self.stages.get("nmap", {}).get("status") == "done" and "cve" in self.plan:
             self._run_module(MODULES_BY_ID["cve"], self._cves_from_ports)
-        self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "exposure",
+        self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "wpscan", "exposure",
                          "cloud_storage", "api_discovery", "api_security", "open_redirect"])
         self._run_batch(["api_fuzz"])  # builds on every address the others found
         self._add_found_names()
@@ -553,6 +553,8 @@ class Pipeline:
             scope = self.scope.get([self.domain, *self.probes], max_age=1)
             if scope.refusal or scope.empty:
                 return "refused", scope.refusal or "nothing this scan found is on the allowlist of this target"
+        if m.requires_stack and not self._strategy().matches(m.requires_stack):
+            return "skipped", f"no {m.requires_stack} detected on this site, so this check is not needed"
         for d in m.dependencies:
             state = self.stages.get(d, {})
             if state.get("status") == "failed" or state.get("blocked"):
@@ -1409,6 +1411,11 @@ class Pipeline:
         return Result(findings=[{"title": f"nikto: {v['msg']}", "severity": "Low", "key": v["key"],
                                  "affected_url": v["url"] if v["url"].startswith("http") else url,
                                  "evidence": f"nikto {v['id']} [{v['method']}] {v['url']}: {v['msg']}"} for v in rows])
+
+    def _from_wpscan(self, rows: list[dict], url: str) -> Result:
+        return Result(findings=[{"title": f"WordPress: {v['msg']}", "severity": v.get("severity", "Low"), "key": v["key"],
+                                 "affected_url": v["url"] if str(v["url"]).startswith("http") else url,
+                                 "evidence": f"wpscan {v['id']}: {v['msg']}"} for v in rows])
 
     def _do_nuclei(self, m: ModuleDef) -> None:
         hosts, left_out = self._web_hosts(m)

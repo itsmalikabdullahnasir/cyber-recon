@@ -63,6 +63,20 @@ class Strategy:
         """An API-first backend earns a longer hidden-route hunt."""
         return min(int(base * 1.5), 240) if self.api_heavy and base > 0 else base
 
+    def matches(self, requirement: str) -> bool:
+        """Does the detected stack satisfy a module's ``requires_stack``? Accepts a
+        family ("spa", "api", "cms", "waf") or a specific CMS name ("wordpress")."""
+        req = requirement.strip().lower()
+        if req == "spa":
+            return self.spa
+        if req == "api":
+            return self.api_heavy
+        if req == "cms":
+            return self.cms is not None
+        if req == "waf":
+            return self.behind_waf
+        return self.cms == req  # a specific CMS, e.g. "wordpress"
+
     def summary(self) -> str:
         """One line for the scan log, or '' when nothing stood out."""
         if not self.labels:

@@ -81,6 +81,10 @@ class ModuleDef:
     finding_type: str = "web"     # findings.type
     behind_cdn: bool = False      # ACTIVE host module that also makes sense behind a CDN
     apex_only: bool = False       # about a whole domain: skipped for a single host name
+    # Only run when fingerprinting detected this stack: a family ("spa", "api",
+    # "cms", "waf") or a specific CMS ("wordpress"). None = always eligible. This is
+    # what makes a full scan intelligent: wpscan runs only where WordPress was found.
+    requires_stack: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +405,26 @@ MODULES: list[ModuleDef] = [
         finding_type="nikto",
     ),
     ModuleDef(
+        id="wpscan",
+        name="WordPress Flaws",
+        description="Enumerates a WordPress site (version, plugins, themes, exposed backups, users) "
+                    "and checks for known vulnerabilities. Runs only where WordPress is detected.",
+        category="Vulnerability Assessment",
+        tier=ACTIVE,
+        tools=["wpscan_bin"],
+        dependencies=["httpx", "fingerprint"],
+        inputs=["live_hosts"],
+        outputs=["findings"],
+        timeout_setting="wpscan_timeout",
+        enable_setting="enable_wpscan",
+        per="host",
+        runner="wpscan",
+        entry="run",
+        source="wpscan",
+        finding_type="wordpress",
+        requires_stack="wordpress",
+    ),
+    ModuleDef(
         id="exposure",
         name="Exposed Files",
         description="Checks for public .git, .env and backup files, and confirms them by content.",
@@ -587,6 +611,14 @@ BUILTIN_PROFILES: dict[str, dict] = {
     "tls_audit": _workflow(
         "Certificates and encryption", "Certificate details and a full test of the encryption settings. Slow.",
         "httpx", "tls_cert", "web_headers", "testssl"),
+    "wordpress": _workflow(
+        "WordPress site", "For WordPress: enumerates version, plugins, themes, exposed backups and users with wpscan, "
+        "then known flaws, hidden folders and exposed files. wpscan runs only if the site really is WordPress.",
+        "httpx", "fingerprint", "tls_cert", "wpscan", "nuclei", "dirs", "exposure", "web_headers", "validator"),
+    "web_vuln": _workflow(
+        "Website vulnerabilities", "Hunts injection and misconfiguration flaws on a web app: crawls it, then nuclei "
+        "for XSS/SQLi/RCE and known flaws, hidden folders, open redirects and exposed files. Add the web-server test (nikto) on the server to go deeper.",
+        "httpx", "fingerprint", "js_surface", "crawler", "nuclei", "dirs", "open_redirect", "exposure", "nikto", "validator"),
 }
 
 # "enrich" only refreshes one known host.
