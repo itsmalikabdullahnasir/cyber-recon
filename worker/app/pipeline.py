@@ -648,11 +648,19 @@ class Pipeline:
                        workdir=self.workdir, strategy=self._strategy())
 
     def _strategy(self) -> Strategy:
-        """Read the whole scan's detected stack (the union across hosts), so the
-        active stages can adapt. Cheap; recomputed each time context is built."""
+        """Read this scan's detected stack (the union across the live hosts it
+        probed), so the active stages can adapt. It uses the fresh fingerprint in
+        self.probes, not the tech accumulated in the subdomains/hosts tables over
+        past scans: that can be stale or a historical false positive, and the gate
+        for an active tool (wpscan) must reflect what this scan sees now. A name that
+        was discovered but not probed this scan falls back to its stored tech.
+        Recomputed cheaply each time context is built."""
         tech: set[str] = set()
-        for row in (*self.subs.values(), *self.hosts.values(), *self.probes.values()):
-            tech.update(row.get("tech") or [])
+        for p in self.probes.values():
+            tech.update(p.get("tech") or [])
+        for name, row in self.subs.items():
+            if name not in self.probes:
+                tech.update(row.get("tech") or [])
         waf = next((h["waf"] for h in self.hosts.values() if h.get("waf")), None)
         return classify(sorted(tech), waf)
 

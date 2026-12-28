@@ -687,6 +687,25 @@ def test_select_all_reads_past_the_1000_row_cap():
     assert db.select_all("scope_entries", {}) == data
 
 
+def test_strategy_trusts_this_scans_fingerprint_over_stale_stored_tech(monkeypatch, tmp_path):
+    """A historical false positive in the stored tech must not drive the active-tool
+    gate: a host fingerprinted this scan uses this scan's reading (self.probes)."""
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    # The database handed us a stale "WordPress" from an earlier, since-fixed scan,
+    # on both the subdomain and its host row...
+    p.subs["int.example.com"] = {"tech": ["ASP_NET:4.0", "Microsoft-IIS:10.0", "WordPress"]}
+    p.hosts["1.2.3.4"] = {"tech": ["WordPress"], "waf": None}
+    # ...but this scan's live probe says ASP.NET/IIS, with no WordPress.
+    p.probes["int.example.com"] = {"tech": ["ASP_NET:4.0", "Microsoft-IIS:10.0"]}
+    s = p._strategy()
+    assert s.cms is None and not s.matches("wordpress")
+
+    # A name discovered but NOT probed this scan still contributes its stored tech.
+    p2 = _bare_pipeline(monkeypatch, tmp_path)
+    p2.subs["blog.example.com"] = {"tech": ["WordPress:6.2"]}
+    assert p2._strategy().matches("wordpress")
+
+
 def test_hosts_run_in_parallel_but_one_server_is_never_hit_twice_at_once(monkeypatch, tmp_path):
     import threading
     import time
