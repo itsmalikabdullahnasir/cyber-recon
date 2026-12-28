@@ -157,6 +157,19 @@ def test_html_parsing_copes_with_real_markup():
     assert forms == [{"action": "https://example.com/d/", "method": "GET", "fields": ["q"], "password": False, "page": "https://example.com/d/"}]
 
 
+def test_parse_page_reads_the_sites_own_asset_hosts_not_third_parties():
+    html = ('<script src="/app.js"></script>'
+            '<script src="https://static.example.com/bundle.js"></script>'
+            '<script src="https://cdn.jsdelivr.net/npm/lib.js"></script>'
+            '<script src="https://evil.com/x.js"></script>')
+    # No apex: same origin only (old behaviour).
+    assert js_surface.parse_page(html, "https://www.example.com/")[0] == ["https://www.example.com/app.js"]
+    # With apex: same origin plus hosts under the registrable domain (where SPAs serve
+    # bundles), but never third-party CDNs.
+    assert js_surface.parse_page(html, "https://www.example.com/", "example.com")[0] == [
+        "https://www.example.com/app.js", "https://static.example.com/bundle.js"]
+
+
 # --- js_surface: against a site -----------------------------------------------
 def js_site(site, build: str):
     map_body = '{"version":3,"sources":["src/secret-module.ts"],"mappings":"AAAA","sourcesContent":["const INTERNAL=1"]}'

@@ -37,8 +37,17 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-# Generic UA: never leak who is scanning. Matches the project's privacy rule.
-UA = "Mozilla/5.0 (compatible; recon-worker; +https://example.com/bot)"
+# Fallback UA when settings are not loaded (e.g. in unit tests). The live UA comes
+# from Settings.user_agent so an authorized scan can read sites that 403 a bot UA.
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def _ua() -> str:
+    try:
+        from ..config import get_settings
+        return get_settings().user_agent or UA
+    except Exception:
+        return UA
 DEFAULT_RATE = 8.0  # requests per second and host, across all modules
 MAX_BYTES = 262_144
 
@@ -176,7 +185,7 @@ def client(timeout: float = 8.0) -> httpx.Client:
         timeout=timeout,
         trust_env=False,  # a proxy variable would bypass the checked transport
         follow_redirects=False,
-        headers={"User-Agent": UA, "Accept-Encoding": "gzip, deflate"},
+        headers={"User-Agent": _ua(), "Accept-Encoding": "gzip, deflate"},
     )
 
 

@@ -110,14 +110,30 @@ def _origin(url: str) -> tuple | None:
         return None
 
 
-def parse_page(html: str, url: str) -> tuple[list[str], list[str]]:
-    """(same-origin script URLs, inline script texts)."""
+def _own_asset(url: str, origin: tuple | None, apex: str | None) -> bool:
+    """True for the site's own scripts: same origin, or a host under the target's
+    registrable domain (where SPAs usually serve their bundles: static.site, cdn.site).
+    Third-party CDNs (jsdelivr, unpkg) are left out: they are library code, not the
+    site's own API surface."""
+    if _origin(url) == origin:
+        return True
+    if not apex:
+        return False
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == apex or host.endswith("." + apex)
+
+
+def parse_page(html: str, url: str, apex: str | None = None) -> tuple[list[str], list[str]]:
+    """(script URLs of the site's own origin and asset hosts, inline script texts)."""
     p = _Page()
     feed_html(p, html)
-    base, urls = _join(url, p.base or "") or url, []
+    base, urls, origin = _join(url, p.base or "") or url, [], _origin(url)
     for src in p.scripts:
         full = _join(base, src)
-        if full and _origin(full) == _origin(url):
+        if full and _own_asset(full, origin, apex):
             urls.append(full.split("#")[0])
     return list(dict.fromkeys(urls)), [t for t in p.inline if t.strip()]
 
@@ -460,7 +476,7 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
             res.error = "the page did not answer"
             return res
         page_url = _clean_url(page.url)
-        scripts, inline = parse_page(page.text, page.url)
+        scripts, inline = parse_page(page.text, page.url, apex)
         # The page itself gives names and buckets (links, images, CSP); its inline scripts give everything.
         found = Reader(page.url, apex, ctx.workdir if ctx else None, urlsplit(url).hostname or "", "js_surface")
         found.markup(page.text + "\n" + page.headers.get("content-security-policy", ""))
@@ -488,7 +504,7 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
                 maps.append(f"{shown} (inside the script)")
             elif named and checked_maps < MAX_MAPS:
                 target = _join(r.url, named)
-                if target and _origin(target) == _origin(page.url):
+                if target and _own_asset(target, _origin(page.url), apex):
                     checked_maps += 1
                     m = webutil.get(c, target, max_bytes=4096, rate=RATE)
                     if m and is_sourcemap(m.status, m.text):

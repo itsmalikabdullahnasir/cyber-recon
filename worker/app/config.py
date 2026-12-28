@@ -42,6 +42,15 @@ class Settings:
     # Optional Discord webhook for scan alerts (failures, high/critical findings). Empty = off.
     discord_webhook_url: str = field(default_factory=lambda: os.environ.get("DISCORD_WEBHOOK_URL", "").strip())
 
+    # The scanner's HTTP identity for passive reads (pages, scripts, crawl). An obvious
+    # bot user-agent gets a 403/challenge from Cloudflare and other WAFs, which hides the
+    # site's JavaScript and API surface; a current-browser UA lets an authorized scan read
+    # what a visitor's browser reads. Override with WORKER_USER_AGENT. Tool stages (nuclei,
+    # feroxbuster, katana) set their own UA.
+    user_agent: str = field(default_factory=lambda: os.environ.get(
+        "WORKER_USER_AGENT",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36").strip())
+
     # Only the systemd unit sets RUN_POLLER=1. Any other copy of the worker (a
     # smoke test, a laptop) serves the API but never touches the scan queue.
     run_poller: bool = field(default_factory=lambda: _bool("RUN_POLLER", False))
