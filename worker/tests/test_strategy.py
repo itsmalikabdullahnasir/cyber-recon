@@ -49,6 +49,20 @@ def test_a_full_stack_summary_reads_as_a_plan():
     assert "deeper browser crawl" in text and "wider API-path hunt" in text
 
 
+def test_a_php_cms_guess_is_vetoed_on_a_dotnet_stack():
+    # The int.bahria case: an ASP.NET/IIS site a stray signal mislabelled "WordPress".
+    # A PHP CMS never runs on .NET, so the guess is dropped and wpscan will not fire.
+    for dotnet in (["Microsoft-IIS:10.0"], ["ASP.NET", "IIS"], ["ASP_NET:4.0.30319"],
+                   ["Windows Server"], ["Microsoft ASP.NET"]):
+        s = classify(["WordPress", *dotnet])
+        assert s.cms is None, f"WordPress should be vetoed alongside {dotnet}"
+        assert not s.matches("wordpress") and not s.matches("cms")
+    # The veto is specific to PHP CMSes: SharePoint genuinely IS a .NET CMS, so it stays.
+    assert classify(["SharePoint", "Microsoft-IIS:10.0"]).cms == "sharepoint"
+    # A real WordPress site on a normal LAMP stack is untouched — wpscan still runs.
+    assert classify(["WordPress 6.4", "nginx", "PHP"]).cms == "wordpress"
+
+
 def test_empty_input_is_a_blank_strategy():
     s = classify(None)
     assert s == Strategy() and s.summary() == ""

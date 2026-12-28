@@ -32,6 +32,14 @@ _CMS = (
     ("sharepoint", re.compile(r"\bsharepoint\b", re.I)),
 )
 
+# A Microsoft/.NET platform. The PHP-based CMSes below practically never run on
+# this, so a CMS guess alongside these signals is almost certainly a false positive
+# (as happened on an ASP.NET/IIS site whatweb only "probably" called WordPress).
+_DOTNET = re.compile(r"\b(asp[._ ]?net|\biis\b|microsoft[- ]iis|\.net framework|"
+                     r"windows server|x-aspnet-version|kestrel|outlook web)\b", re.I)
+# CMS families that run on PHP, so cannot sensibly sit on a .NET/IIS stack.
+_PHP_CMS = {"wordpress", "drupal", "joomla", "typo3", "magento"}
+
 # An API-first backend: worth spending more of the fuzzing budget on hidden routes.
 _API = re.compile(r"\b(graphql|swagger|openapi|api[\s-]?gateway|express|django|laravel|"
                   r"ruby on rails|rails|fastapi|flask|spring boot|spring|strapi|hasura|"
@@ -101,6 +109,11 @@ def classify(tech: list[str] | None, waf: str | None = None) -> Strategy:
         if pat.search(blob):
             s.cms = name
             break
+    # Veto a PHP CMS that sits on a .NET/IIS stack: those two never coexist in
+    # practice, so the CMS guess is a false positive. This keeps wpscan (and the
+    # other CMS-gated tools) from firing at an ASP.NET site a stray signal mislabels.
+    if s.cms in _PHP_CMS and _DOTNET.search(blob):
+        s.cms = None
     s.api_heavy = bool(_API.search(blob))
     s.behind_waf = bool(waf) or bool(_WAF.search(blob))
     if s.spa:
