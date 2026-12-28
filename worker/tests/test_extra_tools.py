@@ -184,7 +184,7 @@ def test_what_the_crawler_makes_of_katana(site, tool, monkeypatch, tmp_path):  #
     u, asked = site.url, {}
     answer = lambda status, ctype="text/html", body="": {"status_code": status, "headers": {"Content-Type": ctype}, "body": body}  # noqa: E731
 
-    def rows(url, workdir, name, skip, cancelled, rate):
+    def rows(url, workdir, name, skip, cancelled, rate, browser_seconds=None):
         asked.update(skip=skip)
         yield {"request": {"endpoint": u + "/deep"}, "response": answer(200, body='<form action="/pay" method="post"><input name=card></form>')}
         yield {"request": {"endpoint": u + "/guess"}, "response": answer(404)}
@@ -210,7 +210,7 @@ def test_what_the_crawler_makes_of_katana(site, tool, monkeypatch, tmp_path):  #
 
 
 def test_a_broken_katana_keeps_our_own_crawl(site, tool, monkeypatch, tmp_path):  # noqa: F811
-    def broken(*a):
+    def broken(*a, **k):
         raise ToolError("it broke")
         yield
     monkeypatch.setattr(crawler, "installed", lambda path: True)

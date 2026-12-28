@@ -36,6 +36,7 @@ from .runners import webutil
 from .runners.base import Ctx, Result
 from .scanlog import ScanLog, clean, duration, number
 from .scope import Scope, ScopeReader
+from .strategy import Strategy, classify
 from .supa import RpcMissing, Supabase, now_iso
 from .validation import normalize_domain, normalize_public_ip, parse_target
 
@@ -492,6 +493,7 @@ class Pipeline:
         # ---- that is not on the allowlist at that moment.
         if self.mode == "full":
             self._detect_firewalls()
+        self._note_strategy()
         self._run_batch(["dns_zone", "ipv6"])
         self._run_batch(["nmap"])
         if self.stages.get("nmap", {}).get("status") == "done" and "cve" in self.plan:
@@ -641,7 +643,23 @@ class Pipeline:
             return Ctx(domain=self.domain if self.kind == "domain" else None, apex=self.apex, kind=self.kind,
                        probes=dict(self.probes), subs=subs, hosts=hosts, endpoints=list(self.endpoints),
                        allowed=self._allowed, allowed_at=self._allowed_at, cancelled=lambda: self._cancel.is_set() or self._out_of_time(),
-                       workdir=self.workdir)
+                       workdir=self.workdir, strategy=self._strategy())
+
+    def _strategy(self) -> Strategy:
+        """Read the whole scan's detected stack (the union across hosts), so the
+        active stages can adapt. Cheap; recomputed each time context is built."""
+        tech: set[str] = set()
+        for row in (*self.subs.values(), *self.hosts.values(), *self.probes.values()):
+            tech.update(row.get("tech") or [])
+        waf = next((h["waf"] for h in self.hosts.values() if h.get("waf")), None)
+        return classify(sorted(tech), waf)
+
+    def _note_strategy(self) -> None:
+        """Tell the reader what the stack is and how the scan will adapt to it."""
+        s = self._strategy()
+        summary = s.summary()
+        if summary:
+            self.log.add("note", summary, "info", strategy=s.labels)
 
     def _rank(self, name: str) -> tuple:
         probe = self.probes.get(name) or {}

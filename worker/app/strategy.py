@@ -1,0 +1,100 @@
+"""Tech-stack strategy: turn what fingerprinting found into how the active scan
+should behave.
+
+httpx and whatweb leave a per-host ``tech`` list ("React", "WordPress:6.2",
+"nginx", "Cloudflare"...) and a WAF name. nuclei already picks its templates from
+that list; this module lets the other active stages adapt too, so a scan of a
+React single-page app spends its time in the browser crawl (where that app's API
+calls actually appear) instead of a link crawl that finds nothing, and a scan of a
+CMS or an API-first backend leans on the tools that fit it.
+
+``classify()`` is pure and unit-tested. The engine calls it once per scan with the
+union of every host's tech, and hands the result to the modules on the Ctx.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+# A client-rendered app: its pages and API calls come from JavaScript, so a plain
+# link crawl sees an almost empty shell; the browser pass is what finds its routes.
+_SPA = re.compile(r"\b(react|next\.?js|nuxt|vue\.?js|vue|angular|angularjs|svelte|sveltekit|"
+                  r"ember|backbone|preact|gatsby|remix|solid-?js|alpine\.?js)\b", re.I)
+
+# CMS families, most specific first. The value is the key used for wordlists/notes.
+_CMS = (
+    ("wordpress", re.compile(r"\bword ?press\b|\bwp-(?:content|includes|json)\b|\bwoocommerce\b", re.I)),
+    ("drupal", re.compile(r"\bdrupal\b", re.I)),
+    ("joomla", re.compile(r"\bjoomla\b", re.I)),
+    ("magento", re.compile(r"\bmagento\b", re.I)),
+    ("typo3", re.compile(r"\btypo3\b", re.I)),
+    ("sharepoint", re.compile(r"\bsharepoint\b", re.I)),
+)
+
+# An API-first backend: worth spending more of the fuzzing budget on hidden routes.
+_API = re.compile(r"\b(graphql|swagger|openapi|api[\s-]?gateway|express|django|laravel|"
+                  r"ruby on rails|rails|fastapi|flask|spring boot|spring|strapi|hasura|"
+                  r"apollo|nestjs|phoenix|gin|fiber)\b", re.I)
+
+# A WAF/CDN in front. Mostly informational now (the browser-like UA already gets
+# past the common 403 walls), but it explains why some direct tools see little.
+_WAF = re.compile(r"\b(cloudflare|akamai|imperva|incapsula|sucuri|fastly|aws ?waf|"
+                  r"f5\b|big-?ip|barracuda|fortiweb|wordfence|stackpath|azure front door)\b", re.I)
+
+
+@dataclass
+class Strategy:
+    """What the detected stack means for the active stages. Flags, not settings:
+    each module turns a flag into its own knob (see the properties)."""
+
+    spa: bool = False
+    cms: str | None = None
+    api_heavy: bool = False
+    behind_waf: bool = False
+    labels: list[str] = field(default_factory=list)
+
+    def katana_browser_seconds(self, base: int) -> int:
+        """A SPA earns a longer browser crawl (its routes live there); capped so a
+        many-host scan cannot run away."""
+        return min(base * 2, 90) if self.spa and base > 0 else base
+
+    def api_fuzz_seconds(self, base: int) -> int:
+        """An API-first backend earns a longer hidden-route hunt."""
+        return min(int(base * 1.5), 240) if self.api_heavy and base > 0 else base
+
+    def summary(self) -> str:
+        """One line for the scan log, or '' when nothing stood out."""
+        if not self.labels:
+            return ""
+        plan = []
+        if self.spa:
+            plan.append("deeper browser crawl")
+        if self.api_heavy:
+            plan.append("wider API-path hunt")
+        if self.cms:
+            plan.append(f"{self.cms} checks")
+        tail = f" \u2192 {', '.join(plan)}" if plan else ""
+        return f"Stack: {', '.join(self.labels)}{tail}."
+
+
+def classify(tech: list[str] | None, waf: str | None = None) -> Strategy:
+    """Read a stack from the tech tokens (and WAF name) found during fingerprinting."""
+    blob = " ".join([*(tech or []), waf or ""])
+    s = Strategy()
+    s.spa = bool(_SPA.search(blob))
+    for name, pat in _CMS:
+        if pat.search(blob):
+            s.cms = name
+            break
+    s.api_heavy = bool(_API.search(blob))
+    s.behind_waf = bool(waf) or bool(_WAF.search(blob))
+    if s.spa:
+        s.labels.append("SPA")
+    if s.cms:
+        s.labels.append(f"CMS:{s.cms}")
+    if s.api_heavy:
+        s.labels.append("API")
+    if s.behind_waf:
+        s.labels.append("WAF")
+    return s

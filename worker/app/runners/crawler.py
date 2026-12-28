@@ -350,8 +350,14 @@ def _go_deeper(url: str, ctx: Ctx, robots: Robots, deep: Deep, not_these: set[st
         return None  # our own crawler has read what robots.txt leaves open
     skip = [katana.risky_pattern(_RISKY_WORDS, _RISKY_PARTS), *rules, *map(katana.exactly, sorted(not_these))]
     rate = 1 / robots.delay if robots.delay else None
+    # A single-page app (React/Vue/...) shows its routes only once JavaScript runs, so
+    # give its browser pass longer. strategy is None in passive mode or old callers.
+    browser_seconds = None
+    if getattr(ctx, "strategy", None) is not None:
+        browser_seconds = ctx.strategy.katana_browser_seconds(get_settings().katana_browser_seconds)
     try:
-        for row in katana.crawl(url, ctx.workdir, re.sub(r"[^a-z0-9._-]", "_", deep.host), skip, ctx.cancelled, rate):
+        for row in katana.crawl(url, ctx.workdir, re.sub(r"[^a-z0-9._-]", "_", deep.host), skip, ctx.cancelled, rate,
+                                browser_seconds=browser_seconds):
             deep.add(row)
     except ToolError as e:
         log.warning("katana %s: %s", deep.host, e)

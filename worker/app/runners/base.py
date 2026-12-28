@@ -42,6 +42,10 @@ class Ctx:
     cancelled: Callable[[], bool] = _not_cancelled
     # The scan's own folder. Modules that start a program need it; None = do without.
     workdir: Path | None = None
+    # What fingerprinting concluded about the stack (SPA, CMS, API, WAF), so a module
+    # can adapt. None until fingerprinting has run. Typed loosely to keep base.py
+    # import-free; it is an app.strategy.Strategy.
+    strategy: object | None = None
 
 
 @dataclass

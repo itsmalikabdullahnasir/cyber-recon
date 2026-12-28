@@ -81,9 +81,13 @@ def _in_scope(url: str) -> str:
 
 
 def crawl(url: str, workdir: Path, name: str, out_of_scope: list[str], cancelled=lambda: False,
-          rate: float | None = None) -> Iterator[dict]:
-    """katana's rows ({request, response}) of both passes. Raises ToolError when it cannot start."""
+          rate: float | None = None, browser_seconds: int | None = None) -> Iterator[dict]:
+    """katana's rows ({request, response}) of both passes. Raises ToolError when it cannot start.
+
+    browser_seconds overrides how long the browser pass runs (a SPA earns longer: its
+    routes only appear once JavaScript has run)."""
     s = get_settings()
+    bsecs = s.katana_browser_seconds if browser_seconds is None else browser_seconds
     port = urlsplit(url).port or (443 if url.startswith("https") else 80)
     folder = workdir / f"katana-{name}"
     shutil.rmtree(folder, ignore_errors=True)
@@ -106,18 +110,18 @@ def crawl(url: str, workdir: Path, name: str, out_of_scope: list[str], cancelled
         with BrowserProxy(s.katana_seconds + 30, {port}, MAX_TRAFFIC) as proxy:
             yield from run("links", s.katana_seconds, ["-d", "3", "-jc", "-jsl", "-kf", "all", "-fx"], proxy.address)
         # Opening a page in a browser is what ENABLE_SCREENSHOTS allows.
-        if s.enable_screenshots and s.katana_browser_seconds > 0 and installed(s.chromium_bin):
+        if s.enable_screenshots and bsecs > 0 and installed(s.chromium_bin):
             while not _browser_turn.acquire(timeout=1):
                 if cancelled():
                     return
             try:
                 if cancelled():
                     return
-                with BrowserProxy(s.katana_browser_seconds + 20, {port}) as proxy:
+                with BrowserProxy(bsecs + 20, {port}) as proxy:
                     launcher = write_launcher(folder / "browser", s.chromium_bin, proxy.address)
                     try:
                         # A list: the turn is over when the browser is, not when the rows are read.
-                        rows = list(run("browser", s.katana_browser_seconds,
+                        rows = list(run("browser", bsecs,
                                         ["-d", "1", "-hh", "-xhr", "-scp", str(launcher), "-cdd", str(folder / "profile")], proxy.address))
                     finally:
                         stop_browsers(launcher, proxy.address)

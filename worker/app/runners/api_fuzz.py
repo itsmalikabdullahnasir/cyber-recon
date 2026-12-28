@@ -147,21 +147,21 @@ def sensitive(text: str) -> tuple[str, list[str]] | None:
 
 
 # --- run -------------------------------------------------------------------------
-def _ffuf(origin: str, base: str, wordlist: Path, folder: Path, workdir: Path, name: str, proxy: str) -> tuple[list[dict], str | None]:
+def _ffuf(origin: str, base: str, wordlist: Path, folder: Path, workdir: Path, name: str, proxy: str, seconds: int) -> tuple[list[dict], str | None]:
     s = get_settings()
     report = folder / f"{name}.json"
     done = run_tool([
         s.ffuf_bin, "-u", f"{origin}{base}FUZZ", "-w", str(wordlist), "-X", "GET", "-ac", "-mc", STATUS,
-        "-rate", str(s.ffuf_rate), "-t", str(min(10, s.ffuf_rate)), "-timeout", "8", "-maxtime", str(s.ffuf_seconds),
+        "-rate", str(s.ffuf_rate), "-t", str(min(10, s.ffuf_rate)), "-timeout", "8", "-maxtime", str(seconds),
         "-sa",  # stops by itself when the site blocks us or asks for fewer requests
         "-H", f"User-Agent: {webutil.UA}", "-H", "Accept: application/json, */*;q=0.5",
         "-x", f"http://{proxy}", "-noninteractive", "-s", "-o", str(report), "-of", "json",
-    ], timeout=s.ffuf_seconds + 30, workdir=workdir, name=f"ffuf-{name}")
+    ], timeout=seconds + 30, workdir=workdir, name=f"ffuf-{name}")
     try:
         rows = json.loads(report.read_text(encoding="utf-8", errors="replace")).get("results") or []
     except (OSError, ValueError, AttributeError):
         raise ToolError(f"ffuf gave no report (code {done.returncode}): {done.stderr_tail[-200:].strip() or 'no message'}") from None
-    note = f"{base}: stopped after {s.ffuf_seconds} seconds" if done.timed_out or re.search(r"maximum running time", done.stderr_tail, re.I) else None
+    note = f"{base}: stopped after {seconds} seconds" if done.timed_out or re.search(r"maximum running time", done.stderr_tail, re.I) else None
     return [r for r in rows if isinstance(r, dict) and r.get("url")], note
 
 
@@ -180,6 +180,8 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
     res, notes, hits = Result(), [], {}
     failed = 0
     s = get_settings()
+    # An API-first backend (GraphQL/REST framework) earns a longer hunt per folder.
+    seconds = ctx.strategy.api_fuzz_seconds(s.ffuf_seconds) if getattr(ctx, "strategy", None) is not None else s.ffuf_seconds
     try:
         wordlist = folder / "words.txt"
         wordlist.write_text("\n".join(tries) + "\n", encoding="utf-8")
@@ -187,8 +189,8 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
             if ctx.cancelled():
                 break
             try:
-                with BrowserProxy(s.ffuf_seconds + 30, {port}, 300 * 1024 * 1024) as proxy:
-                    rows, note = _ffuf(origin, base, wordlist, folder, ctx.workdir, f"{safe}-{i}", proxy.address)
+                with BrowserProxy(seconds + 30, {port}, 300 * 1024 * 1024) as proxy:
+                    rows, note = _ffuf(origin, base, wordlist, folder, ctx.workdir, f"{safe}-{i}", proxy.address, seconds)
             except ToolError as e:
                 failed += 1
                 notes.append(f"{base}: {e}")
