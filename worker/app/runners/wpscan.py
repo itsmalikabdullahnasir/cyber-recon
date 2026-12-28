@@ -89,7 +89,10 @@ def run(url: str, workdir: Path, name: str) -> ToolRows:
     started = time.monotonic()
     args = [
         s.wpscan_bin, "--url", url, "--format", "json", "--output", str(out),
-        "--no-banner", "--no-update", "--random-user-agent", "--disable-tls-checks",
+        # No --no-update: wpscan keeps a small local metadata DB and refuses to run
+        # without it. It refreshes only when missing or stale (~5 days), so most
+        # scans skip the download. deploy warms it once with `wpscan --update`.
+        "--no-banner", "--random-user-agent", "--disable-tls-checks",
         "--request-timeout", "15", "--connect-timeout", "10", "--max-threads", "5",
         "--throttle", "150",  # ms between requests: polite to the user's own server
         "--plugins-detection", "passive", "--themes-detection", "passive",

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the extra scan tools for an ARM64 Ubuntu server:
 #   katana (site crawler), jsluice (reads JavaScript), ffuf (API paths),
-#   gowitness (screenshots), waymore (archived URLs)
+#   gowitness (screenshots), waymore (archived URLs), wpscan (WordPress)
 #
 # Every download has a fixed version and checksum. Run it again after changing a
 # version below; it replaces only its own files. The worker finds them by itself.
@@ -64,6 +64,16 @@ say "waymore $WAYMORE"
 [ -x "$TOOLS/waymore/bin/pip" ] || python3 -m venv "$TOOLS/waymore"
 "$TOOLS/waymore/bin/pip" install --quiet --disable-pip-version-check "waymore==$WAYMORE"
 ln -sf "$TOOLS/waymore/bin/waymore" "$BIN/waymore"
+
+# wpscan (Ruby gem): the WordPress scanner. Only runs where WordPress is detected.
+say "wpscan + its metadata database"
+if ! command -v wpscan >/dev/null; then
+  sudo apt-get install -y -qq ruby-dev build-essential libcurl4-openssl-dev >/dev/null
+  sudo gem install wpscan --no-document
+fi
+# wpscan refuses to scan without a local metadata DB; warm it once as the service
+# user. With --no-update dropped in the runner, it refreshes itself when stale.
+HOME="${HOME:-/home/ubuntu}" wpscan --update --no-banner >/dev/null 2>&1 || true
 
 # Not every program can tell its version, so the server page reads them here.
 printf '%s\n' "katana $KATANA" "ffuf $FFUF" "gowitness $GOWITNESS" "jsluice $JSLUICE" "waymore $WAYMORE" >"$BIN/VERSIONS"
