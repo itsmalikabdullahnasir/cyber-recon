@@ -122,6 +122,10 @@ class Settings:
     # Parallelism. MAX_TOOLS caps external programs across all running scans;
     # nuclei and whatever drives a browser count as two.
     scan_concurrency: int = field(default_factory=lambda: max(1, _int("SCAN_CONCURRENCY", 2)))
+    # How many 'full' scans may run at once. Below scan_concurrency it keeps places
+    # free for quick passive scans; set it equal to scan_concurrency to let full
+    # scans fill every place (best for draining a backlog that is all full scans).
+    max_full_concurrent: int = field(default_factory=lambda: max(1, _int("MAX_FULL_CONCURRENT", 3)))
     host_parallel: int = field(default_factory=lambda: max(1, _int("HOST_PARALLEL", 4)))
     parallel_stages: bool = field(default_factory=lambda: _bool("PARALLEL_STAGES", True))
     max_tools: int = field(default_factory=lambda: max(1, _int("MAX_TOOLS", 4)))

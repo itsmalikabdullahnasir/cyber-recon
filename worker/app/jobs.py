@@ -4,9 +4,9 @@ The queue lives in the database: a scan row with status 'queued' is a pending
 job. One dispatcher thread claims the next one as long as a place is free and
 runs it in a thread of its own:
 
-- SCAN_CONCURRENCY scans run side by side, but only one full scan at a time, so
-  a long full scan never blocks every quick one. MAX_TOOLS caps the programs over
-  all of them;
+- SCAN_CONCURRENCY scans run side by side; up to MAX_FULL_CONCURRENT of them may
+  be full scans, so a few long full scans never take every place from the quick
+  ones. MAX_TOOLS caps the programs over all of them;
 - a claim is a lease of 90 seconds that the running scan keeps renewing. A
   worker that dies stops renewing, and any worker puts its scans back in the queue;
 - on a normal stop the worker gives its scans back itself, without costing them
@@ -90,9 +90,10 @@ class Poller:
             return scan
         self._unsure = False
         active = [j["scan"] for j in list(self._active.values())]
-        # Two full scans would take every place and every tool slot for an hour.
-        one_full = self.capacity > 1 and any(s.get("mode") == "full" for s in active)
-        modes = ["passive", "enrich"] if one_full else None
+        # Keep some places free for quick passive scans once the full-scan budget is used.
+        full_running = sum(1 for s in active if s.get("mode") == "full")
+        at_full_cap = self.capacity > 1 and full_running >= get_settings().max_full_concurrent
+        modes = ["passive", "enrich"] if at_full_cap else None
         busy = sorted({_input_of(s) for s in active})
         try:
             rows = self._db.rpc("claim_scan", {"p_worker": WORKER_ID, "p_modes": modes, "p_busy_inputs": busy,

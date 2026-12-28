@@ -56,12 +56,24 @@ def test_claims_in_order_and_never_the_same_input_twice(queue, old_database):
 
 
 @pytest.mark.parametrize("old_database", [False, True])
-def test_only_one_full_scan_at_a_time(queue, old_database):
+def test_full_scans_are_capped_and_reserve_a_place_for_quick_ones(queue, monkeypatch, tmp_path, old_database):
+    # With one full-scan place, a second full scan waits while a quick scan goes ahead.
     queue.missing = {"claim_scan"} if old_database else set()
+    monkeypatch.setattr(jobs, "get_settings", lambda: settings(tmp_path, scan_concurrency=2, max_full_concurrent=1))
     queue.tables["scans"] = [scan("s0", mode="full"), scan("s1", mode="full"), scan("s2")]
     p = jobs.Poller()
     assert active(p, p._claim_next())["id"] == "s0"
     assert p._claim_next()["id"] == "s2"
+
+
+@pytest.mark.parametrize("old_database", [False, True])
+def test_full_scans_fill_every_place_when_the_cap_allows(queue, monkeypatch, tmp_path, old_database):
+    # A backlog of only full scans drains across every place when the cap permits it.
+    queue.missing = {"claim_scan"} if old_database else set()
+    monkeypatch.setattr(jobs, "get_settings", lambda: settings(tmp_path, scan_concurrency=3, max_full_concurrent=3))
+    queue.tables["scans"] = [scan("s0", mode="full"), scan("s1", mode="full"), scan("s2", mode="full")]
+    p = jobs.Poller()
+    assert [active(p, p._claim_next())["id"] for _ in range(3)] == ["s0", "s1", "s2"]
 
 
 def test_no_scan_starts_on_a_full_disk(queue, monkeypatch):
