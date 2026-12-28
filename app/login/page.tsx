@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -87,7 +88,10 @@ export default function LoginPage() {
               />
             </div>
             <div>
-              <label htmlFor="login-password" className="mb-1.5 block text-xs text-muted">Password</label>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label htmlFor="login-password" className="block text-xs text-muted">Password</label>
+                <Link href="/forgot-password" className="text-xs text-muted hover:text-fg">Forgot password?</Link>
+              </div>
               <input
                 id="login-password"
                 type="password"

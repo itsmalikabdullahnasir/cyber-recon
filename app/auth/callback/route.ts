@@ -10,5 +10,10 @@ export async function GET(request: Request) {
     await supabase.auth.exchangeCodeForSession(code);
   }
 
-  return NextResponse.redirect(`${origin}/`);
+  // `next` lets a flow land somewhere other than the dashboard (the password-reset
+  // email points here with next=/reset-password). Only same-site relative paths are
+  // honoured, so the parameter cannot be used as an open redirect.
+  const next = searchParams.get("next");
+  const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  return NextResponse.redirect(`${origin}${safeNext}`);
 }
