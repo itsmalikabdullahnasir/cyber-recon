@@ -68,20 +68,31 @@ def _check_time(workdir: Path) -> float:
 class Slots:
     """A weighted pool, served in arrival order, with a cap per scan.
 
-    The cap leaves room for the other scans even while one asks for everything.
+    The cap is dynamic: a scan running on its own may take every slot and use the
+    whole machine, but once other scans are using or waiting for slots, each of
+    them keeps `reserve` slots back so no scan is starved. With one scan the cap
+    is the whole pool; with N scans busy at once it settles at total-(N-1)*reserve,
+    the same fair share the old static cap gave at full load.
     """
 
-    def __init__(self, total: int, per_scan: int) -> None:
-        self.free, self.total, self.per_scan = total, total, max(1, per_scan)
+    def __init__(self, total: int, reserve: int = 1) -> None:
+        self.free, self.total, self.reserve = total, total, max(1, reserve)
         self._used: dict[Path, int] = {}
         self._waiting: list[tuple[Path, int]] = []
         self._cond = threading.Condition()
+
+    def _cap(self, scan: Path) -> int:
+        """How many slots this scan may hold right now, given the other scans
+        currently using or waiting for slots."""
+        active = set(self._used) | {t[0] for t in self._waiting}
+        others = len(active - {scan})
+        return max(1, self.total - others * self.reserve)
 
     def _my_turn(self, me: tuple[Path, int]) -> bool:
         for ticket in self._waiting:
             scan, weight = ticket
             used = self._used.get(scan, 0)
-            if used and used + weight > self.per_scan:
+            if used and used + weight > self._cap(scan):
                 if ticket is me:
                     return False
                 continue  # this one waits for its own scan, not for a free slot
@@ -118,7 +129,9 @@ def _tool_slots() -> Slots:
     with _slots_lock:
         if _slots is None:
             s = get_settings()
-            _slots = Slots(s.max_tools, s.max_tools - (s.scan_concurrency - 1))
+            # reserve=1: each other busy scan keeps one slot, so a lone scan uses
+            # the whole pool while a backlog still shares fairly.
+            _slots = Slots(s.max_tools)
         return _slots
 
 

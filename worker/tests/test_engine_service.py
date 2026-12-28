@@ -230,28 +230,64 @@ def test_nothing_is_deleted_when_the_database_does_not_answer(queue, tmp_path):
 
 
 # --- tools ---------------------------------------------------------------------------------
-def test_one_scan_cannot_take_every_tool_slot(tmp_path):
-    slots = proc.Slots(total=4, per_scan=3)
-    a, b, order, go_on = tmp_path / "a", tmp_path / "b", [], threading.Event()
+def test_the_per_scan_cap_shrinks_as_more_scans_want_slots(tmp_path):
+    a, b, c, d = (tmp_path / x for x in "abcd")
+    slots = proc.Slots(total=6)  # reserve=1
+    assert slots._cap(a) == 6  # alone: the whole pool
+    slots._used = {b: 2}
+    assert slots._cap(a) == 5  # one other scan busy: keep a slot for it
+    slots._waiting = [(c, 1)]
+    assert slots._cap(a) == 4  # two others (one using, one waiting)
+    small = proc.Slots(total=2)
+    small._used, small._waiting = {b: 1}, [(c, 1), (d, 1)]
+    assert small._cap(a) == 1  # never below one
 
-    def use(scan_dir, weight, name):
-        with slots.take(scan_dir, weight):
-            order.append(name)
+
+def test_a_lone_scan_uses_every_slot(tmp_path):
+    slots = proc.Slots(total=3)
+    a, inside, peak, go_on = tmp_path / "a", [0], [0], threading.Event()
+
+    def use():
+        with slots.take(a, 1):
+            inside[0] += 1
+            peak[0] = max(peak[0], inside[0])
             go_on.wait(5)
+            inside[0] -= 1
 
-    threads = [threading.Thread(target=use, args=x) for x in ((a, 2, "a1"), (a, 1, "a2"), (a, 1, "a3"), (b, 1, "b1"))]
+    threads = [threading.Thread(target=use) for _ in range(3)]
+    [t.start() for t in threads]
+    time.sleep(0.2)
+    assert peak[0] == 3  # all three tools of one scan run at once, using the whole machine
+    go_on.set()
+    [t.join(5) for t in threads]
+    assert slots.free == 3 and not slots._used
+
+
+def test_a_waiting_scan_is_served_as_soon_as_a_slot_frees(tmp_path):
+    slots = proc.Slots(total=2)
+    a, b, order, free_a, free_b = tmp_path / "a", tmp_path / "b", [], threading.Event(), threading.Event()
+
+    def use(scan_dir, name, release):
+        with slots.take(scan_dir, 1):
+            order.append(name)
+            release.wait(5)
+
+    threads = [threading.Thread(target=use, args=x) for x in ((a, "a1", free_a), (a, "a2", free_a), (b, "b1", free_b))]
     for t in threads:
         t.start()
         time.sleep(0.05)
-    assert order == ["a1", "a2", "b1"]  # a3 waits for its own scan, and b1 does not wait for a3
-    go_on.set()
+    assert order == ["a1", "a2"]  # one scan filled the pool; the other waits
+    free_a.set()
+    time.sleep(0.1)
+    assert "b1" in order  # the waiting scan runs the moment a slot frees, never starved
+    free_b.set()
     for t in threads:
         t.join(5)
-    assert order[-1] == "a3" and slots.free == 4 and not slots._used
+    assert slots.free == 2 and not slots._used
 
 
 def test_a_light_tool_does_not_queue_behind_heavy_ones(monkeypatch, tmp_path):
-    slots = proc.Slots(total=1, per_scan=1)
+    slots = proc.Slots(total=1)
     monkeypatch.setattr(proc, "_slots", slots)
     monkeypatch.setattr(proc, "get_settings", lambda: settings(tmp_path))
     done = []

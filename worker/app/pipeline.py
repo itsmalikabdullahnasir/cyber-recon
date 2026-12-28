@@ -307,8 +307,10 @@ class Pipeline:
                     futures[d].exception()  # wait; what went wrong there is recorded there
             self._run_module(m)
 
+        # One thread per module so none waits for a thread (tool use is still gated
+        # by MAX_TOOLS, and pure-Python stages with no tool run straight away).
         # Modules only wait for earlier ones, which got a thread first: no deadlock.
-        with ThreadPoolExecutor(6, thread_name_prefix=f"stages-{self.scan_id[:8]}") as pool:
+        with ThreadPoolExecutor(max(6, len(mods)), thread_name_prefix=f"stages-{self.scan_id[:8]}") as pool:
             for m in mods:
                 futures[m.id] = pool.submit(job, m)
         for error in [f.exception() for f in futures.values()]:
