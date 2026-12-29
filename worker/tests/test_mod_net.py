@@ -122,6 +122,19 @@ def test_classify():
         assert "2027" not in f["title"] and "2027-03-25" in f["evidence"]
 
 
+def test_expiry_severity_climbs_as_the_day_nears():
+    leaf = tls_cert.parse_der(LEAF)
+
+    def expiring(days_left):
+        cert = {**leaf, "not_before": (NOW - timedelta(days=365)).isoformat(),
+                "not_after": (NOW + timedelta(days=days_left)).isoformat()}
+        return next((f for f in tls_cert.classify("www.example.com", cert, NOW) if f["key"] == "expiring"), None)
+
+    assert expiring(5)["severity"] == "High" and "in 5 day" in expiring(5)["evidence"]
+    assert expiring(10)["severity"] == "Medium"
+    assert expiring(25)["severity"] == "Low"
+
+
 OPENSSL = shutil.which("openssl") or shutil.which("openssl", path=r"C:\Program Files\Git\mingw64\bin")
 
 

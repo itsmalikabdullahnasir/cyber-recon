@@ -136,7 +136,14 @@ def classify(name: str, cert: dict, now: datetime, *, is_cdn: bool = False) -> l
             "Renew the certificate and automate the renewal.", "CWE-298")
     elif (end - now) < min((end - start) * 0.15, timedelta(days=30)):
         # Relative to the lifetime: a 6-day certificate is not "about to expire" all its life.
-        add("expiring", "TLS certificate expires soon", "Low", f"the certificate ends on {end:%Y-%m-%d}.",
+        # The nearer the expiry the more it matters -- an expired certificate takes the site
+        # down -- so the severity climbs as the day approaches. Buckets, not an exact count,
+        # keep the title steady between scans while the evidence carries the days left.
+        days = max(0, (end - now).days)
+        severity, window = ("High", "within 7 days") if days <= 7 else \
+            ("Medium", "within 14 days") if days <= 14 else ("Low", "soon")
+        add("expiring", f"TLS certificate expires {window}", severity,
+            f"the certificate ends on {end:%Y-%m-%d}, in {days} day(s).",
             "Renew the certificate now and check why the automatic renewal did not run.", "CWE-298")
     if start > now:
         add("not-yet-valid", "TLS certificate is not valid yet", "Medium", f"the certificate starts on {start:%Y-%m-%d}.",

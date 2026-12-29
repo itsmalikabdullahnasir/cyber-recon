@@ -28,7 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import cve_db, events, insights, proc
+from . import cve_db, eol, events, insights, proc
 from .config import get_settings
 from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
@@ -1414,9 +1414,39 @@ class Pipeline:
             for label, version in tech_versions(p["tech"]):
                 vendor, product, _ = cve_db.resolve_product(label)
                 matches.append((label, version, vendor, product, self._host_ip_for(p), name))
-        rows = self._cve_rows(matches) + self._dotnet_rows()
+        rows = self._cve_rows(matches) + self._dotnet_rows() + self._eol_rows(matches)
         self.covered |= {("cve-local", n) for n in self.probes if n in self._tech_read and n not in self._cves_elsewhere}
+        # End-of-life findings live under their own source, so one is cleared the scan after
+        # the software is upgraded off an unsupported line.
+        self.covered |= {("eol", n) for n in self.probes if n in self._tech_read}
         self.stage(m.id, "done", findings=self._save_findings(rows), source="websites")
+
+    def _eol_rows(self, matches: list[tuple]) -> list[dict]:
+        """Flag detected software that is past the vendor's end-of-support: it gets no more
+        security fixes, so it is a standing risk no single CVE names. One finding per host and
+        software line; High once a line has been abandoned for over two years, else Medium."""
+        today, seen, rows = date.today(), set(), []
+        for label, version, _vendor, _product, ip, name in matches:
+            st = eol.status(label, version)
+            if not st:
+                continue
+            gid = (ip or name or "", st["product"], st["cycle"])
+            if gid in seen:
+                continue
+            seen.add(gid)
+            days = (today - date.fromisoformat(st["eol_date"])).days
+            sev = "High" if days > 730 else "Medium"
+            pretty = (label or st["product"]).strip()
+            rows.append(self._row({
+                "title": f"End-of-life software: {pretty} {st['cycle']} (unsupported since {st['eol_date']})",
+                "key": f"eol:{st['product']}:{st['cycle']}", "severity": sev, "finding_priority": sev,
+                "evidence": (f"{pretty} {version} is on the {st['cycle']} line, which the vendor stopped giving security "
+                             f"updates on {st['eol_date']} (about {max(1, days // 365)} year(s) ago). End-of-life software "
+                             "never gets fixes for newly found flaws, so its risk only grows with time."),
+                "remediation": f"Upgrade {pretty} to a release the vendor still supports, then keep it patched.",
+                "ip": ip, "tags": ["eol", "auto", "unconfirmed"],
+            }, "eol", "Outdated Software", name or "", (self.probes.get(name) or {}).get("url")))
+        return rows
 
     def _dotnet_rows(self) -> list[dict]:
         """ASP.NET sites tell which .NET runtime they use, never the release or its
