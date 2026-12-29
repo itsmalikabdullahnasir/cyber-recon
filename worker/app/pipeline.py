@@ -87,6 +87,43 @@ def cve_confidence(in_kev: bool, epss: float | None = None) -> tuple[str, list[s
     return "Low", ["cve", "auto", "unconfirmed"]
 
 
+# Sources whose CVE findings are the tool's own proof, not just a version guess.
+CVE_PROOF_SOURCES = {"nuclei"}
+
+
+def _corr_key(row: dict) -> tuple | None:
+    """What a finding shares across tools, or None when it does not correlate. Only the
+    same CVE on the same host merges -- an unambiguous match, so no false grouping."""
+    cve = (row.get("cve_id") or "").strip().upper()
+    if not cve:
+        return None
+    where = (row.get("host_id") or (row.get("affected_url") or "").split("//", 1)[-1].split("/", 1)[0] or "").lower()
+    return (where, cve) if where else None
+
+
+def _fold_corroboration(primary: dict, dup: dict) -> dict:
+    """Merge a duplicate CVE finding from another tool into the primary, in place.
+    The strongest severity wins, a tool that carries proof confirms the match, and the
+    contributing tools are recorded. Returns the fields that changed, for a DB update."""
+    changed: dict = {}
+    sources = {primary.get("source")} | {t.split(":", 1)[1] for t in (primary.get("tags") or []) if str(t).startswith("also:")}
+    sources.add(dup.get("source"))
+    if SEVERITY_RANK.get(dup.get("severity"), 0) > SEVERITY_RANK.get(primary.get("severity"), 0):
+        changed["severity"] = primary["severity"] = dup["severity"]
+    # A proof source (e.g. nuclei) turns a version guess into a confirmed hit.
+    if dup.get("source") in CVE_PROOF_SOURCES and primary.get("verification") != "confirmed":
+        changed["verification"] = primary["verification"] = "confirmed"
+    tags = list(primary.get("tags") or [])
+    for t in ["corroborated"] + [f"also:{s}" for s in sorted(sources) if s and s != primary.get("source")]:
+        if t not in tags:
+            tags.append(t)
+    changed["tags"] = primary["tags"] = tags
+    note = f"Corroborated: {', '.join(sorted(s for s in sources if s))} all report this CVE on this host."
+    if note not in (primary.get("evidence") or ""):
+        changed["evidence"] = primary["evidence"] = ((primary.get("evidence") or "") + "\n\n" + note)[:4000]
+    return changed
+
+
 def runner(name: str):
     """A runner module, loaded when it is needed: a missing or broken file fails
     one stage, not the worker."""
@@ -139,6 +176,7 @@ class Pipeline:
         self.buckets: dict[str, list[dict]] = defaultdict(list)
         self.found_names: dict[str, str] = {}      # name -> module that saw it
         self.saved: dict[str, dict] = {}           # finding id -> row + outcome
+        self._corr: dict[tuple, dict] = {}         # (host, cve) -> the primary finding other tools fold into
         self.covered: set[tuple[str, str]] = set()  # (source, host) checked without an error
         self._cves_done: set[tuple] = set()
         self._cves_elsewhere: set[str] = set()  # saved under another name of the same server
@@ -1742,10 +1780,42 @@ class Pipeline:
             "dedupe_key": f"{source}|{where}|{key}"[:500],
         }
 
+    def _correlate(self, rows: list[dict]) -> list[dict]:
+        """Fold a CVE another tool already found into the one finding for it, so the same
+        vulnerability is not listed once per tool. Conservative: only an identical cve_id
+        on the same host merges; every other finding is returned untouched. Call under the lock."""
+        if not self.s.correlate_findings:
+            return rows
+        out: list[dict] = []
+        here: dict[tuple, dict] = {}  # primaries chosen earlier in this same batch
+        for r in rows:
+            key = _corr_key(r)
+            if key is None:
+                out.append(r)
+                continue
+            prior = self._corr.get(key)  # a primary already saved in an earlier batch
+            if prior is not None and prior.get("source") != r.get("source"):
+                changed = _fold_corroboration(prior, r)
+                if changed and prior.get("id"):
+                    self.db.update("findings", {"id": f"eq.{prior['id']}"}, changed, columns="id")
+                continue
+            twin = here.get(key)  # a primary earlier in this batch, not yet saved
+            if twin is not None and twin.get("source") != r.get("source"):
+                if SEVERITY_RANK.get(r.get("severity"), 0) > SEVERITY_RANK.get(twin.get("severity"), 0):
+                    _fold_corroboration(r, twin)   # the stronger row becomes the saved primary
+                    out[out.index(twin)], here[key] = r, r
+                else:
+                    _fold_corroboration(twin, r)
+                continue
+            out.append(r)
+            here.setdefault(key, r)
+        return out
+
     def _save_findings(self, rows: list[dict]) -> int:
         """Store what was found. Returns how many different findings that were."""
         unique = list({r["dedupe_key"]: r for r in rows}.values())
         with self._lock:
+            unique = self._correlate(unique)
             for i in range(0, len(unique), 100):
                 batch = unique[i:i + 100]
                 try:
@@ -1757,6 +1827,8 @@ class Pipeline:
                     if not a["id"]:
                         continue  # the database already has it in another group
                     self.saved[a["id"]] = {**row, "id": a["id"], "outcome": a["outcome"], "severity": a.get("severity") or row["severity"]}
+                    if (key := _corr_key(row)) is not None:
+                        self._corr.setdefault(key, self.saved[a["id"]])
                     self.findings_new += a["outcome"] == "new"
                     self.findings_reopened += a["outcome"] == "reopened"
                     self.findings_updated += a["outcome"] != "new"

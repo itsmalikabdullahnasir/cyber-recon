@@ -113,6 +113,8 @@ class Settings:
     enable_wapiti: bool = field(default_factory=lambda: _bool("ENABLE_WAPITI", False))  # active form-fuzzer: opt-in, like nikto
     enable_graphql_cop: bool = field(default_factory=lambda: _bool("ENABLE_GRAPHQL_COP", True))  # only fires on a GraphQL/API stack
     # Lightweight Python-only modules (HTTP/DNS, no external binary). On by default.
+    # Fold the same CVE found by several tools into one finding (nuclei proof + version guess).
+    correlate_findings: bool = field(default_factory=lambda: _bool("CORRELATE_FINDINGS", True))
     enable_web_headers: bool = field(default_factory=lambda: _bool("ENABLE_WEB_HEADERS", True))
     enable_exposure: bool = field(default_factory=lambda: _bool("ENABLE_EXPOSURE", True))
     enable_api_discovery: bool = field(default_factory=lambda: _bool("ENABLE_API_DISCOVERY", True))

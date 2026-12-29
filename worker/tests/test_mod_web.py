@@ -392,6 +392,29 @@ def test_validator_exposure(site):
     assert verdict(site, dump) == "confirmed" and site.paths() == ["/actuator"]  # asking for the dump would create one
 
 
+def test_validator_dirs(site):
+    # a sensitive path from the dir-brute: confirmed only if still 200 and not a catch-all
+    f = row(site, "feroxbuster", "Sensitive path is public: /backup.zip", affected_url=site.url + "/backup.zip")
+    site.routes = {"/backup.zip": (200, {}, "PK realzip bytes")}
+    assert verdict(site, f) == "confirmed"
+    site.routes = {"*": (200, {}, "the same page for every address")}  # catch-all
+    assert verdict(site, f) == "not_confirmed"
+    site.routes = {"/backup.zip": (404, {}, "")}
+    assert verdict(site, f) == "not_confirmed"
+    site.routes = {"/backup.zip": (403, {}, "")}
+    assert verdict(site, f) == "not_confirmed"  # protected now
+    # an admin page found behind a login: still reachable unless it is gone
+    a = row(site, "feroxbuster", "Admin page is reachable from the internet: /admin", affected_url=site.url + "/admin")
+    site.routes = {"/admin": (401, {}, "")}
+    assert verdict(site, a) == "confirmed"
+    site.routes = {"/admin": (404, {}, "")}
+    assert verdict(site, a) == "not_confirmed"
+    # a known file still gets the strong structural check (delegates to _exposure)
+    g = row(site, "feroxbuster", "Sensitive path is public: /.git/config", affected_url=site.url + "/.git/config")
+    site.routes = {"/.git/config": (200, {}, "[core]\n\trepositoryformatversion = 0\n")}
+    assert verdict(site, g) == "confirmed"
+
+
 def test_validator_headers_cookies_cors(site):
     f = row(site, "web-headers", "Missing security headers", "does not send: X-Frame-Options (clickjacking)", tags=["web-headers", "headers"])
     site.routes = {"/": (200, {}, "x")}

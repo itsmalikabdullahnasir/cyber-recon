@@ -586,6 +586,31 @@ def test_findings_can_still_be_saved_the_old_way(monkeypatch, tmp_path):
     assert "dedupe_key" not in rows["C"] and rows["C"]["fingerprint"]
 
 
+def test_the_same_cve_from_two_tools_becomes_one_corroborated_finding(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    cve = "CVE-2099-1234"
+    # the CVE module only matched a version -- a guess, saved first
+    guess = p._row({"title": f"{cve}: nginx 1.18.0", "severity": "Medium", "cve_id": cve,
+                    "evidence": "version match", "ip": "93.184.216.34"}, "cve-local", "CVE", "a.example", "https://a.example")
+    p._save_findings([guess])
+    # a later batch: nuclei proves the same CVE on the same host
+    proof = p._row({"title": f"{cve} fired a template", "severity": "High", "cve_id": cve,
+                    "evidence": "template response matched", "ip": "93.184.216.34"}, "nuclei", "CVE", "a.example", "https://a.example")
+    p._save_findings([proof])
+    rows = p.db.tables["findings"]
+    assert len(rows) == 1                              # one finding for the CVE, not one per tool
+    assert rows[0]["severity"] == "High"               # the stronger severity wins
+    assert rows[0]["verification"] == "confirmed"      # a proof tool (nuclei) confirms the guess
+    assert "corroborated" in rows[0]["tags"] and "also:nuclei" in rows[0]["tags"]
+    # a different CVE, and a finding with no CVE, are never folded together
+    other = p._row({"title": "CVE-2099-5678: nginx 1.18.0", "severity": "Low", "cve_id": "CVE-2099-5678",
+                    "ip": "93.184.216.34"}, "cve-local", "CVE", "a.example", "https://a.example")
+    plain = p._row({"title": "Missing security headers", "severity": "Low", "ip": "93.184.216.34"},
+                   "web-headers", "web", "a.example", "https://a.example")
+    p._save_findings([other, plain])
+    assert len(p.db.tables["findings"]) == 3
+
+
 def test_tls_titles_name_the_check():
     from app.runners.testssl import title
     assert title({"id": "DNS_CAArecord", "finding": "--"}) == "TLS DNS_CAArecord: not set"

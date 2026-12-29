@@ -122,6 +122,37 @@ def _exposure(f: dict, base: str, http: _Http) -> dict | None:
     return _say("confirmed", "Asked again: the answer has the structure of the real file or endpoint. Its content was not kept.")
 
 
+def _dirs(f: dict, base: str, http: _Http) -> dict | None:
+    """A path the directory brute-force reported. If it is a known file, use the strong
+    structural check; otherwise confirm it still answers and is not a catch-all page."""
+    if _exposure_path(f):
+        return _exposure(f, base, http)
+    path = urlsplit(f.get("affected_url") or "").path
+    if not path or path == "/":
+        return None
+    r = http.get(base + path)
+    if not r:
+        return _say("inconclusive", "The address did not answer this time.")
+    if r.status in (404, 410):
+        return _say("not_confirmed", f"The path answers HTTP {r.status} now.")
+    if "admin page" in (f.get("title") or "").lower():
+        # The finding is only that the path exists (usually behind a login): any answer
+        # that is not "gone" means it is still reachable.
+        if r.status in (200, 401, 403, 405):
+            return _say("confirmed", f"The path is still reachable (HTTP {r.status}).")
+        return _say("inconclusive", f"The path answered HTTP {r.status}.")
+    # A "sensitive path is public" finding mattered because the path returned 200.
+    if r.status != 200:
+        if r.status in (401, 403):
+            return _say("not_confirmed", f"The path is protected now (HTTP {r.status}).")
+        return _say("inconclusive", f"The path answered HTTP {r.status}.")
+    head, _, tail = path.rpartition("/")
+    control = http.get(f"{base}{head}/recon-check-7f3a-{tail}")
+    if control and control.status == 200 and abs(len(control.text) - len(r.text)) <= 64:
+        return _say("not_confirmed", "A made-up neighbour gives the same 200 answer, so this is a catch-all, not a real file.")
+    return _say("confirmed", "The path still returns HTTP 200 and a made-up neighbour does not. Its content was not kept.")
+
+
 def _sourcemap(f: dict, base: str, http: _Http) -> dict | None:
     u = urlsplit(f.get("affected_url") or "")
     if not u.path.endswith(".map"):
@@ -363,6 +394,10 @@ def check(finding: dict, ctx: Ctx) -> dict | None:
     source = str(finding.get("source") or "").replace("_", "-").lower()
     tags = {str(t).lower() for t in finding.get("tags") or []}
     title = finding.get("title") or ""
+    # Another tool already proved this one; a weaker re-check (e.g. a version banner) must
+    # not downgrade an agreement between tools.
+    if finding.get("verification") == "confirmed" and "corroborated" in tags:
+        return None
     if source == "service-exposure":
         return _service(finding, ctx)
     # Only the finding's own address, or the site's front page. Never an address that may do something.
@@ -381,6 +416,8 @@ def check(finding: dict, ctx: Ctx) -> dict | None:
             return _version(finding, host, ip, url, ctx, http)
         if source in ("exposure", "api-security"):
             return _exposure(finding, base, http)
+        if source == "feroxbuster":
+            return _dirs(finding, base, http)
         if source == "js-surface" and "source map" in title.lower():
             return _sourcemap(finding, base, http)
         if source == "open-redirect":
