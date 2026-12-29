@@ -666,13 +666,21 @@ def test_nikto_rows_are_clustered_into_capped_rollups(monkeypatch, tmp_path):
              for i in range(3)]
     res = p._from_nikto(rows, url)
     assert len(res.findings) == 4 and res.info == {"found": 53, "clusters": 4, "skipped_cap": 0}
-    big = next(f for f in res.findings if f["key"] == "nikto:999")
+    # Clustered by the message (path stripped), not the nikto id.
+    big = next(f for f in res.findings if f["key"] == "nikto:Cookie set without HttpOnly")
     assert "(50 paths)" in big["title"] and big["severity"] == "Low" and "50 occurrence(s)" in big["evidence"]
     assert all(f["key"].startswith("nikto:") and f["affected_url"] == url for f in res.findings)
-    # the cap holds: 40 distinct ids never make more than 25 findings
+    # the cap holds: 40 distinct messages never make more than 25 findings
     many = [{"id": str(i), "msg": f"m{i}", "url": f"{url}/{i}", "method": "GET", "key": str(i)} for i in range(40)]
     capped = p._from_nikto(many, url)
     assert len(capped.findings) == 25 and capped.info["clusters"] == 40 and capped.info["skipped_cap"] == 15
+    # The real bug: one generic test, same message, but nikto gave each hit its own id.
+    # The message groups them into a SINGLE rollup instead of 174 near-duplicate Lows.
+    noisy = [{"id": str(5000 + i), "msg": "This might be interesting: has been seen in web logs",
+              "url": f"{url}/x{i}", "method": "GET", "key": str(5000 + i)} for i in range(174)]
+    rolled = p._from_nikto(noisy, url)
+    assert len(rolled.findings) == 1 and rolled.info["clusters"] == 1
+    assert "(174 paths)" in rolled.findings[0]["title"]
 
 
 def test_tls_titles_name_the_check():

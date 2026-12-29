@@ -1576,8 +1576,13 @@ class Pipeline:
         for v in rows:
             cid = str(v.get("id") or "").strip()
             msg = str(v.get("msg") or "").strip()
-            # Group id-less rows by their message with the specific path stripped out.
-            gid = cid or re.sub(r"https?://\S+|/\S+", "", msg)[:80].strip() or msg[:80] or "misc"
+            # Group by the message with the specific path/URL stripped out -- NOT by the
+            # nikto id. nikto stamps many hits of the same generic test ("might be
+            # interesting", default-file notes) with a per-hit id, so grouping on the id
+            # left one finding per path and buried scans under hundreds of near-duplicates.
+            # The message is what actually says which test fired, so it is the stable key.
+            norm = re.sub(r"\s+", " ", re.sub(r"https?://\S+|/\S+", "", msg)).strip()[:80]
+            gid = norm or cid or "misc"
             c = clusters.setdefault(gid, {"id": cid, "msg": "", "members": []})
             if not c["msg"] and msg:
                 c["msg"] = msg
