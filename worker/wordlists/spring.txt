@@ -1,0 +1,23 @@
+# Spring Boot / Java-specific paths, folded into the dir-brute on a Spring stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+# NOTE: actuator/heapdump and actuator/threaddump are left out on purpose: a GET
+# of them makes the server generate a (large, secret-laden) dump, so the dir-brute
+# must not touch them.
+actuator
+actuator/health
+actuator/info
+actuator/env
+actuator/beans
+actuator/mappings
+actuator/configprops
+actuator/metrics
+actuator/loggers
+actuator/scheduledtasks
+actuator/caches
+actuator/conditions
+swagger-ui.html
+swagger-ui/index.html
+v2/api-docs
+v3/api-docs
+h2-console
+error

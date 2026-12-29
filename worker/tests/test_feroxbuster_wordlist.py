@@ -24,6 +24,29 @@ def test_build_wordlist_a_spa_gets_the_api_list(tmp_path):
     assert folded == ["api"]
 
 
+def test_build_wordlist_folds_in_a_framework_list_on_top_of_the_api_one(tmp_path):
+    wl, folded = feroxbuster.build_wordlist(tmp_path, "h", classify(["Laravel", "nginx"]))
+    assert folded == ["api", "laravel"]            # generic API list, then Laravel's own
+    words = wl.read_text(encoding="utf-8").split()
+    assert "artisan" in words                      # from the Laravel list
+    assert len(words) == len(set(words))           # still deduped across all three lists
+
+
+def test_build_wordlist_a_spring_stack_gets_the_actuator_paths(tmp_path):
+    wl, folded = feroxbuster.build_wordlist(tmp_path, "h", classify(["Spring Boot"]))
+    assert folded == ["api", "spring"]
+    words = wl.read_text(encoding="utf-8").split()
+    assert "actuator/env" in words
+    assert "actuator/heapdump" not in words        # never brute a path that writes a dump
+
+
+def test_every_stack_key_has_a_bundled_wordlist_file():
+    # Each key classify() can return must map to a real bundled list, or the fold is
+    # silently dropped. Guards against adding a key without shipping its file.
+    for key, name in feroxbuster.STACK_WORDLISTS.items():
+        assert (feroxbuster.BUNDLED_DIR / name).exists(), f"missing wordlist for {key}"
+
+
 def test_build_wordlist_no_stack_returns_the_common_list_unchanged(tmp_path):
     wl, folded = feroxbuster.build_wordlist(tmp_path, "h", classify(["nginx"]))
     assert folded == [] and wl == feroxbuster.resolve_wordlist()

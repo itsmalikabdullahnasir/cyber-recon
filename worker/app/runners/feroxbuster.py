@@ -11,7 +11,11 @@ from . import webutil
 BUNDLED_DIR = Path(__file__).resolve().parent.parent.parent / "wordlists"
 BUNDLED_WORDLIST = BUNDLED_DIR / "common.txt"
 # A detected stack -> the extra bundled list folded in on top of the common one.
-STACK_WORDLISTS = {"wordpress": "wordpress.txt", "api": "api.txt", "dotnet": "dotnet.txt"}
+STACK_WORDLISTS = {
+    "wordpress": "wordpress.txt", "api": "api.txt", "dotnet": "dotnet.txt",
+    "laravel": "laravel.txt", "symfony": "symfony.txt", "codeigniter": "codeigniter.txt",
+    "django": "django.txt", "flask": "flask.txt", "rails": "rails.txt", "spring": "spring.txt",
+}
 MERGED_CAP = 25000  # keep the dir-brute bounded however many lists are folded in
 
 

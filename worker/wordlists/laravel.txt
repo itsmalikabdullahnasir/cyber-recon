@@ -1,0 +1,24 @@
+# Laravel-specific paths, folded into the dir-brute on a Laravel stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+.env
+.env.bak
+.env.example
+.env.save
+.env.old
+.env.local
+storage/logs/laravel.log
+storage/logs/
+telescope
+telescope/requests
+horizon
+horizon/api/stats
+_ignition/health-check
+log-viewer
+composer.json
+composer.lock
+artisan
+phpunit.xml
+public/
+vendor/
+server.php
+api/documentation

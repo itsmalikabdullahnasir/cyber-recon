@@ -1,0 +1,19 @@
+# Ruby on Rails-specific paths, folded into the dir-brute on a Rails stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+rails/info
+rails/info/properties
+rails/info/routes
+rails/mailers
+assets/
+sidekiq
+sidekiq/stats
+letter_opener
+config/database.yml
+config/secrets.yml
+config/master.key
+config/credentials.yml.enc
+Gemfile
+Gemfile.lock
+public/
+404.html
+500.html

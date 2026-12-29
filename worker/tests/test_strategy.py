@@ -84,6 +84,46 @@ def test_wordlist_keys_follow_the_detected_stack():
     assert classify(["ASP.NET"]).dotnet and not classify(["nginx"]).dotnet
 
 
+def test_backend_frameworks_are_recognised_and_name_their_wordlist():
+    # Each framework is detected and drives its own wordlist key.
+    assert classify(["Laravel"]).framework == "laravel"
+    assert classify(["Symfony"]).framework == "symfony"
+    assert classify(["CodeIgniter"]).framework == "codeigniter"
+    assert classify(["Django"]).framework == "django"
+    assert classify(["Flask", "Werkzeug"]).framework == "flask"
+    assert classify(["Ruby on Rails"]).framework == "rails"
+    assert classify(["Spring Boot"]).framework == "spring"
+    # A plain site has no framework.
+    assert classify(["nginx", "PHP"]).framework is None
+    # The framework shows up in the labels and the plan summary.
+    s = classify(["Laravel", "nginx"])
+    assert "fw:laravel" in s.labels and "laravel paths" in s.summary()
+
+
+def test_a_framework_folds_its_list_in_on_top_of_the_api_list():
+    # Frameworks the API regex already knows stay API-heavy AND name their framework
+    # list, so the dir-brute folds in both the generic and the specific paths.
+    assert classify(["Laravel"]).wordlist_keys() == ["api", "laravel"]
+    assert classify(["Django"]).wordlist_keys() == ["api", "django"]
+    assert classify(["Spring Boot"]).wordlist_keys() == ["api", "spring"]
+    assert classify(["Flask"]).wordlist_keys() == ["api", "flask"]
+    assert classify(["Ruby on Rails"]).wordlist_keys() == ["api", "rails"]
+    # CodeIgniter is an MVC framework, not API-first: only its own list is folded in.
+    ci = classify(["CodeIgniter"])
+    assert not ci.api_heavy and ci.wordlist_keys() == ["codeigniter"]
+
+
+def test_a_php_framework_guess_is_vetoed_on_a_dotnet_stack():
+    # Same reasoning as the PHP CMS veto: Laravel/Symfony/CodeIgniter never run on .NET.
+    for fw in (["Laravel"], ["Symfony"], ["CodeIgniter"]):
+        s = classify([*fw, "Microsoft-IIS:10.0", "ASP.NET"])
+        assert s.framework is None, f"{fw} should be vetoed on a .NET stack"
+    # A JVM/Python framework is not PHP, so it survives a stray .NET signal.
+    assert classify(["Spring Boot", "ASP.NET"]).framework == "spring"
+    # On a normal stack the PHP framework is kept.
+    assert classify(["Laravel", "nginx"]).framework == "laravel"
+
+
 def test_empty_input_is_a_blank_strategy():
     s = classify(None)
     assert s == Strategy() and s.summary() == ""

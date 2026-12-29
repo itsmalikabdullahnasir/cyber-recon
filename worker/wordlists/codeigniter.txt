@@ -1,0 +1,14 @@
+# CodeIgniter-specific paths, folded into the dir-brute on a CodeIgniter stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+.env
+application/
+application/config/
+application/config/config.php
+application/config/database.php
+application/logs/
+application/cache/
+system/
+index.php/
+user_guide/
+composer.json
+spark

@@ -1,0 +1,21 @@
+# Symfony-specific paths, folded into the dir-brute on a Symfony stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+app_dev.php
+app_dev.php/_profiler
+app.php
+_profiler
+_profiler/phpinfo
+_profiler/latest
+_profiler/open
+_wdt
+_fragment
+config.php
+.env
+.env.local
+.env.dist
+build/
+var/log/
+var/cache/
+bundles/
+composer.json
+composer.lock

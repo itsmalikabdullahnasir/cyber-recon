@@ -1,0 +1,17 @@
+# Django-specific paths, folded into the dir-brute on a Django stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+admin/
+admin/login/
+admin/doc/
+django-admin/
+static/admin/
+static/admin/css/base.css
+media/
+__debug__/
+api-auth/
+accounts/login/
+app/
+db.sqlite3
+manage.py
+requirements.txt
+settings.py

@@ -1,0 +1,12 @@
+# Flask / Werkzeug-specific paths, folded into the dir-brute on a Flask stack.
+# One per line, no leading slash. GET-only names; nothing that changes state.
+# "console" is the Werkzeug interactive debugger if left enabled in production.
+console
+static/
+app.py
+wsgi.py
+config.py
+.flaskenv
+.env
+requirements.txt
+api/

@@ -45,6 +45,23 @@ _API = re.compile(r"\b(graphql|swagger|openapi|api[\s-]?gateway|express|django|l
                   r"ruby on rails|rails|fastapi|flask|spring boot|spring|strapi|hasura|"
                   r"apollo|nestjs|phoenix|gin|fiber)\b", re.I)
 
+# Backend web frameworks with well-known, framework-specific paths (config, debug,
+# admin, log). Knowing which one lets the dir-brute fold in that framework's own
+# list on top of the generic API one. Most specific first; the value is the
+# wordlist key (and the name of a bundled list in worker/wordlists/).
+_FRAMEWORKS = (
+    ("laravel", re.compile(r"\blaravel\b", re.I)),
+    ("symfony", re.compile(r"\bsymfony\b", re.I)),
+    ("codeigniter", re.compile(r"\bcode\s?igniter\b", re.I)),
+    ("django", re.compile(r"\bdjango\b", re.I)),
+    ("flask", re.compile(r"\bflask\b", re.I)),
+    ("rails", re.compile(r"\b(?:ruby on rails|rails)\b", re.I)),
+    ("spring", re.compile(r"\bspring(?:\s?boot)?\b", re.I)),
+)
+# PHP frameworks cannot sit on a .NET/IIS stack, same as the PHP CMSes above: a
+# guess alongside .NET signals is a false positive, so it is vetoed.
+_PHP_FRAMEWORKS = {"laravel", "symfony", "codeigniter"}
+
 # A WAF/CDN in front. Mostly informational now (the browser-like UA already gets
 # past the common 403 walls), but it explains why some direct tools see little.
 _WAF = re.compile(r"\b(cloudflare|akamai|imperva|incapsula|sucuri|fastly|aws ?waf|"
@@ -61,6 +78,7 @@ class Strategy:
     api_heavy: bool = False
     behind_waf: bool = False
     dotnet: bool = False
+    framework: str | None = None
     labels: list[str] = field(default_factory=list)
 
     def katana_browser_seconds(self, base: int) -> int:
@@ -93,6 +111,8 @@ class Strategy:
             keys.append("api")
         if self.dotnet:
             keys.append("dotnet")
+        if self.framework:
+            keys.append(self.framework)
         return keys
 
     def matches(self, requirement: str) -> bool:
@@ -120,6 +140,8 @@ class Strategy:
             plan.append("wider API-path hunt")
         if self.cms:
             plan.append(f"{self.cms} checks")
+        if self.framework:
+            plan.append(f"{self.framework} paths")
         tail = f" \u2192 {', '.join(plan)}" if plan else ""
         return f"Stack: {', '.join(self.labels)}{tail}."
 
@@ -140,6 +162,13 @@ def classify(tech: list[str] | None, waf: str | None = None) -> Strategy:
     if s.cms in _PHP_CMS and s.dotnet:
         s.cms = None
     s.api_heavy = bool(_API.search(blob))
+    for name, pat in _FRAMEWORKS:
+        if pat.search(blob):
+            s.framework = name
+            break
+    # Same veto as the PHP CMSes: a PHP framework guess on a .NET/IIS stack is wrong.
+    if s.framework in _PHP_FRAMEWORKS and s.dotnet:
+        s.framework = None
     s.behind_waf = bool(waf) or bool(_WAF.search(blob))
     if s.spa:
         s.labels.append("SPA")
@@ -147,6 +176,8 @@ def classify(tech: list[str] | None, waf: str | None = None) -> Strategy:
         s.labels.append(f"CMS:{s.cms}")
     if s.api_heavy:
         s.labels.append("API")
+    if s.framework:
+        s.labels.append(f"fw:{s.framework}")
     if s.behind_waf:
         s.labels.append("WAF")
     return s
