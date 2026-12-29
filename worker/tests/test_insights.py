@@ -57,6 +57,36 @@ def test_several_secrets_on_one_host_is_a_systemic_chain():
     assert "chain:multiple-secrets" not in titles(insights.chains([secret()]))
 
 
+def test_open_redirect_next_to_a_login_is_a_takeover_chain():
+    redir = {"source": "open_redirect", "title": "Open redirect via 'next' parameter",
+             "severity": "Medium", "affected_url": "https://x/go", "tags": ["open-redirect"]}
+    login = {"source": "feroxbuster", "title": "Login page", "severity": "Low", "affected_url": "https://x/login"}
+    cs = insights.chains([redir, login])
+    assert "chain:redirect-to-auth" in titles(cs)
+    assert next(c for c in cs if c["key"] == "chain:redirect-to-auth")["severity"] == "High"
+    assert "chain:redirect-to-auth" not in titles(insights.chains([redir]))  # redirect alone is not a chain
+
+
+def test_permissive_cors_over_an_api_is_a_chain():
+    cors = {"source": "web_headers", "title": "Permissive CORS policy", "severity": "Medium",
+            "affected_url": "https://x/", "tags": ["cors"]}
+    api = {"source": "api_discovery", "title": "REST API", "severity": "Info", "affected_url": "https://x/api/v1"}
+    cs = insights.chains([cors, api])
+    assert "chain:cors-and-api" in titles(cs)
+    assert insights.chains([cors]) == [] and insights.chains([api]) == []  # neither half alone chains
+
+
+def test_exposed_git_plus_known_cve_is_source_disclosure():
+    git = {"source": "exposure", "title": "Exposed .git directory", "severity": "High",
+           "affected_url": "https://x/.git/config"}
+    cve = {"source": "cve-local", "title": "nginx 1.18 known CVE", "severity": "High",
+           "cve_id": "CVE-2021-23017", "affected_url": "https://x"}
+    assert next(c for c in insights.chains([git, cve]) if c["key"] == "chain:source-disclosure")["severity"] == "High"
+    # confirmed VCS exposure makes it critical
+    cs2 = insights.chains([{**git, "verification": "confirmed"}, cve])
+    assert next(c for c in cs2 if c["key"] == "chain:source-disclosure")["severity"] == "Critical"
+
+
 def test_no_chain_without_both_halves():
     # A secret alone, an admin alone, and ordinary findings imply nothing on their own.
     assert insights.chains([secret()]) == []

@@ -40,9 +40,42 @@ def _is_admin(f: dict) -> bool:
     return bool(_ADMIN.search(_text(f)))
 
 
+def _tags(f: dict) -> list[str]:
+    return [str(t).lower() for t in (f.get("tags") or [])]
+
+
 def _is_exploited(f: dict) -> bool:
     tags = f.get("tags") or []
     return "kev" in tags or "epss-high" in tags
+
+
+# A version-control directory served to the web: its exposure lets the whole source be rebuilt.
+_VCS = re.compile(r"(\.git(/|$|\?)|\.svn(/|$)|\.hg(/|$)|\.bzr(/|$))", re.I)
+# An API surface: somewhere a cross-origin or token attack actually reads or acts on data.
+_API_SRC = {"api_security", "api_discovery", "api_fuzz", "graphql_cop"}
+_API = re.compile(r"(?:^|[/._?=])(api|apis|rest|graphql|gql|rpc|trpc|wp-json|v\d{1,2})(?:[/._?=]|$)", re.I)
+# An OAuth/SSO surface: a redirect-based attack against it steals a token, not just a session.
+_OAUTH = re.compile(r"(oauth|openid|/sso(/|$)|saml)", re.I)
+
+
+def _is_open_redirect(f: dict) -> bool:
+    return f.get("source") == "open_redirect" or "open-redirect" in _tags(f) or "open redirect" in _text(f).lower()
+
+
+def _is_cors(f: dict) -> bool:
+    return "cors" in _tags(f) or re.search(r"cors|cross-origin", _text(f), re.I) is not None
+
+
+def _is_api(f: dict) -> bool:
+    return f.get("source") in _API_SRC or bool(_API.search(_text(f)))
+
+
+def _is_oauth(f: dict) -> bool:
+    return bool(_OAUTH.search(_text(f)))
+
+
+def _is_vcs(f: dict) -> bool:
+    return bool(_VCS.search(_text(f)))
 
 
 def _is_takeover(f: dict) -> bool:
@@ -75,6 +108,10 @@ def chains(findings: list[dict]) -> list[dict]:
     admins = [f for f in findings if _is_admin(f) and not _is_secret(f)]
     exploited = [f for f in findings if _is_exploited(f)]
     takeovers = [f for f in findings if _is_takeover(f)]
+    redirects = [f for f in findings if _is_open_redirect(f)]
+    corses = [f for f in findings if _is_cors(f)]
+    apis = [f for f in findings if _is_api(f)]
+    vcs = [f for f in findings if _is_vcs(f)]
     out: list[dict] = []
 
     # A. An exposed secret and a reachable admin surface on the same host: read the
@@ -119,6 +156,55 @@ def chains(findings: list[dict]) -> list[dict]:
                          f"Parts: {_names(secrets)}"),
             "remediation": ("Audit the whole deploy: remove every exposed file, rotate the secrets "
                             "they revealed, and block dotfiles and backups at the web server."),
+        })
+
+    # E. An open redirect on a host that also exposes a login or OAuth surface: a link
+    #    through this trusted domain can bounce a signed-in user, or their token, to an
+    #    attacker. The redirect alone is phishing; next to auth it is account takeover.
+    auth_surfaces = [f for f in findings if (_is_admin(f) or _is_oauth(f)) and not _is_open_redirect(f)]
+    if redirects and auth_surfaces:
+        out.append({
+            "title": "Open redirect next to a login or OAuth surface",
+            "severity": "High", "finding_priority": "High", "key": "chain:redirect-to-auth",
+            "affected_url": _where(redirects, auth_surfaces), "tags": ["chain", "exploit-chain"],
+            "evidence": ("An open redirect lets an attacker craft a link through this trusted domain; "
+                         "with a login or OAuth surface on the same host it can send a signed-in victim, "
+                         f"or their OAuth token, to a site they control. Parts — redirect: {_names(redirects)} "
+                         f"| auth: {_names(auth_surfaces)}"),
+            "remediation": ("Allow redirects only to a fixed allowlist of paths/hosts, and register exact "
+                            "OAuth redirect URIs so a token cannot be forwarded off-site."),
+        })
+
+    # F. A permissive CORS policy on a host that also exposes an API: a page the attacker
+    #    controls can read the victim's authenticated API responses from their browser.
+    if corses and apis:
+        out.append({
+            "title": "Permissive CORS over an exposed API",
+            "severity": "High", "finding_priority": "High", "key": "chain:cors-and-api",
+            "affected_url": _where(corses, apis), "tags": ["chain", "exploit-chain"],
+            "evidence": ("A permissive cross-origin policy on a host that also exposes an API means a web "
+                         "page an attacker controls can read a victim's authenticated API responses straight "
+                         f"from their browser. Parts — CORS: {_names(corses)} | API: {_names(apis)}"),
+            "remediation": ("Reflect only trusted origins (never '*' with credentials), and keep the API "
+                            "behind authentication that does not ride on ambient browser cookies."),
+        })
+
+    # G. A recoverable source tree (.git/.svn) on a host running identifiable software:
+    #    the attacker rebuilds the full source -- every hard-coded secret and logic flaw --
+    #    and already knows the version to aim a known exploit at.
+    identifiable = [f for f in findings if f.get("cve_id") or _is_exploited(f)]
+    if vcs and identifiable:
+        sev = "Critical" if any(_confirmed(f) for f in vcs) else "High"
+        out.append({
+            "title": "Recoverable source on a host with known-vulnerable software",
+            "severity": sev, "finding_priority": sev, "key": "chain:source-disclosure",
+            "affected_url": _where(vcs, identifiable), "tags": ["chain", "exploit-chain"],
+            "evidence": ("An exposed version-control directory lets an attacker reconstruct the application's "
+                         "full source -- every hard-coded secret and logic flaw -- and the host runs software "
+                         f"with known CVEs, so the recovered code maps straight to a working exploit. Parts — "
+                         f"source: {_names(vcs)} | software: {_names(identifiable)}"),
+            "remediation": ("Block the version-control directory at the web server (it should never be served), "
+                            "rotate any secrets it held, and patch the identified software."),
         })
 
     # C. A host that can be hijacked AND carries other issues: whoever claims the name
