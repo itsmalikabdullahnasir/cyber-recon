@@ -474,11 +474,40 @@ def test_the_score_ignores_closed_findings_and_counts_a_cve_once(monkeypatch, tm
         row("1", cve_id="CVE-2024-1"), row("2", cve_id="CVE-2024-1"), row("3", status="Fixed"), row("4", status="Accepted Risk"),
         row("5", verification="not_confirmed"), row("6", host_id=two, source="cve-local", tags=["unconfirmed"])]
     p._score_hosts()
-    assert p.hosts["8.8.8.8"]["risk_score"] == 18 + 8 and p.hosts["8.8.4.4"]["risk_score"] == 3
+    # Each unconfirmed finding carries 0.8 of its weight (finding_confidence): the High
+    # CVE is round(18*0.8)=14 +8 cve bonus; the cve-local guess is downgraded to Low then
+    # round(3*0.8)=2.
+    assert p.hosts["8.8.8.8"]["risk_score"] == round(18 * 0.8) + 8 and p.hosts["8.8.4.4"]["risk_score"] == round(3 * 0.8)
     p.db.broken = {"findings"}
     with pytest.raises(Exception):
         p._score_hosts()  # an unread list must not become a score of 0
-    assert p.hosts["8.8.8.8"]["risk_score"] == 26
+    assert p.hosts["8.8.8.8"]["risk_score"] == round(18 * 0.8) + 8
+
+
+def test_confidence_weighting_and_the_ranked_top_risks(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p._upsert_hosts({"1.1.1.1": {"status": "Live"}, "2.2.2.2": {"status": "Live"}})
+    a, b = p.hosts["1.1.1.1"]["id"], p.hosts["2.2.2.2"]["id"]
+    p.db.tables["findings"] = [
+        {"id": "a1", "host_id": a, "severity": "High", "status": "New", "source": "exposure",
+         "verification": "confirmed", "title": "Exposed .env", "affected_url": "https://x/.env",
+         "scan_id": p.scan_id, "occurrence_count": 1},
+        {"id": "a2", "host_id": a, "severity": "Critical", "status": "New", "source": "cve-local",
+         "cve_id": "CVE-2024-9", "tags": ["cve", "kev"], "title": "CVE-2024-9 on nginx",
+         "affected_url": "https://x", "scan_id": p.scan_id, "occurrence_count": 1},
+        {"id": "b1", "host_id": b, "severity": "High", "status": "New", "source": "exposure",
+         "verification": "inconclusive", "title": "Maybe exposed", "affected_url": "https://y/.env"},
+    ]
+    p._score_hosts()
+    # Same High severity on both hosts, but a confirmed finding outweighs one the
+    # re-check could not reproduce (1.0 vs 0.5), so the confirmed host scores higher.
+    assert p.hosts["1.1.1.1"]["risk_score"] > p.hosts["2.2.2.2"]["risk_score"]
+    # "Fix first" ranks the actively-exploited Critical top, then the confirmed High,
+    # then the inconclusive guess -- and the line explains why.
+    assert [f["id"] for f in p.top_findings] == ["a2", "a1", "b1"]
+    line = p._top_risks_line()
+    assert line.startswith("Critical: CVE-2024-9 on nginx") and "actively exploited" in line
+    assert "Exposed .env" in line and "confirmed" in line
 
 
 def test_the_first_scan_is_a_baseline_and_the_next_one_reports_changes(fake_tools, monkeypatch):

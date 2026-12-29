@@ -87,6 +87,52 @@ def cve_confidence(in_kev: bool, epss: float | None = None) -> tuple[str, list[s
     return "Low", ["cve", "auto", "unconfirmed"]
 
 
+def finding_confidence(f: dict) -> float:
+    """How sure we are a finding is real, from the active second-look (validator)
+    and cross-tool agreement -- the weight it carries in a host's risk score.
+    Proven (re-check confirmed, two tools agree, or CISA says it is exploited) counts
+    full; one the re-check actively could not reproduce (inconclusive) counts half;
+    an unchecked finding sits in between. not_confirmed is dropped before this runs."""
+    tags = f.get("tags") or []
+    if f.get("verification") == "confirmed" or "corroborated" in tags or "kev" in tags:
+        return 1.0
+    if f.get("verification") == "inconclusive":
+        return 0.5
+    return 0.8
+
+
+def finding_rank(f: dict) -> tuple:
+    """Sort key (bigger = fix sooner) for ranking a scan's findings into a short
+    "what matters most" list. Fuses how bad it is (severity), whether it is actually
+    being exploited (KEV, then EPSS), how sure we are (confirmed / corroborated),
+    and whether it is new this scan -- the signals the rest of the pipeline earns."""
+    tags = f.get("tags") or []
+    return (
+        SEVERITY_RANK.get(f.get("severity") or "Info", 0),
+        "kev" in tags,
+        f.get("verification") == "confirmed" or "corroborated" in tags,
+        "epss-high" in tags,
+        bool(f.get("_new")),
+        f.get("verification") != "inconclusive",
+    )
+
+
+def finding_reason(f: dict) -> str:
+    """One short phrase saying why a finding ranks where it does, for the summary."""
+    tags, bits = f.get("tags") or [], []
+    if "kev" in tags:
+        bits.append("actively exploited")
+    elif "epss-high" in tags:
+        bits.append("likely exploited")
+    if "corroborated" in tags:
+        bits.append("two tools agree")
+    elif f.get("verification") == "confirmed":
+        bits.append("confirmed")
+    if f.get("_new"):
+        bits.append("new")
+    return ", ".join(bits)
+
+
 # Sources whose CVE findings are the tool's own proof, not just a version guess.
 CVE_PROOF_SOURCES = {"nuclei"}
 # Sources that report a plain path/file exposure, so the same path from two of them is
@@ -210,6 +256,7 @@ class Pipeline:
         self._port_hosts: list[str] = []   # addresses with a recent port list
         self.findings_new = self.findings_updated = self.findings_reopened = 0
         self.findings_critical_high = 0  # new High/Critical this scan, for alerts
+        self.top_findings: list[dict] = []  # the scan's "fix these first", set by _score_hosts
         self.baseline = False
         self.diff: dict | None = None
 
@@ -479,6 +526,11 @@ class Pipeline:
         live = sum(h.get("status") == "Live" and h.get("scan_id") == self.scan_id for h in self.hosts.values())
         states = Counter(self.stages[i]["status"] for i in self.plan)
         words = [f"{states[s]} {text}" for s, text in (("failed", "failed"), ("refused", "not allowed"), ("skipped", "skipped")) if states[s]]
+        # The scan's own verdict: not just how many, but which to fix first. Logged
+        # before scan_done, which stays the scan's terminal event.
+        top = self._top_risks_line()
+        if top:
+            self.log.add("scan_top_risks", f"Fix these first — {top}", "info")
         self.log.add("scan_done", f"Scan finished in {self._took()}: {number(len(self.subs), 'name')}, {number(live, 'live server')}, "
                      f"{number(self.findings_new, 'new finding')}, {self.findings_updated} seen again."
                      + (f" Checks: {states['done']} done, {', '.join(words)}." if words else f" All {states['done']} checks are done."),
@@ -489,6 +541,8 @@ class Pipeline:
             summary += f" · {self.findings_reopened} fixed finding(s) seen again and reopened"
         if failed := self._failed():
             summary += f" · {failed} check(s) failed"
+        if top:
+            summary += f"\nTop risks — {top}"
         # A monitor reports only when something changed.
         changed = self.findings_new or self.findings_reopened or any((self.diff or {}).get("counts", {}).values())
         if changed or not self.scan.get("schedule_id"):
@@ -499,7 +553,8 @@ class Pipeline:
             self.db.discord(
                 f"\U0001f6a8 **{self.scan['input']}**: {self.findings_critical_high} new high/critical "
                 f"finding(s), {self.findings_new} new total, {live} live host(s)."
-                + (f" {self.findings_reopened} fixed finding(s) reopened." if self.findings_reopened else ""))
+                + (f" {self.findings_reopened} fixed finding(s) reopened." if self.findings_reopened else "")
+                + (f"\n**Fix first:** {top}" if top else ""))
 
     def _end_failed(self, error: str) -> None:
         self._close_stages("failed", error=error[:200])
@@ -1664,12 +1719,15 @@ class Pipeline:
 
     def _score_hosts(self) -> None:
         """Set a 0-100 risk score on each host this scan touched. Only open findings
-        count, each CVE once, and an unconfirmed version match only a little."""
+        count, each CVE once, an unconfirmed version match only a little, and each
+        finding is weighted by how sure we are of it (finding_confidence) -- a proven
+        flaw moves the needle more than one the re-check could not reproduce. Also
+        collects the scan's ranked "fix these first" list into self.top_findings."""
         mine = {h["id"]: ip for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id}
-        ids, by_host = list(mine), defaultdict(list)
+        ids, by_host, ranked = list(mine), defaultdict(list), []
         for i in range(0, len(ids), 50):
             for f in self.db.select_all("findings", {"host_id": f"in.({','.join(ids[i:i + 50])})"},
-                                        "id,host_id,severity,cve_id,status,source,tags,verification"):
+                                        "id,host_id,severity,cve_id,status,source,tags,verification,title,affected_url,scan_id,occurrence_count"):
                 if f.get("status") not in CLOSED and f.get("verification") != "not_confirmed":
                     by_host[f["host_id"]].append(f)
         weights = {"Critical": 30, "High": 18, "Medium": 8, "Low": 3, "Info": 0}
@@ -1683,17 +1741,45 @@ class Pipeline:
                 # EPSS (epss-high) says the flaw is actually being exploited in the wild.
                 if f.get("source") == "cve-local" and "kev" not in tags and "epss-high" not in tags:
                     severity = min(severity, "Low", key=SEVERITY_RANK.get)
+                conf = finding_confidence(f)
                 key = f.get("cve_id") or f["id"]
-                counted[key] = max(severity, counted.get(key, "Info"), key=SEVERITY_RANK.get)
-            score = sum(weights[s] for s in counted.values()) + min(len(host.get("ports") or []) * 3, 18)
+                # Keep the worst severity per CVE/finding, and with it the confidence of
+                # the row that set it (ties break toward the more sure row).
+                prev = counted.get(key)
+                if prev is None or (SEVERITY_RANK[severity], conf) > (SEVERITY_RANK[prev[0]], prev[1]):
+                    counted[key] = (severity, conf)
+                f["_new"] = f.get("scan_id") == self.scan_id and (f.get("occurrence_count") or 1) <= 1
+                f["_where"] = f.get("affected_url") or ip
+                ranked.append(f)
+            score = sum(round(weights[sev] * conf) for sev, conf in counted.values()) + min(len(host.get("ports") or []) * 3, 18)
             score += 8 if any(f.get("cve_id") for f in by_host[host_id]) else 0
             if host.get("is_cdn"):
                 score -= 5  # edge, less actionable
             values = {"risk_score": max(0, min(100, score)), "vulnerability_count": len(by_host[host_id]),
-                      "exploitability": max(counted.values(), key=SEVERITY_RANK.get, default="Info")}
+                      "exploitability": max((s for s, _ in counted.values()), key=SEVERITY_RANK.get, default="Info")}
             if any(host.get(k) != v for k, v in values.items()):
                 updates[ip] = values
         self._upsert_hosts(updates)
+        # The scan's headline: the few findings most worth acting on, worst first.
+        worth = [f for f in ranked if SEVERITY_RANK.get(f.get("severity") or "Info", 0) >= SEVERITY_RANK["Medium"]
+                 or f.get("verification") == "confirmed" or "kev" in (f.get("tags") or [])]
+        self.top_findings = sorted(worth, key=finding_rank, reverse=True)[:3]
+
+    def _top_risks_line(self) -> str:
+        """A one-line 'worst first' summary of self.top_findings, or '' when there is
+        nothing of note. Built from already-loaded rows, so it adds no queries."""
+        parts = []
+        for f in getattr(self, "top_findings", []):
+            title = clean(f.get("title") or "finding").rstrip(".")
+            where = f.get("_where") or ""
+            reason = finding_reason(f)
+            label = f"{f.get('severity') or 'Info'}: {title}"
+            if where and where not in title:
+                label += f" ({where})"
+            if reason:
+                label += f" [{reason}]"
+            parts.append(label)
+        return " · ".join(parts)
 
     # -- DB writes ---------------------------------------------------------------
     def _load_known(self, table: str, column: str, values: Iterable[str], into: dict[str, dict]) -> None:
