@@ -67,25 +67,34 @@ def run(url: str, workdir: Path, name: str) -> ToolRows:
     s = get_settings()
     out = workdir / f"wapiti-{name}.json"
     out.unlink(missing_ok=True)
-    # wapiti's --max-scan-time is per attack module; keep the whole run inside the
-    # module's time budget by giving each module a slice of it.
+    # wapiti writes its JSON report only when it finishes. --max-scan-time caps the
+    # whole scan and --max-attack-time caps each module, but neither bounds the crawl,
+    # which on a slow or WAF'd site can run long on its own -- so the crawl is kept
+    # shallow (depth 1, capped links) and run_tool's hard timeout sits a margin ABOVE
+    # the scan budget, so wapiti stops itself and saves the report before we cut in
+    # (a SIGTERM mid-crawl leaves no report at all, which is what first went wrong).
     mods = [m for m in (s.wapiti_modules or "").split(",") if m.strip()]
-    per_module = max(30, (s.wapiti_timeout - 60) // max(1, len(mods)))
+    per_module = max(20, (s.wapiti_timeout - 60) // max(1, len(mods)))
+    hard_timeout = s.wapiti_timeout + 180
     args = [
         s.wapiti_bin, "-u", url, "-f", "json", "-o", str(out),
         "-m", ",".join(mods) if mods else "common",
         "--scope", "folder",          # stay on the given path, do not wander the whole site
-        "--max-scan-time", str(per_module),
-        "-d", "2",                    # follow a couple of links to find more inputs
-        "--max-files-per-dir", "50",
-        "-t", "15",                   # per-request timeout
+        "--max-scan-time", str(s.wapiti_timeout),   # total scan budget
+        "--max-attack-time", str(per_module),       # per attack module
+        "-d", "1",                    # shallow crawl: the start page and its direct links
+        "--max-files-per-dir", "40",
+        "--max-links-per-page", "40",
+        "-t", "12",                   # per-request timeout
         "--verify-ssl", "0",
         "--flush-session",            # a fresh run every time, no stale state
         "-A", s.user_agent,           # the same browser-like UA the rest of the scan uses
         "-v", "0", "--no-bugreport",
     ]
-    result = run_tool(args, timeout=s.wapiti_timeout, workdir=workdir, name=f"wapiti-{name}")
+    result = run_tool(args, timeout=hard_timeout, workdir=workdir, name=f"wapiti-{name}")
     if not out.exists():
+        if result.timed_out:
+            raise ToolError("wapiti ran out of time before it could write a report")
         if result.returncode != 0 or result.stderr_tail.strip():
             raise ToolError(f"wapiti did not run: {result.stderr_tail.strip()[-300:] or f'exit code {result.returncode}'}")
         return ToolRows()
