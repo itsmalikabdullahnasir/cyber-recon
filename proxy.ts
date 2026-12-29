@@ -1,6 +1,11 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
+// Pages anyone may reach without a session. The password-reset pages belong here:
+// a locked-out user has no session yet, so gating them bounces the reset link back
+// to /login and the flow can never complete. /auth covers the email-link callback.
+const PUBLIC_PREFIXES = ["/login", "/auth", "/forgot-password", "/reset-password"];
+
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
@@ -33,11 +38,8 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (
-    !user &&
-    !request.nextUrl.pathname.startsWith("/login") &&
-    !request.nextUrl.pathname.startsWith("/auth")
-  ) {
+  const isPublic = PUBLIC_PREFIXES.some((p) => request.nextUrl.pathname.startsWith(p));
+  if (!user && !isPublic) {
     // Page code expects JSON from the API, not the login page's HTML.
     if (request.nextUrl.pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "Your session has ended. Sign in again." }, { status: 401 });
