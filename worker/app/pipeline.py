@@ -89,16 +89,41 @@ def cve_confidence(in_kev: bool, epss: float | None = None) -> tuple[str, list[s
 
 # Sources whose CVE findings are the tool's own proof, not just a version guess.
 CVE_PROOF_SOURCES = {"nuclei"}
+# Sources that report a plain path/file exposure, so the same path from two of them is
+# the same finding. nikto/nuclei are left out: their path findings carry specific
+# semantics and would false-merge.
+PATH_CORR_SOURCES = {"feroxbuster", "exposure"}
+
+
+def _norm_locus(url: str) -> str | None:
+    """host[:port]/path of a URL, trailing slash and default ports dropped, or None."""
+    if not url:
+        return None
+    u = urlsplit(url if "://" in url else f"//{url}")
+    host = (u.hostname or "").lower()
+    if not host:
+        return None
+    port = u.port
+    if port and ((u.scheme == "http" and port == 80) or (u.scheme == "https" and port == 443) or not u.scheme):
+        port = None
+    path = (u.path or "").rstrip("/")
+    return f"{host}{':' + str(port) if port else ''}{path}"
 
 
 def _corr_key(row: dict) -> tuple | None:
-    """What a finding shares across tools, or None when it does not correlate. Only the
-    same CVE on the same host merges -- an unambiguous match, so no false grouping."""
-    cve = (row.get("cve_id") or "").strip().upper()
-    if not cve:
-        return None
+    """What a finding shares across tools, or None when it does not correlate. The same
+    CVE on the same host always merges; the same exposed path merges only across the
+    path-exposure tools. Both are unambiguous, so no false grouping."""
     where = (row.get("host_id") or (row.get("affected_url") or "").split("//", 1)[-1].split("/", 1)[0] or "").lower()
-    return (where, cve) if where else None
+    cve = (row.get("cve_id") or "").strip().upper()
+    if cve:
+        return (where, "cve", cve) if where else None
+    if str(row.get("source") or "") in PATH_CORR_SOURCES:
+        locus = _norm_locus(row.get("affected_url") or "")
+        # Only a concrete path (not the site root) is specific enough to merge on.
+        if locus and "/" in locus:
+            return (where or locus.split("/", 1)[0], "path", locus)
+    return None
 
 
 def _fold_corroboration(primary: dict, dup: dict) -> dict:
@@ -118,7 +143,8 @@ def _fold_corroboration(primary: dict, dup: dict) -> dict:
         if t not in tags:
             tags.append(t)
     changed["tags"] = primary["tags"] = tags
-    note = f"Corroborated: {', '.join(sorted(s for s in sources if s))} all report this CVE on this host."
+    what = "this CVE on this host" if primary.get("cve_id") else "the same path on this host"
+    note = f"Corroborated: {', '.join(sorted(s for s in sources if s))} all report {what}."
     if note not in (primary.get("evidence") or ""):
         changed["evidence"] = primary["evidence"] = ((primary.get("evidence") or "") + "\n\n" + note)[:4000]
     return changed
@@ -1480,9 +1506,35 @@ class Pipeline:
                             "wordlists": getattr(rows, "folded", None)})
 
     def _from_nikto(self, rows: list[dict], url: str) -> Result:
-        return Result(findings=[{"title": f"nikto: {v['msg']}", "severity": "Low", "key": v["key"],
-                                 "affected_url": v["url"] if v["url"].startswith("http") else url,
-                                 "evidence": f"nikto {v['id']} [{v['method']}] {v['url']}: {v['msg']}"} for v in rows])
+        """nikto fires the same test across many paths; one finding per raw row is pure
+        noise. Cluster by test id (or message when it has none) into a rollup that carries
+        the count and lists its members, capped so a scan is never buried under nikto."""
+        clusters: dict[str, dict] = {}
+        for v in rows:
+            cid = str(v.get("id") or "").strip()
+            msg = str(v.get("msg") or "").strip()
+            # Group id-less rows by their message with the specific path stripped out.
+            gid = cid or re.sub(r"https?://\S+|/\S+", "", msg)[:80].strip() or msg[:80] or "misc"
+            c = clusters.setdefault(gid, {"id": cid, "msg": "", "members": []})
+            if not c["msg"] and msg:
+                c["msg"] = msg
+            c["members"].append((str(v.get("method") or "GET"), str(v.get("url") or "")))
+        ordered = sorted(clusters.items(), key=lambda kv: (-len(kv[1]["members"]), kv[0]))
+        findings = []
+        for gid, c in ordered:
+            n = len(c["members"])
+            label = c["msg"][:160] or f"finding {gid}"
+            sample = "\n".join(f"- [{m}] {u}" for m, u in c["members"][:20])
+            more = f"\n- and {n - 20} more path(s)" if n > 20 else ""
+            findings.append({
+                "title": (f"nikto: {label}" + (f" ({n} paths)" if n > 1 else ""))[:300],
+                "severity": "Low",
+                # Stable across scans: the cluster identity only, never the count or a path.
+                "key": f"nikto:{gid}"[:300], "affected_url": url, "tag": "content",
+                "evidence": (f"nikto {c['id'] or gid}: {c['msg']}\n\n{n} occurrence(s):\n{sample}{more}")[:4000],
+            })
+        return Result(findings=findings[:25],
+                      info={"found": len(rows), "clusters": len(clusters), "skipped_cap": max(0, len(clusters) - 25)})
 
     def _from_wpscan(self, rows: list[dict], url: str) -> Result:
         return Result(findings=[{"title": f"WordPress: {v['msg']}", "severity": v.get("severity", "Low"), "key": v["key"],

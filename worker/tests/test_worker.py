@@ -611,6 +611,49 @@ def test_the_same_cve_from_two_tools_becomes_one_corroborated_finding(monkeypatc
     assert len(p.db.tables["findings"]) == 3
 
 
+def test_the_same_exposed_path_from_two_tools_becomes_one_finding(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    u = "https://a.example/.git/config"
+    ferox = p._row({"title": "Sensitive path is public: /.git/config", "severity": "Medium",
+                    "affected_url": u, "ip": "93.184.216.34"}, "feroxbuster", "content", "a.example", u)
+    p._save_findings([ferox])
+    expo = p._row({"title": "Exposed .git config file", "severity": "High",
+                   "affected_url": u, "ip": "93.184.216.34"}, "exposure", "content", "a.example", u)
+    p._save_findings([expo])
+    rows = p.db.tables["findings"]
+    assert len(rows) == 1                              # one finding for the path, not one per tool
+    assert rows[0]["severity"] == "High"               # the stronger severity wins
+    assert "corroborated" in rows[0]["tags"] and "also:exposure" in rows[0]["tags"]
+    # nikto at the same path is NOT merged -- its path findings carry specific meaning
+    nik = p._row({"title": "nikto: header at /.git/config", "severity": "Low",
+                  "affected_url": u, "ip": "93.184.216.34"}, "nikto", "content", "a.example", u)
+    p._save_findings([nik])
+    assert len(p.db.tables["findings"]) == 2
+    # a different path is its own finding
+    other = p._row({"title": "Sensitive path is public: /.env", "severity": "Medium",
+                    "affected_url": "https://a.example/.env", "ip": "93.184.216.34"}, "exposure", "content", "a.example", "https://a.example/.env")
+    p._save_findings([other])
+    assert len(p.db.tables["findings"]) == 3
+
+
+def test_nikto_rows_are_clustered_into_capped_rollups(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    url = "https://a.example"
+    rows = [{"id": "999", "msg": "Cookie set without HttpOnly", "url": f"{url}/p{i}", "method": "GET", "key": f"999:{i}"}
+            for i in range(50)]
+    rows += [{"id": str(700 + i), "msg": f"distinct issue {i}", "url": f"{url}/x{i}", "method": "GET", "key": str(700 + i)}
+             for i in range(3)]
+    res = p._from_nikto(rows, url)
+    assert len(res.findings) == 4 and res.info == {"found": 53, "clusters": 4, "skipped_cap": 0}
+    big = next(f for f in res.findings if f["key"] == "nikto:999")
+    assert "(50 paths)" in big["title"] and big["severity"] == "Low" and "50 occurrence(s)" in big["evidence"]
+    assert all(f["key"].startswith("nikto:") and f["affected_url"] == url for f in res.findings)
+    # the cap holds: 40 distinct ids never make more than 25 findings
+    many = [{"id": str(i), "msg": f"m{i}", "url": f"{url}/{i}", "method": "GET", "key": str(i)} for i in range(40)]
+    capped = p._from_nikto(many, url)
+    assert len(capped.findings) == 25 and capped.info["clusters"] == 40 and capped.info["skipped_cap"] == 15
+
+
 def test_tls_titles_name_the_check():
     from app.runners.testssl import title
     assert title({"id": "DNS_CAArecord", "finding": "--"}) == "TLS DNS_CAArecord: not set"
