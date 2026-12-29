@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the extra scan tools for an ARM64 Ubuntu server:
 #   katana (site crawler), jsluice (reads JavaScript), ffuf (API paths),
-#   gowitness (screenshots), waymore (archived URLs), wpscan (WordPress)
+#   gowitness (screenshots), waymore (archived URLs), wpscan (WordPress),
+#   wapiti (web-app scanner), graphql-cop (GraphQL security)
 #
 # Every download has a fixed version and checksum. Run it again after changing a
 # version below; it replaces only its own files. The worker finds them by itself.
@@ -74,6 +75,25 @@ fi
 # wpscan refuses to scan without a local metadata DB; warm it once as the service
 # user. With --no-update dropped in the runner, it refreshes itself when stale.
 HOME="${HOME:-/home/ubuntu}" wpscan --update --no-banner >/dev/null 2>&1 || true
+
+# wapiti (pipx): the active web-app scanner (XSS/SQLi/RCE/LFI...). Opt-in per scan.
+say "wapiti (web-app scanner)"
+if ! command -v pipx >/dev/null; then sudo apt-get install -y -qq pipx >/dev/null; fi
+export PATH="$HOME/.local/bin:$PATH"
+pipx install wapiti3 >/dev/null 2>&1 || pipx upgrade wapiti3 >/dev/null 2>&1 || true
+
+# graphql-cop (git + its own venv): GraphQL abuse checks. Fires only on an API stack.
+# Not on PyPI, so it is cloned and wrapped as a single binary at $BIN/graphql-cop.
+say "graphql-cop (GraphQL security)"
+GQC="$TOOLS/graphql-cop"
+if [ ! -d "$GQC" ]; then git clone --depth 1 https://github.com/dolevf/graphql-cop "$GQC" >/dev/null 2>&1; fi
+python3 -m venv "$GQC/.venv" 2>/dev/null || true
+"$GQC/.venv/bin/pip" install -q -r "$GQC/requirements.txt" >/dev/null 2>&1 || "$GQC/.venv/bin/pip" install -q requests simplejson >/dev/null 2>&1 || true
+cat > "$BIN/graphql-cop" <<WRAP
+#!/bin/sh
+exec "$GQC/.venv/bin/python" "$GQC/graphql-cop.py" "\$@"
+WRAP
+chmod +x "$BIN/graphql-cop"
 
 # Not every program can tell its version, so the server page reads them here.
 printf '%s\n' "katana $KATANA" "ffuf $FFUF" "gowitness $GOWITNESS" "jsluice $JSLUICE" "waymore $WAYMORE" >"$BIN/VERSIONS"

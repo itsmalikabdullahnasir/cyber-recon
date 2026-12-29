@@ -425,6 +425,49 @@ MODULES: list[ModuleDef] = [
         requires_stack="wordpress",
     ),
     ModuleDef(
+        id="wapiti",
+        name="Web App Flaws",
+        description="Exercises the app's own parameters and forms for injection flaws: "
+                    "SQL injection, XSS, command execution, path traversal, SSRF, CRLF and XXE. "
+                    "Submits forms, so it is off by default; add it on sites you may actively test.",
+        category="Vulnerability Assessment",
+        tier=ACTIVE,
+        tools=["wapiti_bin"],
+        dependencies=["httpx"],
+        inputs=["live_hosts"],
+        outputs=["findings"],
+        enabled_by_default=False,
+        timeout_setting="wapiti_timeout",
+        enable_setting="enable_wapiti",
+        per="host",
+        runner="wapiti",
+        entry="run",
+        source="wapiti",
+        finding_type="web",
+    ),
+    ModuleDef(
+        id="graphql_cop",
+        name="GraphQL Security",
+        description="Checks a GraphQL API for introspection left on, field suggestions, "
+                    "batching and alias-based denial-of-service, and CSRF-prone handling. "
+                    "Runs only where an API/GraphQL stack is detected.",
+        category="API Security",
+        tier=ACTIVE,
+        tools=["graphql_cop_bin"],
+        dependencies=["httpx", "fingerprint"],
+        inputs=["live_hosts"],
+        outputs=["findings"],
+        timeout_setting="graphql_cop_timeout",
+        enable_setting="enable_graphql_cop",
+        per="host",
+        runner="graphql_cop",
+        entry="run",
+        source="graphql-cop",
+        finding_type="api",
+        requires_stack="api",
+        behind_cdn=True,
+    ),
+    ModuleDef(
         id="exposure",
         name="Exposed Files",
         description="Checks for public .git, .env and backup files, and confirms them by content.",
@@ -577,7 +620,7 @@ BUILTIN_PROFILES: dict[str, dict] = {
     "basic_full": {
         "name": "Full test",
         "description": "The passive scan plus active checks on authorized hosts: ports, hidden folders, known flaws, exposed files and APIs.",
-        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto")]),
+        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto", "wapiti")]),
         "builtin": True,
     },
     "full_all": {
@@ -597,8 +640,9 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "httpx", "fingerprint", "tls_cert", "js_surface", "cve", "web_headers", "well_known", "crawler", "dirs", "nuclei",
         "exposure", "api_discovery", "open_redirect", "api_fuzz", "validator"),
     "api_check": _workflow(
-        "API check", "Finds API paths in scripts, by crawling, in archives and by trying names, then checks what is open without a login.",
-        "httpx", "fingerprint", "js_surface", "well_known", "wayback", "crawler", "api_discovery", "api_security", "api_fuzz", "validator"),
+        "API check", "Finds API paths in scripts, by crawling, in archives and by trying names, then checks what is open without a login. "
+        "On a GraphQL API it also runs graphql-cop for introspection, batching and DoS abuse.",
+        "httpx", "fingerprint", "js_surface", "well_known", "wayback", "crawler", "api_discovery", "api_security", "graphql_cop", "api_fuzz", "validator"),
     "leak_check": _workflow(
         "Leaks and exposed data", "Looks for keys in scripts, public .env, .git and backup files, open storage buckets and open databases.",
         "httpx", "js_surface", "well_known", "wayback", "crawler", "nmap", "service_exposure", "exposure", "cloud_storage", "validator"),
@@ -617,8 +661,9 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "httpx", "fingerprint", "tls_cert", "wpscan", "nuclei", "dirs", "exposure", "web_headers", "validator"),
     "web_vuln": _workflow(
         "Website vulnerabilities", "Hunts injection and misconfiguration flaws on a web app: crawls it, then nuclei "
-        "for XSS/SQLi/RCE and known flaws, hidden folders, open redirects and exposed files. Add the web-server test (nikto) on the server to go deeper.",
-        "httpx", "fingerprint", "js_surface", "crawler", "nuclei", "dirs", "open_redirect", "exposure", "nikto", "validator"),
+        "and wapiti for XSS/SQLi/RCE and known flaws, hidden folders, open redirects and exposed files. "
+        "Adds the web-server test (nikto) to go deeper.",
+        "httpx", "fingerprint", "js_surface", "crawler", "nuclei", "wapiti", "dirs", "open_redirect", "exposure", "nikto", "validator"),
 }
 
 # "enrich" only refreshes one known host.

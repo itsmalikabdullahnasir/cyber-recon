@@ -93,7 +93,9 @@ def test_a_permission_withdrawn_during_the_scan_stops_the_next_stage(fake_tools,
 
 def test_a_hand_made_module_list_cannot_skip_the_scope_gate(fake_tools):
     """A hand-made pipeline with only active modules still gets its dependencies and the gate."""
-    active = [m.id for m in MODULES if m.tier == "active" and m.id != "nikto"]  # nikto is off on the server
+    # Only modules that are on: a disabled-by-default active one (nikto, wapiti) is
+    # "skipped" (off), not "refused", so it is not part of this gate assertion.
+    active = [m.id for m in MODULES if m.tier == "active" and m.enabled_by_default]
     _, scan = go(FakeDB([]), "full", active)
     assert not any(fake_tools[t] for t in ACTIVE_TOOLS)
     assert all(scan["stages"][m]["status"] == "refused" for m in active)

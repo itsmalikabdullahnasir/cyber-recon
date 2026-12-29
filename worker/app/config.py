@@ -71,6 +71,16 @@ class Settings:
     # Optional WPScan API token: without it, enumeration still works but the known-
     # vulnerability lookups for core/plugins/themes are limited. Never logged.
     wpscan_api_token: str = field(default_factory=lambda: os.environ.get("WPSCAN_API_TOKEN", "").strip())
+    # wapiti: active web-app scanner (XSS/SQLi/RCE/LFI...). Installed via pipx; see
+    # deploy/install-tools.sh. Opt-in (it submits forms), like nikto.
+    wapiti_bin: str = field(default_factory=lambda: os.environ.get("WAPITI_BIN", "/home/ubuntu/.local/bin/wapiti"))
+    # Which wapiti attack modules to load. The injection set, leaving out the slow
+    # brute-force/buster modules the pipeline already covers with feroxbuster.
+    wapiti_modules: str = field(default_factory=lambda: os.environ.get(
+        "WAPITI_MODULES", "sql,xss,permanentxss,exec,file,ssrf,crlf,redirect,xxe").strip())
+    # graphql-cop: GraphQL misconfiguration/abuse checks. Installed from git into its
+    # own venv with a wrapper at tools/bin/graphql-cop. Fires only on an API stack.
+    graphql_cop_bin: str = field(default_factory=lambda: os.environ.get("GRAPHQL_COP_BIN", "/home/ubuntu/tools/bin/graphql-cop"))
     testssl_bin: str = field(default_factory=lambda: os.environ.get("TESTSSL_BIN", "/home/ubuntu/testssl.sh/testssl.sh"))
     # Screenshots are opt-in: a browser also loads what a page includes from other
     # sites. deploy/install-chromium.sh installs it; its traffic goes through
@@ -95,6 +105,8 @@ class Settings:
     enable_feroxbuster: bool = field(default_factory=lambda: _bool("ENABLE_FEROXBUSTER", True))
     enable_nikto: bool = field(default_factory=lambda: _bool("ENABLE_NIKTO", False))  # noisy/slow: off by default
     enable_wpscan: bool = field(default_factory=lambda: _bool("ENABLE_WPSCAN", True))  # only fires where WordPress is detected
+    enable_wapiti: bool = field(default_factory=lambda: _bool("ENABLE_WAPITI", False))  # active form-fuzzer: opt-in, like nikto
+    enable_graphql_cop: bool = field(default_factory=lambda: _bool("ENABLE_GRAPHQL_COP", True))  # only fires on a GraphQL/API stack
     # Lightweight Python-only modules (HTTP/DNS, no external binary). On by default.
     enable_web_headers: bool = field(default_factory=lambda: _bool("ENABLE_WEB_HEADERS", True))
     enable_exposure: bool = field(default_factory=lambda: _bool("ENABLE_EXPOSURE", True))
@@ -183,6 +195,8 @@ class Settings:
     feroxbuster_timeout: int = field(default_factory=lambda: _int("FEROXBUSTER_TIMEOUT", 1200))
     nikto_timeout: int = field(default_factory=lambda: _int("NIKTO_TIMEOUT", 900))
     wpscan_timeout: int = field(default_factory=lambda: _int("WPSCAN_TIMEOUT", 600))
+    wapiti_timeout: int = field(default_factory=lambda: _int("WAPITI_TIMEOUT", 900))
+    graphql_cop_timeout: int = field(default_factory=lambda: _int("GRAPHQL_COP_TIMEOUT", 150))
     waymore_timeout: int = field(default_factory=lambda: _int("WAYMORE_TIMEOUT", 180))
     screenshot_timeout: int = field(default_factory=lambda: _int("SCREENSHOT_TIMEOUT", 45))
 

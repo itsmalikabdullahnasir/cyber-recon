@@ -498,8 +498,8 @@ class Pipeline:
         self._run_batch(["nmap"])
         if self.stages.get("nmap", {}).get("status") == "done" and "cve" in self.plan:
             self._run_module(MODULES_BY_ID["cve"], self._cves_from_ports)
-        self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "wpscan", "exposure",
-                         "cloud_storage", "api_discovery", "api_security", "open_redirect"])
+        self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "wpscan", "wapiti",
+                         "graphql_cop", "exposure", "cloud_storage", "api_discovery", "api_security", "open_redirect"])
         self._run_batch(["api_fuzz"])  # builds on every address the others found
         self._add_found_names()
         self._run_batch(["validator"])
@@ -1424,6 +1424,15 @@ class Pipeline:
         return Result(findings=[{"title": f"WordPress: {v['msg']}", "severity": v.get("severity", "Low"), "key": v["key"],
                                  "affected_url": v["url"] if str(v["url"]).startswith("http") else url,
                                  "evidence": f"wpscan {v['id']}: {v['msg']}"} for v in rows])
+
+    def _from_wapiti(self, rows: list[dict], url: str) -> Result:
+        return Result(findings=[{"title": v["msg"], "severity": v.get("severity", "Low"), "key": v["key"],
+                                 "affected_url": v["url"] if str(v["url"]).startswith("http") else url,
+                                 "evidence": f"wapiti [{v['method']}] {v['url']}"} for v in rows])
+
+    def _from_graphql_cop(self, rows: list[dict], url: str) -> Result:
+        return Result(findings=[{"title": f"GraphQL: {v['msg']}", "severity": v.get("severity", "Low"), "key": v["key"],
+                                 "affected_url": url, "evidence": f"graphql-cop: {v['msg']}"} for v in rows])
 
     def _do_nuclei(self, m: ModuleDef) -> None:
         hosts, left_out = self._web_hosts(m)
