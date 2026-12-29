@@ -65,6 +65,12 @@ def run(urls: list[str], workdir: Path, ctx=None, budget: int | None = None) -> 
     tech = tech_tags(t for p in (ctx.probes.values() if ctx else []) if p.get("url") in wanted for t in p.get("tech") or [])
     total = budget or s.nuclei_timeout
     end = time.monotonic() + total
+    # Behind a WAF, go gentler so the firewall does not throttle or block us into empty
+    # results (matches what the dir-brute does). Off a WAF, the settings are unchanged.
+    conc, rate = s.nuclei_concurrency, s.nuclei_rate
+    strat = getattr(ctx, "strategy", None)
+    if strat is not None and hasattr(strat, "paced"):
+        conc, rate = strat.paced(conc, rate)
     cut, failed, seen = [], [], set()
     passes = plan(tech, s.nuclei_severity, exclude_tags(s.nuclei_exclude_tags))
     for p in passes:
@@ -82,7 +88,7 @@ def run(urls: list[str], workdir: Path, ctx=None, budget: int | None = None) -> 
                 "-t", s.nuclei_templates,
                 *(["-tags", ",".join(p["tags"])] if p["tags"] else []),
                 "-jsonl", "-o", str(out),
-                "-rl", str(s.nuclei_rate), "-c", str(s.nuclei_concurrency), "-bs", "10",
+                "-rl", str(rate), "-c", str(conc), "-bs", "10",
                 "-severity", p["severity"],
                 "-etags", ",".join(dict.fromkeys(p["exclude"])),
                 "-timeout", "10", "-retries", "1", "-mhe", "10",

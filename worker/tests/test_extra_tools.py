@@ -366,6 +366,20 @@ def test_ffuf_finds_and_the_answer_is_checked(site, tool, tmp_path):  # noqa: F8
     assert len(calls) == 2 and not any("v9" in a for c in calls for a in c) and site.log == [("GET", "/api/users")] and list(tmp_path.iterdir()) == []
 
 
+def test_ffuf_caps_its_rate_behind_a_waf(site, tool, tmp_path):  # noqa: F811
+    from app.strategy import classify
+
+    def fake(args, workdir, name):
+        Path(pairs(args, "-o")[0]).write_text(json.dumps({"results": []}))
+    eps = [{"url": site.url + "/api/v2/users", "kind": "api"}]
+    waf = tool(api_fuzz, fake, ffuf_rate=60)  # behind a WAF the 60/s rate is capped to the polite 25
+    api_fuzz.check(site.url, ctx(workdir=tmp_path, endpoints=eps, strategy=classify(["nginx"], waf="Cloudflare")))
+    assert waf and all(pairs(c, "-rate") == ["25"] for c in waf)
+    plain = tool(api_fuzz, fake, ffuf_rate=60)  # off a WAF the configured rate stands
+    api_fuzz.check(site.url, ctx(workdir=tmp_path, endpoints=eps, strategy=classify(["nginx"])))
+    assert plain and all(pairs(c, "-rate") == ["60"] for c in plain)
+
+
 def test_ffuf_needs_permission_and_a_report(site, tool, tmp_path):  # noqa: F811
     calls = tool(api_fuzz, lambda *a: None)
     assert api_fuzz.check(site.url, None).error and api_fuzz.check(site.url, ctx(workdir=tmp_path, allowed=lambda h: False)).error and calls == []

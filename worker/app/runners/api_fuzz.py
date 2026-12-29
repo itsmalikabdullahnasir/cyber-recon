@@ -147,12 +147,14 @@ def sensitive(text: str) -> tuple[str, list[str]] | None:
 
 
 # --- run -------------------------------------------------------------------------
-def _ffuf(origin: str, base: str, wordlist: Path, folder: Path, workdir: Path, name: str, proxy: str, seconds: int) -> tuple[list[dict], str | None]:
+def _ffuf(origin: str, base: str, wordlist: Path, folder: Path, workdir: Path, name: str, proxy: str, seconds: int,
+          rate: int | None = None) -> tuple[list[dict], str | None]:
     s = get_settings()
+    rate = s.ffuf_rate if rate is None else rate
     report = folder / f"{name}.json"
     done = run_tool([
         s.ffuf_bin, "-u", f"{origin}{base}FUZZ", "-w", str(wordlist), "-X", "GET", "-ac", "-mc", STATUS,
-        "-rate", str(s.ffuf_rate), "-t", str(min(10, s.ffuf_rate)), "-timeout", "8", "-maxtime", str(seconds),
+        "-rate", str(rate), "-t", str(min(10, rate)), "-timeout", "8", "-maxtime", str(seconds),
         "-sa",  # stops by itself when the site blocks us or asks for fewer requests
         "-H", f"User-Agent: {webutil.UA}", "-H", "Accept: application/json, */*;q=0.5",
         "-x", f"http://{proxy}", "-noninteractive", "-s", "-o", str(report), "-of", "json",
@@ -180,8 +182,11 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
     res, notes, hits = Result(), [], {}
     failed = 0
     s = get_settings()
-    # An API-first backend (GraphQL/REST framework) earns a longer hunt per folder.
-    seconds = ctx.strategy.api_fuzz_seconds(s.ffuf_seconds) if getattr(ctx, "strategy", None) is not None else s.ffuf_seconds
+    # An API-first backend (GraphQL/REST framework) earns a longer hunt per folder; behind a
+    # WAF the request rate is capped so the fuzzer is not throttled or blocked into nothing.
+    strat = getattr(ctx, "strategy", None)
+    seconds = strat.api_fuzz_seconds(s.ffuf_seconds) if strat is not None else s.ffuf_seconds
+    rate = strat.paced(s.ffuf_rate, s.ffuf_rate)[1] if strat is not None and hasattr(strat, "paced") else s.ffuf_rate
     try:
         wordlist = folder / "words.txt"
         wordlist.write_text("\n".join(tries) + "\n", encoding="utf-8")
@@ -190,7 +195,7 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
                 break
             try:
                 with BrowserProxy(seconds + 30, {port}, 300 * 1024 * 1024) as proxy:
-                    rows, note = _ffuf(origin, base, wordlist, folder, ctx.workdir, f"{safe}-{i}", proxy.address, seconds)
+                    rows, note = _ffuf(origin, base, wordlist, folder, ctx.workdir, f"{safe}-{i}", proxy.address, seconds, rate)
             except ToolError as e:
                 failed += 1
                 notes.append(f"{base}: {e}")

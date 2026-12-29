@@ -257,6 +257,22 @@ def test_nuclei_passes(tool, tmp_path, monkeypatch):
         assert {"default-login", "brute-force", "bruteforce", "dos", "intrusive", "fuzz"} <= set(_arg(args, "-etags").split(","))
 
 
+def test_nuclei_paces_itself_behind_a_waf(tool, tmp_path, monkeypatch):
+    from app.strategy import classify
+    url = "https://a.example.com"
+    s = nuclei.get_settings()
+    monkeypatch.setattr(nuclei, "get_settings", lambda: type("S", (), {
+        **{k: getattr(s, k) for k in ("nuclei_bin", "nuclei_templates", "nuclei_rate", "nuclei_concurrency", "nuclei_severity")},
+        "nuclei_exclude_tags": "fuzz", "nuclei_timeout": 1200})())
+    probes = {"a.example.com": {"url": url, "tech": ["Nginx:1.18.0"]}}
+    waf = tool(nuclei, [{"template-id": "t", "host": url, "matched-at": url, "info": {}}])
+    nuclei.run([url], tmp_path, Ctx(probes=probes, strategy=classify(["nginx"], waf="Cloudflare")))
+    assert int(_arg(waf[0], "-rl")) <= 25 and int(_arg(waf[0], "-c")) <= max(2, s.nuclei_concurrency // 2)
+    plain = tool(nuclei, [{"template-id": "t", "host": url, "matched-at": url, "info": {}}])
+    nuclei.run([url], tmp_path, Ctx(probes=probes, strategy=classify(["nginx"])))
+    assert int(_arg(plain[0], "-rl")) == s.nuclei_rate and int(_arg(plain[0], "-c")) == s.nuclei_concurrency
+
+
 def test_nuclei_shares_one_time_budget(monkeypatch, tmp_path):
     clock, limits = [0.0], []
 
