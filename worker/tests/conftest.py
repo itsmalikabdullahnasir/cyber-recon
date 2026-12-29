@@ -1,9 +1,16 @@
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Required settings, so get_settings() works in any test file run on its own
+# (otherwise only tests imported after the first setter would have them).
+os.environ.setdefault("WORKER_SECRET", "test-secret")
+os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
+os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "service-key")
 
 from app import pipeline  # noqa: E402
 

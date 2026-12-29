@@ -97,6 +97,11 @@ class Settings:
     gowitness_bin: str = field(default_factory=lambda: os.environ.get("GOWITNESS_BIN", "/home/ubuntu/tools/bin/gowitness"))
     waymore_bin: str = field(default_factory=lambda: os.environ.get("WAYMORE_BIN", "/home/ubuntu/tools/bin/waymore"))
     wordlist: str = field(default_factory=lambda: os.environ.get("WORDLIST", "/usr/share/seclists/Discovery/Web-Content/common.txt"))
+    # Optional stack-specific wordlists, folded into the dir-brute when fingerprinting
+    # sees that stack. Empty = use the bundled list (worker/wordlists/<stack>.txt).
+    wordlist_wordpress: str = field(default_factory=lambda: os.environ.get("WORDLIST_WORDPRESS", "").strip())
+    wordlist_api: str = field(default_factory=lambda: os.environ.get("WORDLIST_API", "").strip())
+    wordlist_dotnet: str = field(default_factory=lambda: os.environ.get("WORDLIST_DOTNET", "").strip())
 
     # Per-tool enable flags (so a missing binary doesn't fail every scan).
     enable_whatweb: bool = field(default_factory=lambda: _bool("ENABLE_WHATWEB", True))

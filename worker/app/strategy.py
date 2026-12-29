@@ -60,6 +60,7 @@ class Strategy:
     cms: str | None = None
     api_heavy: bool = False
     behind_waf: bool = False
+    dotnet: bool = False
     labels: list[str] = field(default_factory=list)
 
     def katana_browser_seconds(self, base: int) -> int:
@@ -70,6 +71,19 @@ class Strategy:
     def api_fuzz_seconds(self, base: int) -> int:
         """An API-first backend earns a longer hidden-route hunt."""
         return min(int(base * 1.5), 240) if self.api_heavy and base > 0 else base
+
+    def wordlist_keys(self) -> list[str]:
+        """Which stack-specific wordlists the dir-brute should fold in on top of the
+        common one. A plain link crawl of a SPA finds few server paths, so an API
+        list earns its place there; a CMS or .NET app has its own well-known paths."""
+        keys: list[str] = []
+        if self.cms == "wordpress":
+            keys.append("wordpress")
+        if self.spa or self.api_heavy:
+            keys.append("api")
+        if self.dotnet:
+            keys.append("dotnet")
+        return keys
 
     def matches(self, requirement: str) -> bool:
         """Does the detected stack satisfy a module's ``requires_stack``? Accepts a
@@ -109,10 +123,11 @@ def classify(tech: list[str] | None, waf: str | None = None) -> Strategy:
         if pat.search(blob):
             s.cms = name
             break
+    s.dotnet = bool(_DOTNET.search(blob))
     # Veto a PHP CMS that sits on a .NET/IIS stack: those two never coexist in
     # practice, so the CMS guess is a false positive. This keeps wpscan (and the
     # other CMS-gated tools) from firing at an ASP.NET site a stray signal mislabels.
-    if s.cms in _PHP_CMS and _DOTNET.search(blob):
+    if s.cms in _PHP_CMS and s.dotnet:
         s.cms = None
     s.api_heavy = bool(_API.search(blob))
     s.behind_waf = bool(waf) or bool(_WAF.search(blob))

@@ -802,7 +802,12 @@ class Pipeline:
             self._checked(m, name)  # the wait can be long
             if read is None:
                 return self._call(m, url)
-            rows = getattr(runner(m.runner or m.id), m.entry)(name if m.id == "testssl" else url, self.workdir, self._safe(name))
+            fn = getattr(runner(m.runner or m.id), m.entry)
+            target = name if m.id == "testssl" else url
+            # A tool runner can opt into the scan's stack strategy by declaring a
+            # `strategy` parameter (feroxbuster uses it to pick stack-specific paths).
+            extra = {"strategy": self._strategy()} if "strategy" in inspect.signature(fn).parameters else {}
+            rows = fn(target, self.workdir, self._safe(name), **extra)
         res = read(rows, url)
         res.error = getattr(rows, "note", None)
         return res
@@ -1413,7 +1418,8 @@ class Pipeline:
                              "evidence": f"feroxbuster: {d['url']} -> HTTP {status} ({d['length']} bytes)", "remediation": fix})
         findings.sort(key=lambda f: -SEVERITY_RANK[f["severity"]])
         return Result(findings=findings[:30], endpoints=getattr(rows, "endpoints", None) or [],
-                      info={"found": len(rows), "skipped_cap": max(0, len(findings) - 30)})
+                      info={"found": len(rows), "skipped_cap": max(0, len(findings) - 30),
+                            "wordlists": getattr(rows, "folded", None)})
 
     def _from_nikto(self, rows: list[dict], url: str) -> Result:
         return Result(findings=[{"title": f"nikto: {v['msg']}", "severity": "Low", "key": v["key"],
