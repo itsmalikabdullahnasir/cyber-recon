@@ -72,6 +72,16 @@ class Strategy:
         """An API-first backend earns a longer hidden-route hunt."""
         return min(int(base * 1.5), 240) if self.api_heavy and base > 0 else base
 
+    def paced(self, threads: int, rate: int) -> tuple[int, int]:
+        """How hard a brute-force may push. Behind a WAF, go gentler: a flood of fast
+        requests gets 403'd or rate-limited and the scan comes back falsely empty, so
+        the threads are halved and the request rate is capped. Otherwise unchanged."""
+        if not self.behind_waf:
+            return threads, rate
+        waf_rate_cap = 25  # requests/second: polite enough to stay under most WAF limits
+        capped = waf_rate_cap if rate <= 0 else min(rate, waf_rate_cap)
+        return max(2, threads // 2), capped
+
     def wordlist_keys(self) -> list[str]:
         """Which stack-specific wordlists the dir-brute should fold in on top of the
         common one. A plain link crawl of a SPA finds few server paths, so an API

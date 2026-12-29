@@ -63,6 +63,16 @@ def test_a_php_cms_guess_is_vetoed_on_a_dotnet_stack():
     assert classify(["WordPress 6.4", "nginx", "PHP"]).cms == "wordpress"
 
 
+def test_paced_goes_gentler_only_behind_a_waf():
+    s = classify(["nginx"], waf="Cloudflare")
+    assert s.behind_waf
+    assert s.paced(40, 0) == (20, 25)    # threads halved; an unlimited rate gets capped
+    assert s.paced(40, 10) == (20, 10)   # a lower configured rate is kept as-is
+    assert s.paced(3, 100) == (2, 25)    # threads floored at 2, rate capped
+    plain = classify(["nginx"])
+    assert not plain.behind_waf and plain.paced(40, 0) == (40, 0)  # untouched off a WAF
+
+
 def test_wordlist_keys_follow_the_detected_stack():
     assert classify(["WordPress", "PHP"]).wordlist_keys() == ["wordpress"]
     assert classify(["React", "Next.js"]).wordlist_keys() == ["api"]   # a SPA earns the API list

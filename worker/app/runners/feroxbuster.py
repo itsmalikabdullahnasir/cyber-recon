@@ -77,6 +77,10 @@ def run(url: str, workdir: Path, name: str, strategy=None) -> ToolRows:
     folded into the wordlist so the brute-force fits the site."""
     s = get_settings()
     wordlist, folded = build_wordlist(workdir, name, strategy)
+    # Behind a WAF, push gentler so the firewall does not 403/ban us into empty results.
+    threads, rate = s.ferox_threads, s.ferox_rate_limit
+    if strategy is not None and hasattr(strategy, "paced"):
+        threads, rate = strategy.paced(threads, rate)
     out = workdir / f"ferox-{name}.jsonl"
     out.unlink(missing_ok=True)  # never read the report of an earlier run
     limit = max(30, s.feroxbuster_timeout - 30)
@@ -87,8 +91,8 @@ def run(url: str, workdir: Path, name: str, strategy=None) -> ToolRows:
             "-u", url,
             "-w", str(wordlist),
             "--json", "--output", str(out),
-            "-t", str(s.ferox_threads),
-            "--rate-limit", str(s.ferox_rate_limit),
+            "-t", str(threads),
+            "--rate-limit", str(rate),
             "-d", str(s.ferox_depth),
             "-s", *s.ferox_status.split(","),
             "--no-state", "--silent",
