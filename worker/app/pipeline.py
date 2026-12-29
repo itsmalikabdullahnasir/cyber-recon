@@ -727,6 +727,7 @@ class Pipeline:
             work, key = (lambda d: self._call(m, d)), (lambda d: d)
 
         out, errors, refused, notes, numbers = Result(), [], [], [], defaultdict(int)
+        extras: dict[str, set] = defaultdict(set)  # list-valued info, unioned across hosts (e.g. dirs wordlists)
         self.stage(m.id, "running", hosts=len(items) if m.per == "host" else None, **left_out)
 
         def done(i: int, item, res: Result | None, error: Exception | None) -> None:
@@ -747,6 +748,8 @@ class Pipeline:
                 for k, v in res.info.items():
                     if isinstance(v, int) and not isinstance(v, bool):
                         numbers[k] += v
+                    elif isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+                        extras[k].update(v)  # e.g. which stack wordlists the dir-brute folded in
             if i < len(items):
                 self.stage(m.id, "running", done=i, hosts=len(items), findings=len(out.findings), **left_out)
 
@@ -754,7 +757,8 @@ class Pipeline:
         self._checkpoint()
         saved = self._save_findings(out.findings)
         self._save_endpoints(out.endpoints)
-        info = {**numbers, **left_out, "findings": saved, "warning": "; ".join(notes[:5])[:500] or None,
+        info = {**numbers, **{k: sorted(v) for k, v in extras.items()}, **left_out,
+                "findings": saved, "warning": "; ".join(notes[:5])[:500] or None,
                 "errors": errors[:10] or None, "refused_hosts": refused[:10] or None}
         if m.per == "host":
             info["hosts"] = len(items) - len(errors) - len(refused)
