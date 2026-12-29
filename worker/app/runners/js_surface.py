@@ -216,6 +216,67 @@ def find_routes(text: str, page_url: str, apex: str | None = None) -> list[dict]
     return list(out.values())
 
 
+# --- Next.js page routes ----------------------------------------------------
+# A minified SPA bundle hides its own pages, but Next.js lists them in its build
+# manifests (_buildManifest.js / app-build-manifest.js) and in the inline
+# __NEXT_DATA__ JSON. Reading those recovers the route map a crawler cannot see.
+_NEXT_SKIP = re.compile(r"^/_(?:app|error|document)$|^/_next/|^/__")
+
+
+def _js_unescape(s: str) -> str:
+    """Undo the \\u002f and \\/ escapes Next.js writes into its manifest strings."""
+    s = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), s)
+    return s.replace("\\/", "/")
+
+
+def _norm_next_path(p: str) -> str | None:
+    """A Next.js route to a plain path: /users/[id] -> /users/{id}, /b/[...s] -> /b/{s}."""
+    if not p.startswith("/"):
+        return None
+    p = re.sub(r"\[\[?\.{0,3}([^\]]+?)\]\]?", lambda m: "{" + re.sub(r"\W", "", m[1]) + "}", p)
+    p = re.sub(r"/{2,}", "/", p).rstrip("/") or "/"
+    return p if re.fullmatch(r"/[\w\-./{}@]{0,200}", p) else None
+
+
+def _array_strings(text: str, after: int) -> list[str]:
+    """The string literals of a JS array that opens just before `after`, stopping at the
+    array's own close bracket. Brackets inside a string (a /[id] route) are not the close."""
+    out, i, n, depth = [], after, len(text), 1
+    while i < n and depth > 0 and i - after < 40_000:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i + 1:j])
+            i = j + 1
+            continue
+        depth += ch == "["
+        depth -= ch == "]"
+        i += 1
+    return out
+
+
+def find_next_routes(text: str) -> list[str]:
+    """Page routes a Next.js app declares in its build manifests or __NEXT_DATA__ JSON,
+    normalized (/users/{id}). Internal pages (_app, _error, ...) are left out."""
+    raw: list[str] = []
+    for m in re.finditer(r'"?sortedPages"?\s*:\s*\[', text):  # _buildManifest / pages manifest
+        raw += (_js_unescape(s) for s in _array_strings(text, m.end()))
+    for m in re.finditer(r'"page"\s*:\s*"(\\?/[^"]{0,200})"', text):  # __NEXT_DATA__, page props
+        raw.append(_js_unescape(m[1]))
+    # app-router build manifest keys: "/dashboard/page":[...], "/api/users/route":[...], "/page":[...]
+    for m in re.finditer(r'"(/[\w\-.\[\]()@/]{0,200}?)?/(page|route)"\s*:\s*\[', text):
+        raw.append(_js_unescape(m[1] or "") or "/")
+    out, seen = [], set()
+    for p in raw:
+        p = _norm_next_path(p)
+        if p and p not in seen and not _NEXT_SKIP.search(p) and not _STATIC.search(p):
+            seen.add(p)
+            out.append(p)
+    return out[:MAX_ROUTES]
+
+
 # --- parts that load later --------------------------------------------------
 _CHUNK = re.compile(r"[\"'`]([\w\-./~%@()\[\]]{1,200}\.m?js)[\"'`]")
 
@@ -391,10 +452,25 @@ class Reader:
         self._texts: list[tuple[str, str]] = []
 
     def markup(self, text: str) -> None:
-        """A page or a header: names and buckets only."""
+        """A page or a header: names, buckets and Next.js page routes."""
         self.names.update(find_hostnames(text, self.apex))
         for ref in cloud_storage.extract(text):
             self.buckets.setdefault(cloud_storage.ref_id(ref), ref)
+        self._next_pages(text)
+
+    def _next_pages(self, text: str) -> None:
+        """Page routes a Next.js build manifest or __NEXT_DATA__ declares. An /api route
+        goes to the API list; the rest are pages a crawler would otherwise never reach."""
+        host = (urlsplit(self.page_url).hostname or "").lower()
+        for path in find_next_routes(text):
+            full = _join(self.page_url, path)
+            if not full or (urlsplit(full).hostname or "").lower() != host:
+                continue
+            full = _clean_url(full)
+            if _API.search(path):
+                self.route(full, "GET", [])
+            elif full not in self.pages and len(self.pages) < MAX_ROUTES:
+                self.pages[full] = {"url": full, "kind": "url", "method": "GET", "params": []}
 
     def add(self, text: str, where: str) -> None:
         self.markup(text)
@@ -524,7 +600,8 @@ def check(url: str, ctx: Ctx | None = None) -> Result:
             "remediation": "Do not publish .map files in production, or upload them only to your error tracker.",
         })
     res.info = {"scripts": len(todo), "inline_scripts": len(inline), "routes": len(found.routes),
-                "buckets": list(found.buckets.values()), "skipped_cap": max(0, len(scripts) - MAX_SCRIPTS)}
+                "pages": len(found.pages), "buckets": list(found.buckets.values()),
+                "skipped_cap": max(0, len(scripts) - MAX_SCRIPTS)}
     if failed:
         res.error = f"{failed} script(s) did not answer"
     return res
