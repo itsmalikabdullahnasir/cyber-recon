@@ -106,6 +106,21 @@ def chains(findings: list[dict]) -> list[dict]:
             "remediation": "Patch the exploited flaw immediately, then close the exposure.",
         })
 
+    # D. Several distinct secrets exposed on one host: not one slip but a systemic
+    #    deployment mistake, worse than any single file on its own.
+    if len(secrets) >= 2:
+        sev = "Critical" if any(_confirmed(f) for f in secrets) else "High"
+        out.append({
+            "title": "Several secrets exposed on one host",
+            "severity": sev, "finding_priority": sev, "key": "chain:multiple-secrets",
+            "affected_url": _where(secrets), "tags": ["chain", "exploit-chain"],
+            "evidence": (f"{len(secrets)} separate secret or config files are exposed on this host, "
+                         "which points to a systemic deployment mistake rather than a single slip. "
+                         f"Parts: {_names(secrets)}"),
+            "remediation": ("Audit the whole deploy: remove every exposed file, rotate the secrets "
+                            "they revealed, and block dotfiles and backups at the web server."),
+        })
+
     # C. A host that can be hijacked AND carries other issues: whoever claims the name
     #    inherits them all, plus any trust in the name.
     rest = [f for f in findings if not _is_takeover(f)]

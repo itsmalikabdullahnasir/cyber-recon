@@ -48,6 +48,15 @@ def test_a_hijackable_host_with_other_issues_amplifies():
     assert "1 issue" in next(c for c in cs if c["key"] == "chain:takeover-amplified")["evidence"]
 
 
+def test_several_secrets_on_one_host_is_a_systemic_chain():
+    cs = insights.chains([secret(url="https://x/.env"), secret(url="https://x/.git/config", title="Exposed .git")])
+    assert "chain:multiple-secrets" in titles(cs)
+    chain = next(c for c in cs if c["key"] == "chain:multiple-secrets")
+    assert chain["severity"] == "High" and "2 separate" in chain["evidence"]
+    # one secret alone is not "several"
+    assert "chain:multiple-secrets" not in titles(insights.chains([secret()]))
+
+
 def test_no_chain_without_both_halves():
     # A secret alone, an admin alone, and ordinary findings imply nothing on their own.
     assert insights.chains([secret()]) == []
