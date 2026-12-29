@@ -657,6 +657,24 @@ def test_chain_insight_fuses_a_secret_and_an_admin_surface(monkeypatch, tmp_path
     assert len([r for r in p.db.tables["findings"] if r["source"] == "insight"]) == 1
 
 
+def test_a_shape_the_team_marked_false_positive_is_demoted_next_scan(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p._upsert_hosts({"9.9.9.9": {"status": "Live"}})
+    # The team dismissed one nikto finding on this target as a false positive earlier.
+    p.db.tables["findings"].append({
+        "id": "old-fp", "target_id": p.target_id, "status": "False Positive",
+        "source": "nikto", "title": "nikto: header missing on /old/page"})
+    # A new finding of the same shape (different path) turns up this scan.
+    new = p._row({"title": "nikto: header missing on /brand/new", "severity": "High", "ip": "9.9.9.9"},
+                 "nikto", "content", "9.9.9.9", "https://x/brand/new")
+    p._save_findings([new])
+    p._score_hosts()
+    row = next(r for r in p.db.tables["findings"] if r["source"] == "nikto" and r.get("status") != "False Positive")
+    # Tagged for the UI, and kept out of the "fix these first" list despite being High.
+    assert "recurring-fp" in (row.get("tags") or [])
+    assert not any(f["id"] == row["id"] for f in p.top_findings)
+
+
 def test_nikto_rows_are_clustered_into_capped_rollups(monkeypatch, tmp_path):
     p = _bare_pipeline(monkeypatch, tmp_path)
     url = "https://a.example"

@@ -133,6 +133,19 @@ def finding_reason(f: dict) -> str:
     return ", ".join(bits)
 
 
+def fp_shape(title: str) -> str:
+    """A finding's title reduced to its shape for false-positive matching: the parts that
+    vary between otherwise-identical findings -- paths, versions, numbers, quoted names --
+    are stripped, so 'nikto: interesting /a' and 'nikto: interesting /b' share one shape and
+    dismissing one teaches the scanner about the other."""
+    t = (title or "").lower()
+    t = re.sub(r"https?://\S+|/\S+", " ", t)      # urls and paths
+    t = re.sub(r"['\"][^'\"]*['\"]", " ", t)       # quoted parameters / file names
+    t = re.sub(r"\b[0-9a-f]{6,}\b", " ", t)        # hashes and long ids
+    t = re.sub(r"[^a-z ]+", " ", t)                # digits and punctuation
+    return re.sub(r"\s+", " ", t).strip()[:120]
+
+
 # Sources whose CVE findings are the tool's own proof, not just a version guess.
 CVE_PROOF_SOURCES = {"nuclei"}
 # Sources that report a plain path/file exposure, so the same path from two of them is
@@ -1807,13 +1820,29 @@ class Pipeline:
             self.log.add("insight_chains", "Risk patterns across your findings — "
                          + "; ".join(sorted({r["title"] for r in rows}))[:400], "warning")
 
+    def _fp_patterns(self) -> set[tuple[str, str]]:
+        """Shapes (source + title-shape) the team has marked False Positive on this target.
+        A new finding matching one is demoted, so the scanner learns the team's judgement
+        and stops re-raising the same noise at full weight every scan."""
+        out: set[tuple[str, str]] = set()
+        for f in self.db.select_all("findings",
+                                    {"target_id": f"eq.{self.target_id}", "status": "eq.False Positive"},
+                                    "source,title"):
+            shape = fp_shape(f.get("title"))
+            if shape:
+                out.add((f.get("source"), shape))
+        return out
+
     def _score_hosts(self) -> None:
         """Set a 0-100 risk score on each host this scan touched. Only open findings
         count, each CVE once, an unconfirmed version match only a little, and each
         finding is weighted by how sure we are of it (finding_confidence) -- a proven
-        flaw moves the needle more than one the re-check could not reproduce. Also
+        flaw moves the needle more than one the re-check could not reproduce. A finding
+        whose shape the team has dismissed as a false positive is demoted too. Also
         collects the scan's ranked "fix these first" list into self.top_findings."""
         mine = {h["id"]: ip for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id}
+        fp_patterns = self._fp_patterns()
+        fp_hits: list[dict] = []
         ids, by_host, ranked = list(mine), defaultdict(list), []
         for i in range(0, len(ids), 50):
             for f in self.db.select_all("findings", {"host_id": f"in.({','.join(ids[i:i + 50])})"},
@@ -1832,6 +1861,13 @@ class Pipeline:
                 if f.get("source") == "cve-local" and "kev" not in tags and "epss-high" not in tags:
                     severity = min(severity, "Low", key=SEVERITY_RANK.get)
                 conf = finding_confidence(f)
+                # The team has dismissed this shape as a false positive before: trust that
+                # judgement, so a new one of the same kind barely moves the score and stays
+                # out of "fix these first". It is tagged, not hidden, so it can be reviewed.
+                if fp_patterns and (f.get("source"), fp_shape(f.get("title"))) in fp_patterns:
+                    conf = min(conf, 0.15)
+                    f["_fp"] = True
+                    fp_hits.append(f)
                 key = f.get("cve_id") or f["id"]
                 # Keep the worst severity per CVE/finding, and with it the confidence of
                 # the row that set it (ties break toward the more sure row).
@@ -1850,10 +1886,26 @@ class Pipeline:
             if any(host.get(k) != v for k, v in values.items()):
                 updates[ip] = values
         self._upsert_hosts(updates)
-        # The scan's headline: the few findings most worth acting on, worst first.
-        worth = [f for f in ranked if SEVERITY_RANK.get(f.get("severity") or "Info", 0) >= SEVERITY_RANK["Medium"]
-                 or f.get("verification") == "confirmed" or "kev" in (f.get("tags") or [])]
+        self._mark_recurring_fp(fp_hits)
+        # The scan's headline: the few findings most worth acting on, worst first. A shape the
+        # team already dismissed as a false positive is never one of them.
+        worth = [f for f in ranked if not f.get("_fp")
+                 and (SEVERITY_RANK.get(f.get("severity") or "Info", 0) >= SEVERITY_RANK["Medium"]
+                      or f.get("verification") == "confirmed" or "kev" in (f.get("tags") or []))]
         self.top_findings = sorted(worth, key=finding_rank, reverse=True)[:3]
+
+    def _mark_recurring_fp(self, hits: list[dict]) -> None:
+        """Tag open findings whose shape the team dismissed as a false positive before, so the
+        UI can show 'matches one your team marked false positive' and the demotion is visible.
+        Only rows missing the tag are written, so a steady scan makes no writes."""
+        fresh = [f for f in hits if "recurring-fp" not in (f.get("tags") or [])]
+        if not fresh:
+            return
+        for f in fresh:
+            self.db.update("findings", {"id": f"eq.{f['id']}"},
+                           {"tags": sorted(set((f.get("tags") or []) + ["recurring-fp"]))})
+        self.log.add("fp_learning", f"Demoted {number(len(hits), 'finding')} matching a pattern your team "
+                     "marked a false positive — kept out of the top risks and scored low.", "info")
 
     def _top_risks_line(self) -> str:
         """A one-line 'worst first' summary of self.top_findings, or '' when there is

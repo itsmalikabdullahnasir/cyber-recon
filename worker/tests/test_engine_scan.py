@@ -166,6 +166,17 @@ def test_cve_confidence_promotes_actively_exploited_matches():
     assert cve_confidence(False)[0] == "Low"                             # no EPSS -> noise pile
 
 
+def test_fp_shape_folds_findings_that_differ_only_by_path_or_version():
+    from app.pipeline import fp_shape
+    # The varying path/version/quoted bits drop out, so near-identical findings share a shape.
+    assert fp_shape("nikto: header missing on /old/page") == fp_shape("nikto: header missing on /brand/new")
+    assert fp_shape("PHP 8.0.30 has known CVEs") == fp_shape("PHP 7.4.1 has known CVEs")
+    assert fp_shape("Secret found in 'config.old.js'") == fp_shape("Secret found in 'main.1a2b.js'")
+    # Genuinely different findings keep different shapes.
+    assert fp_shape("Open redirect on /go") != fp_shape("Admin panel on /go")
+    assert fp_shape("") == ""
+
+
 @pytest.mark.parametrize("module", ["ctlogs", "dns_zone", "crawler", "service_exposure", "change_monitor", "validator"])
 def test_a_module_that_is_not_installed_fails_its_own_stage(fake_tools, monkeypatch, module):
     real = pipeline.importlib.import_module
