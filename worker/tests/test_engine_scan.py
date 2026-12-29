@@ -510,6 +510,32 @@ def test_confidence_weighting_and_the_ranked_top_risks(monkeypatch, tmp_path):
     assert "Exposed .env" in line and "confirmed" in line
 
 
+def test_trend_reads_risk_movement_from_the_change_events():
+    ev = lambda kind, sev="Info", title="x": {"kind": kind, "severity": sev, "asset_key": title}  # noqa: E731
+    t = events.trend([
+        ev("finding_new", "Critical", "Exposed secret next to a reachable admin surface"),
+        ev("finding_new", "High"),
+        ev("finding_reopened", "Medium"),
+        ev("finding_not_seen", "High"),   # a High was fixed
+        ev("port_opened", "Low"),
+        ev("tech_changed", "Info"),       # neutral -- neither raises nor lowers risk
+    ])
+    # up: 30 + 18 + 8 + 3 = 59 ; down: 18 ; net +41
+    assert t["delta"] == 30 + 18 + 8 + 3 - 18 and t["direction"] == "up"
+    assert t["new_total"] == 3 and t["new_critical"] == 1 and t["new_high"] == 1 and t["fixed"] == 1
+    assert t["headline_severity"] == "Critical" and "Exposed secret" in t["headline"]
+
+
+def test_trend_turns_down_when_more_is_fixed_than_found():
+    ev = lambda kind, sev: {"kind": kind, "severity": sev, "asset_key": "t"}  # noqa: E731
+    t = events.trend([ev("finding_not_seen", "Critical"), ev("finding_not_seen", "High"), ev("finding_new", "Low")])
+    assert t["delta"] == 3 - (30 + 18) and t["direction"] == "down" and t["fixed"] == 2 and t["new_total"] == 1
+
+
+def test_trend_is_steady_without_risk_events():
+    assert events.trend([{"kind": "tech_changed", "severity": "Info"}])["direction"] == "steady"
+
+
 def test_the_first_scan_is_a_baseline_and_the_next_one_reports_changes(fake_tools, monkeypatch):
     db = FakeDB()
     finding = {"title": "No CSP", "severity": "Low", "evidence": "e", "key": "csp"}
@@ -525,6 +551,10 @@ def test_the_first_scan_is_a_baseline_and_the_next_one_reports_changes(fake_tool
     assert second["diff"]["baseline"] is False and {"finding_not_seen", "subdomain_new"} <= kinds
     row = next(f for f in db.tables["findings"] if f["title"] == "No CSP")
     assert row["not_seen_count"] == 1 and row["status"] == "New"
+    # The risk trajectory is read from the change events: a Low finding went away and
+    # nothing new arrived, so risk ticks down.
+    assert second["diff"]["trend"]["direction"] == "down" and second["diff"]["trend"]["fixed"] == 1
+    assert second["diff"]["trend"]["new_total"] == 0
 
     # Third scan: the check itself breaks. That is no evidence that the problem is gone.
     monkeypatch.setattr(web_headers, "check", raiser(RuntimeError("boom")))

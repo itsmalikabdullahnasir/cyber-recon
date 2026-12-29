@@ -13,6 +13,39 @@ log = logging.getLogger(__name__)
 MAX_EVENTS = 500  # per scan; the counts in scans.diff are always complete
 OPEN = ("New", "Confirmed", "Reported")
 
+_RANK = {"Info": 0, "Low": 1, "Medium": 2, "High": 3, "Critical": 4}
+# How much each change moves a target's risk, by the severity carried on the event.
+_MOVE = {"Info": 1, "Low": 3, "Medium": 8, "High": 18, "Critical": 30}
+# Kinds that raise risk versus lower it. Others (tech/cert/subdomain) are neutral here.
+_RISK_UP = {"finding_new", "finding_reopened", "port_opened", "host_new"}
+_RISK_DOWN = {"finding_not_seen", "port_closed"}
+
+
+def trend(events: list[dict]) -> dict:
+    """How this scan moved the target's risk since the last one, read straight from the
+    change events: new or reopened findings and newly open ports push risk up, findings no
+    longer seen and closed ports pull it down, each weighted by its severity. Returns the
+    net delta, a direction, and the headline drivers -- enough for a one-line
+    "risk up 18 since last week, and here is what caused it". No previous-scan snapshot is
+    needed: the events ARE the delta."""
+    up = [e for e in events if e.get("kind") in _RISK_UP]
+    down = [e for e in events if e.get("kind") in _RISK_DOWN]
+    delta = (sum(_MOVE.get(e.get("severity") or "Info", 1) for e in up)
+             - sum(_MOVE.get(e.get("severity") or "Info", 1) for e in down))
+    new = [e for e in events if e.get("kind") in ("finding_new", "finding_reopened")]
+    by_sev = Counter(e.get("severity") for e in new)
+    worst = max(new, key=lambda e: _RANK.get(e.get("severity") or "Info", 0), default=None)
+    return {
+        "delta": delta,
+        "direction": "up" if delta > 0 else "down" if delta < 0 else "steady",
+        "new_total": len(new),
+        "new_critical": by_sev.get("Critical", 0),
+        "new_high": by_sev.get("High", 0),
+        "fixed": sum(1 for e in events if e.get("kind") == "finding_not_seen"),
+        "headline": (worst.get("asset_key") or "") if worst else "",
+        "headline_severity": (worst.get("severity") or "") if worst else "",
+    }
+
 
 def is_baseline(db, scan: dict) -> bool:
     """The first finished scan of an input has nothing to compare with."""

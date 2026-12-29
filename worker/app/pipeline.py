@@ -257,6 +257,7 @@ class Pipeline:
         self.findings_new = self.findings_updated = self.findings_reopened = 0
         self.findings_critical_high = 0  # new High/Critical this scan, for alerts
         self.top_findings: list[dict] = []  # the scan's "fix these first", set by _score_hosts
+        self.trend: dict | None = None  # risk movement since the last scan, set by _do_change_monitor
         self.baseline = False
         self.diff: dict | None = None
 
@@ -531,6 +532,9 @@ class Pipeline:
         top = self._top_risks_line()
         if top:
             self.log.add("scan_top_risks", f"Fix these first — {top}", "info")
+        trend = self._trend_line()
+        if trend:
+            self.log.add("scan_trend", trend, "warning" if (self.trend or {}).get("direction") == "up" else "info")
         self.log.add("scan_done", f"Scan finished in {self._took()}: {number(len(self.subs), 'name')}, {number(live, 'live server')}, "
                      f"{number(self.findings_new, 'new finding')}, {self.findings_updated} seen again."
                      + (f" Checks: {states['done']} done, {', '.join(words)}." if words else f" All {states['done']} checks are done."),
@@ -541,6 +545,8 @@ class Pipeline:
             summary += f" · {self.findings_reopened} fixed finding(s) seen again and reopened"
         if failed := self._failed():
             summary += f" · {failed} check(s) failed"
+        if trend:
+            summary += f"\n{trend}"
         if top:
             summary += f"\nTop risks — {top}"
         # A monitor reports only when something changed.
@@ -554,6 +560,7 @@ class Pipeline:
                 f"\U0001f6a8 **{self.scan['input']}**: {self.findings_critical_high} new high/critical "
                 f"finding(s), {self.findings_new} new total, {live} live host(s)."
                 + (f" {self.findings_reopened} fixed finding(s) reopened." if self.findings_reopened else "")
+                + (f"\n{trend}" if trend else "")
                 + (f"\n**Fix first:** {top}" if top else ""))
 
     def _end_failed(self, error: str) -> None:
@@ -1703,6 +1710,11 @@ class Pipeline:
             missed = events.not_seen(self._open_findings(), set(self.saved), self.covered)
             found += events.mark_not_seen(self.db, missed)
         self.diff = events.record(self.db, self.scan, found, self.baseline)
+        if not self.baseline:
+            # Read the risk trajectory straight from this scan's change events and keep it
+            # on the diff, so the scan knows not just what changed but which way risk moved.
+            self.trend = events.trend(found)
+            self.diff["trend"] = self.trend
         self.stage(m.id, "done", changes=0 if self.baseline else len(found),
                    detail="first scan: this is what later scans are compared with" if self.baseline else None)
 
@@ -1806,6 +1818,32 @@ class Pipeline:
                 label += f" [{reason}]"
             parts.append(label)
         return " · ".join(parts)
+
+    def _trend_line(self) -> str:
+        """One line on which way the target's risk moved since the last scan and why, or ''
+        on a baseline or a scan that changed nothing. Reads self.trend (set from the change
+        events), so it adds no queries."""
+        t = self.trend
+        if not t or not (t["delta"] or t["new_total"] or t["fixed"]):
+            return ""
+        arrow = {"up": "\u2191", "down": "\u2193", "steady": "\u2192"}[t["direction"]]
+        sign = "+" if t["delta"] > 0 else ""
+        drivers = []
+        if t["new_critical"]:
+            drivers.append(number(t["new_critical"], "new critical"))
+        if t["new_high"]:
+            drivers.append(number(t["new_high"], "new high"))
+        lower = t["new_total"] - t["new_critical"] - t["new_high"]
+        if lower > 0:
+            drivers.append(f"{lower} new lower")
+        if t["fixed"]:
+            drivers.append(f"{t['fixed']} fixed")
+        line = f"Risk {arrow} {sign}{t['delta']} since the last scan"
+        if drivers:
+            line += " (" + ", ".join(drivers) + ")"
+        if t["headline"]:
+            line += f" — led by {t['headline_severity']}: {clean(t['headline']).rstrip('.')}"
+        return line
 
     # -- DB writes ---------------------------------------------------------------
     def _load_known(self, table: str, column: str, values: Iterable[str], into: dict[str, dict]) -> None:
