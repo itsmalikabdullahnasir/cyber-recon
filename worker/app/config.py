@@ -114,6 +114,9 @@ class Settings:
     enable_graphql_cop: bool = field(default_factory=lambda: _bool("ENABLE_GRAPHQL_COP", True))  # only fires on a GraphQL/API stack
     # Fold the same CVE found by several tools into one finding (nuclei proof + version guess).
     correlate_findings: bool = field(default_factory=lambda: _bool("CORRELATE_FINDINGS", True))
+    # Reason over the findings: synthesize "chain" findings for combinations that together
+    # mean more than their parts (exposed secret + reachable admin surface, etc.).
+    chain_insights: bool = field(default_factory=lambda: _bool("CHAIN_INSIGHTS", True))
     # Run the HTTP modules (dir-brute, nuclei, ...) against CDN-fronted hosts too. Normally
     # off: those requests hit the CDN edge, not the origin, so they are noisy and mostly
     # blocked. Turn on only for sites you own/authorize; WAF-pacing keeps the dir-brute

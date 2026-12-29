@@ -636,6 +636,27 @@ def test_the_same_exposed_path_from_two_tools_becomes_one_finding(monkeypatch, t
     assert len(p.db.tables["findings"]) == 3
 
 
+def test_chain_insight_fuses_a_secret_and_an_admin_surface(monkeypatch, tmp_path):
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p._upsert_hosts({"9.9.9.9": {"status": "Live"}})
+    sec = p._row({"title": "Exposed .env", "severity": "High", "affected_url": "https://x/.env",
+                  "ip": "9.9.9.9", "verification": "confirmed"}, "exposure", "content", "9.9.9.9", "https://x/.env")
+    adm = p._row({"title": "Admin login panel", "severity": "Medium", "affected_url": "https://x/admin",
+                  "ip": "9.9.9.9"}, "feroxbuster", "content", "9.9.9.9", "https://x/admin")
+    p._save_findings([sec, adm])
+    p._insights()
+    chains = [r for r in p.db.tables["findings"] if r["source"] == "insight"]
+    assert len(chains) == 1
+    assert chains[0]["dedupe_key"].endswith("chain:secret-and-admin") and chains[0]["severity"] == "Critical"
+    assert "Exposed .env" in chains[0]["evidence"] and "Admin login panel" in chains[0]["evidence"]
+    # The synthesized chain then leads the scan's "fix first" list.
+    p._score_hosts()
+    assert p.top_findings and p.top_findings[0]["source"] == "insight"
+    # Reasoning again does not stack a second chain: its own findings are skipped and the key is stable.
+    p._insights()
+    assert len([r for r in p.db.tables["findings"] if r["source"] == "insight"]) == 1
+
+
 def test_nikto_rows_are_clustered_into_capped_rollups(monkeypatch, tmp_path):
     p = _bare_pipeline(monkeypatch, tmp_path)
     url = "https://a.example"

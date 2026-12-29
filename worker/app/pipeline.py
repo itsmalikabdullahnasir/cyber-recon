@@ -28,7 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import cve_db, events, proc
+from . import cve_db, events, insights, proc
 from .config import get_settings
 from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
@@ -626,6 +626,7 @@ class Pipeline:
         self._run_batch(["api_fuzz"])  # builds on every address the others found
         self._add_found_names()
         self._run_batch(["validator"])
+        self._guarded("insights", self._insights)
         self._guarded("scoring", self._score_hosts)
         self._run_batch(["change_monitor"])
 
@@ -1716,6 +1717,31 @@ class Pipeline:
                     "id,title,severity,status,source,affected_url,dedupe_key,not_seen_count"):
                 rows[row["id"]] = row
         return list(rows.values())
+
+    def _insights(self) -> None:
+        """Reason over this scan's findings: recognize combinations that together mean
+        more than their parts (insights.chains) and save each as one synthesized 'chain'
+        finding. Runs before scoring so a chain can lead the 'fix first' list. Its own
+        earlier findings are left out, so chains never feed on themselves."""
+        if not self.s.chain_insights:
+            return
+        mine = {h["id"]: ip for ip, h in self.hosts.items() if h.get("scan_id") == self.scan_id}
+        if not mine:
+            return
+        ids, by_host = list(mine), defaultdict(list)
+        for i in range(0, len(ids), 50):
+            for f in self.db.select_all("findings", {"host_id": f"in.({','.join(ids[i:i + 50])})"},
+                                        "id,host_id,severity,source,tags,verification,title,affected_url,cve_id,status"):
+                if f.get("status") not in CLOSED and f.get("verification") != "not_confirmed" and f.get("source") != "insight":
+                    by_host[f["host_id"]].append(f)
+        rows = []
+        for host_id, ip in mine.items():
+            for chain in insights.chains(by_host[host_id]):
+                rows.append(self._row(chain, "insight", "chain", ip, chain.get("affected_url") or ip))
+        if rows:
+            self._save_findings(rows)
+            self.log.add("insight_chains", "Risk patterns across your findings — "
+                         + "; ".join(sorted({r["title"] for r in rows}))[:400], "warning")
 
     def _score_hosts(self) -> None:
         """Set a 0-100 risk score on each host this scan touched. Only open findings
