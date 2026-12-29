@@ -71,15 +71,19 @@ def app_severity(value: str | None) -> str:
     return SEVERITY_MAP.get(str(value or "").lower(), "Info")
 
 
-def cve_confidence(in_kev: bool) -> tuple[str, list[str]]:
+def cve_confidence(in_kev: bool, epss: float | None = None) -> tuple[str, list[str]]:
     """Triage priority + tags for a version-based CVE match.
 
     These matches come from a product+version string, not an exploit, so most
     are noise. CISA's Known Exploited list is the signal worth surfacing, so KEV
     hits are pushed to the top of triage and the rest are marked low/unconfirmed.
+    EPSS rescues the exception: a match CISA has not listed but that EPSS says is
+    actively exploited in the wild is worth a look, not the noise pile.
     """
     if in_kev:
         return "Critical", ["cve", "auto", "kev", "known-exploited"]
+    if epss is not None and epss >= cve_db.EPSS_HIGH:
+        return "High", ["cve", "auto", "unconfirmed", "epss-high"]
     return "Low", ["cve", "auto", "unconfirmed"]
 
 
@@ -1361,13 +1365,15 @@ class Pipeline:
                 for c in cves:
                     if c["id"] not in kev:
                         continue
-                    priority, tags = cve_confidence(True)
+                    priority, tags = cve_confidence(True, c.get("epss"))
+                    epss_note = (f"\n\nEPSS: {round(c['epss'] * 100)}% chance of exploitation in the next 30 days."
+                                 if c.get("epss") else "")
                     rows.append(self._row({
                         "title": f"\U0001f525 KEV {c['id']}: {label} {version}", "key": f"{c['id']}:{product}",
                         "severity": app_severity(c["severity"]), "cvss": c["cvss"], "cwe": c["cwe"], "cve_id": c["id"],
                         "evidence": (f"{c['summary']}\n\nMatched {label} {version} on {where}.\n\n⚠ CISA KEV: this CVE is on the "
                                      "Known Exploited Vulnerabilities catalog: attackers use it in the wild. "
-                                     "Prioritize confirming and patching."),
+                                     f"Prioritize confirming and patching.{epss_note}"),
                         "remediation": (f"Upgrade {label} beyond the affected range. https://nvd.nist.gov/vuln/detail/{c['id']}"
                                         "\nCISA KEV: https://www.cisa.gov/known-exploited-vulnerabilities-catalog"),
                         "ip": ip, "tags": tags, "finding_priority": priority,
@@ -1375,19 +1381,29 @@ class Pipeline:
                 rest = [c for c in cves if c["id"] not in kev]
                 if not rest:
                     continue
-                priority, tags = cve_confidence(False)
+                # rest is already ranked EPSS-first by lookup(), so rest[0] is the most-exploited.
+                top_epss = max((c.get("epss") or 0 for c in rest), default=0)
+                priority, tags = cve_confidence(False, top_epss)
+                hot = top_epss >= cve_db.EPSS_HIGH
                 worst = max((app_severity(c["severity"]) for c in rest), key=SEVERITY_RANK.get)
                 shown = rest[: self.s.cve_max_per_product]
-                lines = "\n".join(f"- {c['id']} ({c['severity'] or 'no rating'}, score {c['cvss'] or 'unknown'}): {(c['summary'] or '')[:160]}"
-                                  for c in shown)
+                lines = "\n".join(
+                    f"- {c['id']} ({c['severity'] or 'no rating'}, score {c['cvss'] or 'unknown'}"
+                    + (f", EPSS {round((c['epss'] or 0) * 100)}%" if c.get("epss") else "")
+                    + f"): {(c['summary'] or '')[:160]}"
+                    for c in shown)
                 more = f"\n- and {len(rest) - len(shown)} more" if len(rest) > len(shown) else ""
+                hot_note = (f"\n\n⚠ EPSS flags {rest[0]['id']} at {round(top_epss * 100)}% chance of exploitation in the "
+                            "next 30 days — treat this as active even though it is not on CISA's KEV list."
+                            if hot else "")
                 rows.append(self._row({
                     "title": f"{label} {version} has known CVEs", "key": f"{product}:{version}",
-                    # A version number is a hint, not proof: distributions fix flaws without changing it.
-                    "severity": min(worst, "Medium", key=SEVERITY_RANK.get),
+                    # A version number is a hint, not proof: distributions fix flaws without changing it. A
+                    # high EPSS lifts the cap to High: still unconfirmed, but worth confirming first.
+                    "severity": min(worst, "High" if hot else "Medium", key=SEVERITY_RANK.get),
                     "evidence": (f"{label} {version} on {where} is in the affected range of {len(rest)} CVE(s):\n{lines}{more}\n\n"
                                  "Version-based match only (local NVD mirror): this is not proof the host is exploitable. "
-                                 "Confirm before reporting."),
+                                 f"Confirm before reporting.{hot_note}"),
                     "remediation": f"Upgrade {label} to a supported version, or check that the distribution already patched it.",
                     "ip": ip, "tags": tags, "finding_priority": priority,
                 }, "cve-local", "CVE", where, url))
@@ -1572,7 +1588,10 @@ class Pipeline:
             host, counted = self.hosts[ip], {}
             for f in by_host[host_id]:
                 severity = f.get("severity") or "Info"
-                if f.get("source") == "cve-local" and "kev" not in (f.get("tags") or []):
+                tags = f.get("tags") or []
+                # An unconfirmed version match counts for little -- unless CISA (kev) or
+                # EPSS (epss-high) says the flaw is actually being exploited in the wild.
+                if f.get("source") == "cve-local" and "kev" not in tags and "epss-high" not in tags:
                     severity = min(severity, "Low", key=SEVERITY_RANK.get)
                 key = f.get("cve_id") or f["id"]
                 counted[key] = max(severity, counted.get(key, "Info"), key=SEVERITY_RANK.get)

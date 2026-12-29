@@ -156,6 +156,16 @@ def test_module_lists_are_checked_and_completed():
     assert all(MODULES_BY_ID[m].tier == "active" for m in ("dns_zone", "crawler", "validator", "ipv6", "cloud_storage"))
 
 
+def test_cve_confidence_promotes_actively_exploited_matches():
+    from app import cve_db
+    from app.pipeline import cve_confidence
+    assert cve_confidence(True)[0] == "Critical"                         # KEV is always top
+    prio, tags = cve_confidence(False, cve_db.EPSS_HIGH + 0.1)
+    assert prio == "High" and "epss-high" in tags                        # EPSS says it is exploited
+    assert cve_confidence(False, 0.001)[0] == "Low"                      # low EPSS -> noise pile
+    assert cve_confidence(False)[0] == "Low"                             # no EPSS -> noise pile
+
+
 @pytest.mark.parametrize("module", ["ctlogs", "dns_zone", "crawler", "service_exposure", "change_monitor", "validator"])
 def test_a_module_that_is_not_installed_fails_its_own_stage(fake_tools, monkeypatch, module):
     real = pipeline.importlib.import_module

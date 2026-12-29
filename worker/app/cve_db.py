@@ -18,6 +18,7 @@ import re
 import sqlite3
 import sys
 import time
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -45,10 +46,18 @@ create index if not exists cpe_match_product on cpe_match(product, vendor);
 create index if not exists cpe_match_cve on cpe_match(cve_id);
 create table if not exists meta (k text primary key, v text);
 create table if not exists kev (cve_id text primary key);
+create table if not exists epss (cve_id text primary key, score real, percentile real);
 """
 
 # CISA Known Exploited Vulnerabilities — CVEs seen used in real attacks. Free, no key.
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+# EPSS — FIRST.org's daily estimate of the probability a CVE is exploited in the wild
+# over the next 30 days (0..1). It ranks the "known version, unconfirmed" matches by
+# real-world risk, so a high-CVSS flaw nobody exploits stops drowning the ones they do.
+EPSS_URL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+# A score at or above this is "actually being exploited a lot" (~top 1-2% of all CVEs).
+EPSS_HIGH = 0.10
 
 # httpx tech / nmap product names -> (NVD vendor or None, NVD product)
 ALIASES: dict[str, tuple[str | None, str]] = {
@@ -238,10 +247,13 @@ def lookup(conn: sqlite3.Connection, product: str, version: str, vendor: str | N
     for i in range(0, len(wanted), 500):
         chunk = wanted[i:i + 500]
         cves += conn.execute(f"select * from cves where id in ({','.join('?' * len(chunk))})", chunk).fetchall()
-    # The limit comes after the sort: a known-exploited CVE must never be cut
-    # because ten others have a higher score.
-    cves.sort(key=lambda c: (c["id"] in kev, c["cvss"] or 0, c["id"]), reverse=True)
-    return [dict(c) for c in cves[:max(limit, sum(c["id"] in kev for c in cves))]]
+    epss = epss_for(conn, ids)
+    out = [{**dict(c), "epss": epss.get(c["id"])} for c in cves]
+    # Known-exploited first, then by real-world exploit probability (EPSS), then CVSS.
+    # The limit comes after the sort: a known-exploited CVE must never be cut because
+    # ten others rank higher.
+    out.sort(key=lambda c: (c["id"] in kev, c.get("epss") or 0, c["cvss"] or 0, c["id"]), reverse=True)
+    return out[:max(limit, sum(c["id"] in kev for c in out))]
 
 
 # What the X-AspNet-Version header can say. It names the runtime, never the release
@@ -276,6 +288,7 @@ def details(cve_id: str, path: Path | None = None) -> dict | None:
             if text not in versions:
                 versions.append(text)
         return {**dict(row), "known_exploited": cve_id in load_kev(conn),
+                "epss": epss_for(conn, [cve_id]).get(cve_id.upper()),
                 "products": [{"vendor": v, "product": p, "versions": texts[:20]} for (v, p), texts in list(products.items())[:60]]}
 
 
@@ -315,6 +328,51 @@ def load_kev(conn: sqlite3.Connection) -> set[str]:
         return {r[0] for r in conn.execute("select cve_id from kev")}
     except sqlite3.OperationalError:
         return set()  # table not created yet (old DB)
+
+
+def epss_for(conn: sqlite3.Connection, ids: Iterable[str]) -> dict[str, float]:
+    """EPSS score (0..1) for each of these CVE ids that has one."""
+    wanted = sorted({str(i).upper() for i in ids})
+    out: dict[str, float] = {}
+    try:
+        for i in range(0, len(wanted), 500):
+            chunk = wanted[i:i + 500]
+            for r in conn.execute(f"select cve_id, score from epss where cve_id in ({','.join('?' * len(chunk))})", chunk):
+                out[r["cve_id"]] = r["score"]
+    except sqlite3.OperationalError:
+        return {}  # table not created yet (old DB)
+    return out
+
+
+def sync_epss() -> int:
+    """Refresh the EPSS table from FIRST.org. Independent of the NVD mirror."""
+    import csv
+    import gzip
+    import io
+
+    conn = connect()
+    try:
+        with httpx.Client(timeout=120, follow_redirects=True) as client:
+            res = client.get(EPSS_URL)
+            res.raise_for_status()
+            text = gzip.decompress(res.content).decode("utf-8", "replace")
+        rows = []
+        for row in csv.reader(io.StringIO(text)):
+            if not row or row[0].startswith("#") or row[0] == "cve" or len(row) < 2:
+                continue  # skip the model-version comment and the header
+            try:
+                rows.append((row[0].upper(), float(row[1]), float(row[2]) if len(row) > 2 and row[2] else None))
+            except ValueError:
+                continue
+        if not rows:
+            raise RuntimeError("the EPSS feed came back empty")  # keep the old table
+        with conn:
+            conn.execute("delete from epss")
+            conn.executemany("insert or replace into epss values (?, ?, ?)", rows)
+        log.info("EPSS sync: %d scores", len(rows))
+        return len(rows)
+    finally:
+        conn.close()
 
 
 def sync_kev() -> int:
@@ -501,6 +559,7 @@ def main() -> None:
     p_sync = sub.add_parser("sync")
     p_sync.add_argument("--full", action="store_true")
     sub.add_parser("kev")
+    sub.add_parser("epss")
     p_look = sub.add_parser("lookup")
     p_look.add_argument("product")
     p_look.add_argument("version")
@@ -515,10 +574,17 @@ def main() -> None:
         except Exception as e:  # nor may a KEV problem block the CVE sync
             log.warning("KEV sync failed: %s", e)
             k = -1
+        try:
+            e_count = sync_epss()
+        except Exception as e:  # likewise an EPSS problem must not block the CVE sync
+            log.warning("EPSS sync failed: %s", e)
+            e_count = -1
         n = sync(full=args.full)
-        print(f"synced {n} CVEs, {k} known-exploited (KEV)")
+        print(f"synced {n} CVEs, {k} known-exploited (KEV), {e_count} EPSS scores")
     elif args.cmd == "kev":
         print(f"synced {sync_kev()} known-exploited CVEs")
+    elif args.cmd == "epss":
+        print(f"synced {sync_epss()} EPSS scores")
     elif args.cmd == "lookup":
         vendor, product, _ = resolve_product(args.product)
         with connect(readonly=True) as conn:

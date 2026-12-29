@@ -95,6 +95,62 @@ def test_dotnet_release_narrows_the_exploited_cves(db):
     assert cve_db.dotnet_exploited(conn, "4.0.30319", set())[1] == []
 
 
+def test_epss_for_returns_scores_for_known_cves(db):
+    conn, _ = db
+    conn.executemany("insert into epss values (?,?,?)",
+                     [("CVE-2026-100010", 0.42, 0.99), ("CVE-2026-100011", 0.01, 0.30)])
+    conn.commit()
+    scores = cve_db.epss_for(conn, ["cve-2026-100010", "CVE-2026-100011", "CVE-2026-404040"])
+    assert scores == {"CVE-2026-100010": 0.42, "CVE-2026-100011": 0.01}  # case-folded, misses skipped
+
+
+def test_lookup_ranks_by_exploit_probability(db):
+    conn, _ = db
+    affected = [{"vendor": "x", "product": "thing", "versions": [{"version": "1.0", "status": "affected"}]}]
+    cve_db._store(conn, item("CVE-2026-100012", affected))
+    cve_db._store(conn, item("CVE-2026-100013", affected))
+    conn.executemany("insert into epss values (?,?,?)",
+                     [("CVE-2026-100012", 0.02, 0.5), ("CVE-2026-100013", 0.80, 0.99)])
+    conn.commit()
+    out = cve_db.lookup(conn, "thing", "1.0", "x", kev=set())
+    assert [c["id"] for c in out] == ["CVE-2026-100013", "CVE-2026-100012"]  # higher EPSS first
+    assert out[0]["epss"] == 0.80 and out[1]["epss"] == 0.02
+
+
+def test_sync_epss_parses_the_gzipped_feed(db, monkeypatch):
+    import gzip
+    conn, path = db
+    csv = ("#model_version:v2026.06.15,score_date:2026-12-28T12:00:19Z\n"
+           "cve,epss,percentile\n"
+           "CVE-2026-100014,0.12345,0.98765\n"
+           "CVE-2026-100015,0.00010,0.11111\n")
+
+    class FakeResp:
+        content = gzip.compress(csv.encode())
+
+        def raise_for_status(self):
+            pass
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url):
+            return FakeResp()
+
+    orig_connect = cve_db.connect
+    monkeypatch.setattr(cve_db.httpx, "Client", FakeClient)
+    monkeypatch.setattr(cve_db, "connect", lambda *a, **k: orig_connect(path))
+    assert cve_db.sync_epss() == 2  # the comment and header lines are skipped
+    assert cve_db.epss_for(conn, ["CVE-2026-100014"])["CVE-2026-100014"] == 0.12345
+
+
 def test_one_cve_can_be_looked_up(db, monkeypatch, tmp_path):
     conn, path = db
     cve_db._store(conn, item("CVE-2026-142748", configurations=framework("3.5", "4.8")))
