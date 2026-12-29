@@ -731,7 +731,7 @@ class Pipeline:
             allowed = [(n, p) for n, p in hosts if self._host_allowed(n, p["ips"])]
             left_out["skipped_out_of_scope"] = len(hosts) - len(allowed)
             hosts = allowed
-            if not m.behind_cdn:
+            if not m.behind_cdn and not self.s.scan_cdn:
                 hosts = [(n, p) for n, p in allowed if not p["is_cdn"]]
                 left_out["skipped_cdn"] = len(allowed) - len(hosts)
         hosts, left_out["skipped_cap"] = self._pick_hosts(hosts, self.s.max_heavy_hosts)

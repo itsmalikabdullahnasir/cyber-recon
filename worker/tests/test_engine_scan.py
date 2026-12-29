@@ -247,6 +247,21 @@ def test_the_host_cap_keeps_what_matters_and_says_what_was_left_out(monkeypatch,
     assert [n for n, _ in hosts] == ["example.com", "www.example.com", "b.example.com"] and left_out == {"skipped_cap": 1}
 
 
+def test_scan_cdn_lets_the_http_modules_reach_a_cdn_fronted_host(monkeypatch, tmp_path):
+    def prep(p):
+        p.domain = p.apex = "example.com"
+        p._host_allowed = lambda n, ips: True  # isolate the CDN gate from the scope check
+        p.probes = {"origin.example.com": {"status_code": 200, "ips": [], "is_cdn": False},
+                    "edge.example.com": {"status_code": 200, "ips": [], "is_cdn": True}}
+        return p
+    off = prep(_bare_pipeline(monkeypatch, tmp_path))  # default: a CDN-fronted host is skipped
+    hosts, left_out = off._web_hosts(MODULES_BY_ID["dirs"])
+    assert [n for n, _ in hosts] == ["origin.example.com"] and left_out.get("skipped_cdn") == 1
+    on = prep(_bare_pipeline(monkeypatch, tmp_path, scan_cdn=True))  # override: both are visited
+    hosts, left_out = on._web_hosts(MODULES_BY_ID["dirs"])
+    assert sorted(n for n, _ in hosts) == ["edge.example.com", "origin.example.com"] and "skipped_cdn" not in left_out
+
+
 def test_names_are_resolved_before_the_list_is_cut(fake_tools, monkeypatch):
     names = [f"a{i}.example.com" for i in range(20)] + ["other.example.com"]
     monkeypatch.setattr(subfinder, "run", lambda d, w: [{"name": n, "sources": ["x"]} for n in names])
