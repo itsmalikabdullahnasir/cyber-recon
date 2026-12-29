@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { describe, KINDS } from "@/components/changes/events";
+import { RiskTrendBadge } from "@/components/changes/RiskTrendBadge";
 import { FindingDetail } from "@/components/findings/FindingDetail";
 import { titleOf, TrustBadges, useTeamMembers } from "@/components/findings/parts";
 import type { FindingRow } from "@/components/findings/types";
@@ -28,6 +29,8 @@ export function Overview({ target, data, onOpen }: { target: Target; data: Overv
   const { stats, names, scans, screenshots, events } = data;
   const open = Math.max(0, (stats?.findings ?? 0) - (stats?.resolved ?? 0));
   const risk = stats?.risk_score ?? 0;
+  // The latest finished scan that compared itself with a previous one carries the trend.
+  const trend = scans.find((scan) => scan.status === "done" && scan.diff?.trend)?.diff?.trend ?? null;
   return (
     <div className="flex flex-col gap-4">
       <Attention data={data} onOpen={onOpen} />
@@ -35,6 +38,7 @@ export function Overview({ target, data, onOpen }: { target: Target; data: Overv
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader icon="compare" title="What changed" action={events.length > 0 && <button type="button" onClick={() => onOpen("changes")} className="btn btn-sm min-h-10">All changes</button>} />
+          {trend && <div className="mt-3 rounded-xl border border-border bg-tint/40 px-3 py-2"><RiskTrendBadge trend={trend} /></div>}
           {events.length ? (
             <ul className="mt-3 divide-y divide-border">
               {events.map((event) => (

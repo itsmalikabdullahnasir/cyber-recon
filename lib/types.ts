@@ -229,6 +229,18 @@ export interface EngagementGroupMember {
 
 export type ScanStatus = "queued" | "running" | "done" | "failed";
 
+/** The risk trajectory of a scan versus the one before it (worker: events.trend). */
+export interface RiskTrend {
+  delta: number;
+  direction: "up" | "down" | "steady";
+  new_total: number;
+  new_critical: number;
+  new_high: number;
+  fixed: number;
+  headline: string;
+  headline_severity: string;
+}
+
 export interface Scan {
   id: string;
   target_id: string;
@@ -257,7 +269,12 @@ export interface Scan {
   findings_updated?: number;
   findings_resolved?: number;
   failed_stages?: number;
-  diff?: { baseline?: boolean; counts?: Partial<Record<AssetEventKind, number>> } | null;
+  diff?: {
+    baseline?: boolean;
+    counts?: Partial<Record<AssetEventKind, number>>;
+    /** How risk moved since the previous scan, read from this scan's change events. */
+    trend?: RiskTrend;
+  } | null;
   schedule_id?: string | null;
   run_after?: string | null;
   // Pipeline Builder (both nullable; a scan with no pipeline runs the fixed sequence).
