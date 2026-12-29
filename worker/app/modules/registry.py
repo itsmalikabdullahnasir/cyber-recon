@@ -446,6 +446,24 @@ MODULES: list[ModuleDef] = [
         finding_type="web",
     ),
     ModuleDef(
+        id="default_creds",
+        name="Default Logins",
+        description="Tries a short list of well-known default logins (admin/admin and the like) against "
+                    "admin panels and services found on the target. It actually signs in, so it is off "
+                    "by default; add it only on systems you may actively test.",
+        category="Vulnerability Assessment",
+        tier=ACTIVE,
+        optional_dependencies=["nmap", "service_exposure", "crawler", "dirs", "well_known"],
+        inputs=["ports", "endpoints"],
+        outputs=["findings"],
+        enabled_by_default=False,
+        enable_setting="enable_default_creds",
+        per="scan",
+        entry="run",
+        source="default-creds",
+        finding_type="network",
+    ),
+    ModuleDef(
         id="graphql_cop",
         name="GraphQL Security",
         description="Checks a GraphQL API for introspection left on, field suggestions, "
@@ -620,7 +638,7 @@ BUILTIN_PROFILES: dict[str, dict] = {
     "basic_full": {
         "name": "Full test",
         "description": "The passive scan plus active checks on authorized hosts: ports, hidden folders, known flaws, exposed files and APIs.",
-        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto", "wapiti")]),
+        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto", "wapiti", "default_creds")]),
         "builtin": True,
     },
     "full_all": {

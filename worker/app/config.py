@@ -111,6 +111,8 @@ class Settings:
     enable_nikto: bool = field(default_factory=lambda: _bool("ENABLE_NIKTO", False))  # noisy/slow: off by default
     enable_wpscan: bool = field(default_factory=lambda: _bool("ENABLE_WPSCAN", True))  # only fires where WordPress is detected
     enable_wapiti: bool = field(default_factory=lambda: _bool("ENABLE_WAPITI", False))  # active form-fuzzer: opt-in, like nikto
+    enable_default_creds: bool = field(default_factory=lambda: _bool("ENABLE_DEFAULT_CREDS", False))  # tries default logins: intrusive, opt-in
+    default_creds_web_max: int = field(default_factory=lambda: _int("DEFAULT_CREDS_WEB_MAX", 5))  # max cred pairs per web admin panel
     enable_graphql_cop: bool = field(default_factory=lambda: _bool("ENABLE_GRAPHQL_COP", True))  # only fires on a GraphQL/API stack
     # Fold the same CVE found by several tools into one finding (nuclei proof + version guess).
     correlate_findings: bool = field(default_factory=lambda: _bool("CORRELATE_FINDINGS", True))
