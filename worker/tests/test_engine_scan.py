@@ -536,6 +536,22 @@ def test_trend_is_steady_without_risk_events():
     assert events.trend([{"kind": "tech_changed", "severity": "Info"}])["direction"] == "steady"
 
 
+def test_trend_does_not_count_findings_from_checks_the_last_scan_skipped():
+    # A new finding from a check the previous scan did NOT run is "newly covered" (we looked
+    # deeper), not the target getting worse: it stays out of the delta and is reported apart.
+    def ev(sev, source):
+        return {"kind": "finding_new", "severity": sev, "asset_key": f"{source} issue", "after": {"source": source}}
+    evs = [ev("High", "web-headers"), ev("Critical", "tls"), ev("Medium", "nikto")]
+    comparable = {"web-headers", "cve-local"}   # tls and nikto did not run last time
+    t = events.trend(evs, comparable=comparable)
+    assert t["new_total"] == 1 and t["new_high"] == 1 and t["new_critical"] == 0
+    assert t["new_discovered"] == 2 and t["delta"] == 18 and t["direction"] == "up"
+    assert "web-headers" in t["headline"]  # the headline comes from a comparable finding
+    # Without the baseline module set, every new finding counts (old behaviour).
+    t2 = events.trend(evs)
+    assert t2["new_total"] == 3 and t2["new_discovered"] == 0 and t2["delta"] == 18 + 30 + 8
+
+
 def test_the_first_scan_is_a_baseline_and_the_next_one_reports_changes(fake_tools, monkeypatch):
     db = FakeDB()
     finding = {"title": "No CSP", "severity": "Low", "evidence": "e", "key": "csp"}

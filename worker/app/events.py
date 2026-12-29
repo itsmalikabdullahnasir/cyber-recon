@@ -21,18 +21,33 @@ _RISK_UP = {"finding_new", "finding_reopened", "port_opened", "host_new"}
 _RISK_DOWN = {"finding_not_seen", "port_closed"}
 
 
-def trend(events: list[dict]) -> dict:
+def _source(e: dict) -> str | None:
+    return (e.get("after") or {}).get("source")
+
+
+def trend(events: list[dict], comparable: set[str] | None = None) -> dict:
     """How this scan moved the target's risk since the last one, read straight from the
     change events: new or reopened findings and newly open ports push risk up, findings no
     longer seen and closed ports pull it down, each weighted by its severity. Returns the
     net delta, a direction, and the headline drivers -- enough for a one-line
     "risk up 18 since last week, and here is what caused it". No previous-scan snapshot is
-    needed: the events ARE the delta."""
-    up = [e for e in events if e.get("kind") in _RISK_UP]
+    needed: the events ARE the delta.
+
+    comparable, when given, is the set of finding sources that ALSO ran in the previous
+    scan. A new finding from a check the last scan did NOT run was discovered by deeper
+    coverage, not newly introduced -- so it is reported apart (new_discovered) and kept OUT
+    of the delta: running a deeper scan must not read as the target getting worse. With
+    comparable None (the baseline's module set is unknown) every new finding counts, as
+    before."""
+    def discovered(e: dict) -> bool:  # a new finding from a check the last scan skipped
+        return e.get("kind") == "finding_new" and comparable is not None and _source(e) not in comparable
+
+    up = [e for e in events if e.get("kind") in _RISK_UP and not discovered(e)]
     down = [e for e in events if e.get("kind") in _RISK_DOWN]
     delta = (sum(_MOVE.get(e.get("severity") or "Info", 1) for e in up)
              - sum(_MOVE.get(e.get("severity") or "Info", 1) for e in down))
-    new = [e for e in events if e.get("kind") in ("finding_new", "finding_reopened")]
+    new = [e for e in events if e.get("kind") == "finding_reopened"
+           or (e.get("kind") == "finding_new" and not discovered(e))]
     by_sev = Counter(e.get("severity") for e in new)
     worst = max(new, key=lambda e: _RANK.get(e.get("severity") or "Info", 0), default=None)
     return {
@@ -42,6 +57,7 @@ def trend(events: list[dict]) -> dict:
         "new_critical": by_sev.get("Critical", 0),
         "new_high": by_sev.get("High", 0),
         "fixed": sum(1 for e in events if e.get("kind") == "finding_not_seen"),
+        "new_discovered": sum(1 for e in events if discovered(e)),
         "headline": (worst.get("asset_key") or "") if worst else "",
         "headline_severity": (worst.get("severity") or "") if worst else "",
     }

@@ -16,6 +16,7 @@ export function RiskTrendBadge({ trend }: { trend: RiskTrend }) {
   const lower = trend.new_total - trend.new_critical - trend.new_high;
   if (lower > 0) drivers.push(`${lower} new lower`);
   if (trend.fixed) drivers.push(`${trend.fixed} fixed`);
+  if (trend.new_discovered) drivers.push(`${trend.new_discovered} newly covered`);
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px]">
       <span className={`font-medium ${look.cls}`}>

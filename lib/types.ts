@@ -237,6 +237,8 @@ export interface RiskTrend {
   new_critical: number;
   new_high: number;
   fixed: number;
+  /** New findings from checks the previous scan did not run: deeper coverage, not a change. */
+  new_discovered?: number;
   headline: string;
   headline_severity: string;
 }

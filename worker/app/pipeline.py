@@ -1718,10 +1718,27 @@ class Pipeline:
         if not self.baseline:
             # Read the risk trajectory straight from this scan's change events and keep it
             # on the diff, so the scan knows not just what changed but which way risk moved.
-            self.trend = events.trend(found)
+            # Only count findings from checks the LAST scan also ran, so looking deeper this
+            # time is not misread as the target getting worse.
+            self.trend = events.trend(found, comparable=self._baseline_sources() or None)
             self.diff["trend"] = self.trend
         self.stage(m.id, "done", changes=0 if self.baseline else len(found),
                    detail="first scan: this is what later scans are compared with" if self.baseline else None)
+
+    def _baseline_sources(self) -> set[str]:
+        """The finding-sources the previous finished scan of this input actually ran, read
+        from its stored stages. The trend compares only checks both scans performed, so a
+        deeper scan this time does not read as risk rising. Empty when it cannot be worked
+        out (no prior scan, or no stage record), which tells trend() to count every finding."""
+        prev = self.db.select("scans", {
+            "target_id": f"eq.{self.target_id}", "input": f"eq.{self.scan['input']}", "status": "eq.done",
+            "id": f"neq.{self.scan_id}", "order": "created_at.desc", "limit": "1"}, "stages")
+        stages = (prev[0].get("stages") if prev else None) or {}
+        out: set[str] = set()
+        for mid, st in stages.items():
+            if isinstance(st, dict) and st.get("status") == "done" and mid in MODULES_BY_ID:
+                out.add(MODULES_BY_ID[mid].source or mid)
+        return out
 
     def _open_findings(self) -> list[dict]:
         """Open findings of the checks that finished, at the places they looked at."""
@@ -1829,10 +1846,10 @@ class Pipeline:
         on a baseline or a scan that changed nothing. Reads self.trend (set from the change
         events), so it adds no queries."""
         t = self.trend
-        if not t or not (t["delta"] or t["new_total"] or t["fixed"]):
+        if not t or not (t["delta"] or t["new_total"] or t["fixed"] or t.get("new_discovered")):
             return ""
         arrow = {"up": "\u2191", "down": "\u2193", "steady": "\u2192"}[t["direction"]]
-        sign = "+" if t["delta"] > 0 else ""
+        mag = f" {abs(t['delta'])}" if t["direction"] != "steady" else ""
         drivers = []
         if t["new_critical"]:
             drivers.append(number(t["new_critical"], "new critical"))
@@ -1843,7 +1860,9 @@ class Pipeline:
             drivers.append(f"{lower} new lower")
         if t["fixed"]:
             drivers.append(f"{t['fixed']} fixed")
-        line = f"Risk {arrow} {sign}{t['delta']} since the last scan"
+        if t.get("new_discovered"):
+            drivers.append(f"{t['new_discovered']} newly covered")  # a deeper scan, not a change
+        line = f"Risk {arrow}{mag} since the last scan"
         if drivers:
             line += " (" + ", ".join(drivers) + ")"
         if t["headline"]:
