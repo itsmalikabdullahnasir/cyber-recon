@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { LocalTime } from "@/components/LocalTime";
 import { Icon } from "@/components/ui/Icon";
-import { isKnownExploited, isOpen, isVersionMatch } from "@/lib/risk";
+import { isKnownExploited, isOpen, isVersionMatch, wasDismissedBefore } from "@/lib/risk";
 import type { Verification } from "@/lib/types";
 import type { FindingRow, TeamMember } from "@/components/findings/types";
 import { createClient } from "@/lib/supabase/client";
@@ -42,6 +42,7 @@ export function TrustBadges({ finding, always = false }: { finding: FindingRow; 
     <>
       {isKnownExploited(finding) && <span className="badge border-danger/45 bg-danger/12 text-danger" title="On the CISA list of vulnerabilities that attackers are known to use">Known exploited</span>}
       {versionMatch && <span className="badge text-muted" title="Matched only by the version number the server reports. It may already be patched.">Version match, unconfirmed</span>}
+      {wasDismissedBefore(finding) && <span className="badge text-muted" title="Matches a finding your team marked a false positive before, so it is ranked low. Review to confirm it is noise here too.">Dismissed before</span>}
       {(always || verification !== "unverified") && !(versionMatch && verification === "unverified") && <VerificationBadge value={verification} />}
     </>
   );

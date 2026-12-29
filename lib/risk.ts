@@ -16,6 +16,9 @@ export function isVersionMatch(finding: { source?: string | null; status?: strin
 /** On CISA's list of vulnerabilities that attackers are known to use. */
 export const isKnownExploited = (finding: { tags?: string[] | null }) => Boolean(finding.tags?.includes("kev"));
 
+/** Matches a shape the team marked a false positive before, so the worker ranked it low. */
+export const wasDismissedBefore = (finding: { tags?: string[] | null }) => Boolean(finding.tags?.includes("recurring-fp"));
+
 // Severity weights: higher severities dominate (Critical >> High > Medium > Low).
 export const SEV_WEIGHT: Record<string, number> = {
   Critical: 40,
