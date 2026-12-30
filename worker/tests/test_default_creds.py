@@ -83,6 +83,31 @@ def test_basic_auth_success_needs_a_basic_challenge_then_a_pass():
     assert dc.basic_succeeded(plain401, R(200)) is False
 
 
+# --- situation awareness: product detection + tailored credentials ---------
+def test_detect_product_from_body_header_url_and_tech():
+    assert dc.detect_product("<title>Grafana</title>") == "grafana"
+    assert dc.detect_product("x", {"www-authenticate": 'Basic realm="Tomcat Manager Application"'}, "/manager/html") == "tomcat"
+    assert dc.detect_product("login", {"server": "Jenkins"}, "/login") == "jenkins"
+    assert dc.detect_product("login page", None, "/pma/", tech="phpMyAdmin:5.2") == "phpmyadmin"
+    assert dc.detect_product("<title>Some Internal App</title>") is None
+
+
+def test_tailor_puts_product_creds_first_within_the_cap():
+    g = dc.tailor_creds("grafana", 5)
+    assert g[0] == ("admin", "admin") and ("admin", "prom-operator") in g and len(g) == 5
+    assert dc.tailor_creds("tomcat", 5)[0] == ("tomcat", "tomcat")   # not a generic pair
+    assert dc.tailor_creds(None, 5) == dc.WEB_CREDS[:5]
+    assert len(dc.tailor_creds("tomcat", 2)) == 2                     # cap still honoured
+
+
+def test_product_awareness_cracks_a_login_the_generic_list_would_miss():
+    # weblogic/welcome1 is a product default, NOT in the generic top-5.
+    f = scripted_fetch(("weblogic", "welcome1"))
+    assert dc.try_form_login(f, "http://h/login", dc.WEB_CREDS, 5) is None            # generic misses it
+    tailored = dc.tailor_creds("weblogic", 5)
+    assert dc.try_form_login(f, "http://h/login", tailored, len(tailored)) == ("weblogic", "welcome1")
+
+
 # --- form login with an injected fetch -------------------------------------
 def scripted_fetch(valid=("admin", "admin"), csrf="tok123"):
     def fetch(method, url, **kw):

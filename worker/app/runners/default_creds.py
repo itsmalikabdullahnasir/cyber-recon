@@ -55,6 +55,48 @@ SERVICE_CREDS: dict[str, tuple[tuple[str, str], ...]] = {
     "ftp": (("anonymous", "anonymous"), ("ftp", "ftp"), ("admin", "admin")),
 }
 
+# Situation awareness: when the scan already knows which product a panel is, its documented
+# defaults are the ones that actually work -- so they go first, within the same cap. Keyed by
+# a product id, worst / most-likely pair first.
+PRODUCT_CREDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "tomcat": (("tomcat", "tomcat"), ("admin", "admin"), ("manager", "manager"), ("tomcat", "s3cret"), ("admin", "")),
+    "jenkins": (("admin", "admin"), ("admin", "password"), ("jenkins", "jenkins")),
+    "grafana": (("admin", "admin"), ("admin", "prom-operator")),
+    "phpmyadmin": (("root", ""), ("root", "root"), ("root", "password"), ("admin", "admin")),
+    "gitlab": (("root", "5iveL!fe"), ("root", "password")),
+    "kibana": (("elastic", "changeme"), ("kibana", "changeme")),
+    "rabbitmq": (("guest", "guest"),),
+    "zabbix": (("Admin", "zabbix"),),
+    "pfsense": (("admin", "pfsense"),),
+    "webmin": (("admin", "admin"), ("root", "admin")),
+    "jboss": (("admin", "admin"), ("admin", "admin123")),
+    "weblogic": (("weblogic", "welcome1"), ("weblogic", "weblogic1"), ("system", "password")),
+    "cockpit": (("admin", "admin"),),
+}
+PRODUCT_LABEL: dict[str, str] = {
+    "tomcat": "Apache Tomcat", "jenkins": "Jenkins", "grafana": "Grafana", "phpmyadmin": "phpMyAdmin",
+    "gitlab": "GitLab", "kibana": "Kibana", "rabbitmq": "RabbitMQ Management", "zabbix": "Zabbix",
+    "pfsense": "pfSense", "webmin": "Webmin", "jboss": "JBoss/WildFly", "weblogic": "Oracle WebLogic",
+    "cockpit": "Cockpit",
+}
+# Signatures matched against the panel's title/body, Server / WWW-Authenticate headers, URL and
+# the host's fingerprinted tech -- whatever the scan actually observed.
+_PRODUCT_SIGNS: dict[str, "re.Pattern"] = {
+    "tomcat": re.compile(r"apache tomcat|tomcat manager|/manager/html|/host-manager", re.I),
+    "jenkins": re.compile(r"\bjenkins\b|x-jenkins", re.I),
+    "grafana": re.compile(r"\bgrafana\b", re.I),
+    "phpmyadmin": re.compile(r"phpmyadmin|/phpmyadmin|pma_login", re.I),
+    "gitlab": re.compile(r"\bgitlab\b|/users/sign_in", re.I),
+    "kibana": re.compile(r"\bkibana\b", re.I),
+    "rabbitmq": re.compile(r"rabbitmq", re.I),
+    "zabbix": re.compile(r"\bzabbix\b", re.I),
+    "pfsense": re.compile(r"pfsense", re.I),
+    "webmin": re.compile(r"\bwebmin\b", re.I),
+    "jboss": re.compile(r"\bjboss\b|wildfly", re.I),
+    "weblogic": re.compile(r"weblogic", re.I),
+    "cockpit": re.compile(r"\bcockpit\b", re.I),
+}
+
 # URL paths that usually lead to a login / admin panel.
 _LOGIN_PATH = re.compile(
     r"/(?:login|signin|sign-in|log-in|admin(?:istrator)?|wp-login|wp-admin|user/login|auth|"
@@ -164,6 +206,30 @@ def basic_succeeded(unauth, authed) -> bool:
     return authed.status not in (401, 403) and authed.status < 400
 
 
+def detect_product(text: str, headers=None, url: str = "", tech: str = "") -> str | None:
+    """Which known product this panel is, from everything the scan already saw: the page,
+    its Server / WWW-Authenticate headers, the URL, and the host's fingerprinted tech. None
+    when it is not one we carry specific defaults for."""
+    get = headers.get if headers is not None else (lambda _k: "")
+    hay = " ".join([(text or "")[:20000], get("server") or "", get("x-powered-by") or "",
+                    get("www-authenticate") or "", url, tech]).lower()
+    for product, sign in _PRODUCT_SIGNS.items():
+        if sign.search(hay):
+            return product
+    return None
+
+
+def tailor_creds(product: str | None, cap: int) -> tuple[tuple[str, str], ...]:
+    """The credentials to try for a panel: the product's documented defaults first, then the
+    generic list to fill the remaining budget, deduped and capped. So a Grafana panel spends
+    its five tries on logins that actually work for Grafana before falling back to admin/admin."""
+    pairs: list[tuple[str, str]] = list(PRODUCT_CREDS.get(product or "", ()))
+    for pair in WEB_CREDS:
+        if pair not in pairs:
+            pairs.append(pair)
+    return tuple(pairs[:cap])
+
+
 # --- network attempts (take an injected fetch / connector) -----------------
 def _cookie_header(resp) -> str:
     return "; ".join(c.split(";", 1)[0] for c in (getattr(resp, "set_cookie", None) or []) if "=" in c)
@@ -260,13 +326,15 @@ def _shown(cred: tuple[str, str]) -> str:
     return f"{user or '(blank)'} / {pwd or '(blank)'}"
 
 
-def _web_finding(url: str, cred, host: str | None, *, basic: bool = False) -> dict:
+def _web_finding(url: str, cred, host: str | None, *, basic: bool = False, product: str | None = None) -> dict:
     how = "HTTP Basic auth" if basic else "the login form"
-    f = {"title": "Default credentials accepted on a web admin panel",
+    what = product or "a web admin panel"
+    named = f" ({product})" if product else ""
+    f = {"title": f"Default credentials accepted on {what}",
          "key": f"default-creds:web:{urlsplit(url).path or '/'}",
          "severity": "Critical", "finding_priority": "Critical", "cwe": "CWE-1392",
          "affected_url": url, "tag": "default-creds", "verification": "confirmed",
-         "evidence": (f"A default login was accepted at {url} via {how}: {_shown(cred)}. "
+         "evidence": (f"A default login was accepted at {url}{named} via {how}: {_shown(cred)}. "
                       "Anyone can sign in with a well-known default and take over the panel."),
          "remediation": "Change this account's password to a strong, unique one now, and disable or rename default accounts."}
     if host:
@@ -307,6 +375,18 @@ def _login_candidates(ctx: Ctx) -> list[str]:
     return urls
 
 
+def _tech_by_host(ctx: Ctx) -> dict[str, str]:
+    """hostname -> its fingerprinted tech as one string, from the probes. Used as one more
+    signal for which product a login panel belongs to."""
+    out: dict[str, str] = {}
+    for name, p in ctx.probes.items():
+        host = (urlsplit(p["url"]).hostname if p.get("url") else None) or name
+        tech = " ".join(str(t) for t in (p.get("tech") or []))
+        if tech:
+            out[host] = (out.get(host, "") + " " + tech).strip()
+    return out
+
+
 def _service_attempt(sid: str, ip: str, port: int):
     if sid == "redis":
         if service_exposure.hello("redis", ip, port) != "auth":
@@ -325,6 +405,7 @@ def run(ctx: Ctx) -> Result:
     def fetch(method, url, **kw):
         return webutil.get(c, url, method=method, **kw)
 
+    tech_by_host = _tech_by_host(ctx)
     panels = attempts = hits = 0
     try:
         for url in _login_candidates(ctx):
@@ -335,15 +416,21 @@ def run(ctx: Ctx) -> Result:
                 continue
             panels += 1
             attempts += 1
-            cred = try_form_login(fetch, url, WEB_CREDS, web_cap)
+            # Read the panel once, work out what product it is, and spend the credential budget
+            # on that product's documented defaults first -- the situation-aware part.
+            page = fetch("GET", url, redirects=True, max_bytes=200_000, deadline=TIMEOUT)
+            product = detect_product(page.text, page.headers, url, tech_by_host.get(host, "")) if page else None
+            creds = tailor_creds(product, web_cap)
+            label = PRODUCT_LABEL.get(product)
+            cred = try_form_login(fetch, url, creds, len(creds))
             if cred:
                 hits += 1
-                res.findings.append(_web_finding(url, cred, host))
+                res.findings.append(_web_finding(url, cred, host, product=label))
                 continue
-            cred = try_http_basic(fetch, url, WEB_CREDS, web_cap)
+            cred = try_http_basic(fetch, url, creds, len(creds))
             if cred:
                 hits += 1
-                res.findings.append(_web_finding(url, cred, host, basic=True))
+                res.findings.append(_web_finding(url, cred, host, basic=True, product=label))
 
         for ip, h in sorted(ctx.hosts.items())[:MAX_HOSTS]:
             if ctx.cancelled():
