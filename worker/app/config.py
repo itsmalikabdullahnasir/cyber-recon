@@ -198,6 +198,14 @@ class Settings:
     # more often than the user asked; off unless enabled.
     enable_adaptive_monitor: bool = field(default_factory=lambda: _bool("ENABLE_ADAPTIVE_MONITOR", False))
     monitor_backoff_max_hours: int = field(default_factory=lambda: _int("MONITOR_BACKOFF_MAX_HOURS", 168))
+    # Optional Gemini narrative/explainer (boundary A: only a redacted digest of titles,
+    # severities, counts and stack leaves the VM -- never evidence, secrets, or identity).
+    # Off unless a key is set and the flag is on.
+    enable_gemini: bool = field(default_factory=lambda: _bool("ENABLE_GEMINI", False))
+    gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", ""))
+    gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.0-flash"))
+    gemini_timeout: int = field(default_factory=lambda: _int("GEMINI_TIMEOUT", 30))
+    gemini_max_tokens: int = field(default_factory=lambda: _int("GEMINI_MAX_TOKENS", 512))
 
     # Per-command timeouts, seconds.
     subfinder_timeout: int = field(default_factory=lambda: _int("SUBFINDER_TIMEOUT", 600))

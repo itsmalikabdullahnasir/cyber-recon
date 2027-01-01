@@ -23,8 +23,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from . import cve_db, cve_live
+from . import cve_db, cve_live, gemini
 from .config import get_settings
+from .scanlog import clean
 from .diagnostics import bundle, snapshot
 from .jobs import Poller
 from .modules.registry import registry_json
@@ -133,6 +134,30 @@ def cve(cve_id: str) -> dict:
     templates, year = Path(get_settings().nuclei_templates), cve_id.split("-")[1]
     return {"cve": cve_db.details(cve_id), "list_age_hours": cve_db.age_hours(),
             "active_test": any((templates / kind / "cves" / year / f"{cve_id}.yaml").is_file() for kind in ("http", "network", "javascript"))}
+
+
+@app.get("/cve/{cve_id}/explain", dependencies=[Depends(require_secret)])
+def cve_explain(cve_id: str) -> dict:
+    """A plain-language explanation of one CVE (opt-in, ENABLE_GEMINI). Only public CVE
+    facts are sent to Gemini -- no scan data, no target, no user identity. {"explanation":
+    null} when the feature is off or it gave nothing, so the page just hides the panel."""
+    cve_id = _cve_id(cve_id)
+    if not gemini.available():
+        return {"explanation": None}
+    row = cve_db.details(cve_id) if cve_db.is_ready() else None
+    facts = [f"CVE: {cve_id}"]
+    if row:
+        for label, key in (("Severity", "severity"), ("CVSS", "cvss"), ("CWE", "cwe")):
+            if row.get(key):
+                facts.append(f"{label}: {row[key]}")
+        if row.get("known_exploited"):
+            facts.append("Known exploited in the wild (CISA KEV): yes")
+        if desc := (row.get("description") or row.get("summary")):
+            facts.append(f"Description: {clean(str(desc))[:1500]}")
+    system = ("You are a security analyst. In 90-140 words of plain prose (no headings, no "
+              "preamble), explain what this CVE is, whether it is likely exploitable and why, "
+              "and the one thing to do about it. Use only the facts given; do not invent details.")
+    return {"explanation": gemini.generate(system, "\n".join(facts), temperature=0.3)}
 
 
 @app.get("/modules", dependencies=[Depends(require_secret)])

@@ -28,7 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import cve_db, endpoints_rank, eol, events, insights, proc
+from . import cve_db, endpoints_rank, eol, events, gemini, insights, narrative, proc
 from .config import get_settings
 from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
@@ -603,6 +603,52 @@ class Pipeline:
         except Exception:
             log.warning("could not adapt the schedule cadence for %s", sid, exc_info=True)
 
+    def _ai_narrative(self) -> None:
+        """Boundary A: if Gemini is on, write a short executive summary onto the scan from a
+        redacted digest (titles, severities, counts, stack) -- never evidence or identity. A
+        failure is a no-op; the report still has its deterministic text."""
+        if not gemini.available():
+            return
+        text = narrative.summarize(self._narrative_facts())
+        if not text:
+            return
+        self.db.update("scans", {"id": f"eq.{self.scan_id}"}, {"ai_summary": text[:4000]}, columns="id")
+        self.log.add("note", "AI summary written for this scan (generated \u2014 verify against the findings).", "info")
+
+    def _narrative_facts(self) -> dict:
+        """The redacted digest for the narrative. Finding titles only (categories, stable and
+        evidence-free); no affected_url, no evidence, no owner identity."""
+        live = sum(h.get("status") == "Live" and h.get("scan_id") == self.scan_id for h in self.hosts.values())
+        # Everything in self.saved was observed this scan, so it is the live/open set.
+        open_f = list(self.saved.values())
+        severities = Counter(app_severity(f.get("severity")) for f in open_f)
+        ordered = sorted(open_f, key=lambda f: SEVERITY_RANK.get(app_severity(f.get("severity")), 0), reverse=True)
+        top, seen = [], set()
+        for f in ordered:
+            title = (f.get("title") or "").strip()
+            if title and title not in seen:
+                seen.add(title)
+                top.append({"title": title, "severity": app_severity(f.get("severity"))})
+            if len(top) >= 10:
+                break
+        insights_open = [f for f in open_f if f.get("source") == "insight"]
+        paths = [f["title"] for f in insights_open if "systemic" not in (f.get("tags") or []) and f.get("title")]
+        systemic = [f["title"] for f in insights_open if "systemic" in (f.get("tags") or []) and f.get("title")]
+        return {
+            "target": self.scan.get("input"),
+            "mode": self.mode,
+            "live_hosts": live,
+            "subdomains": len(self.subs),
+            "severities": {k: severities.get(k, 0) for k in ("Critical", "High", "Medium", "Low", "Info") if severities.get(k)},
+            "new": self.findings_new,
+            "reopened": self.findings_reopened,
+            "stack": self._strategy().labels,
+            "trend": self._trend_line() or None,
+            "top": top,
+            "attack_paths": paths[:6],
+            "systemic": systemic[:6],
+        }
+
     def _end_failed(self, error: str) -> None:
         self._close_stages("failed", error=error[:200])
         self.log.add("scan_failed", f"Scan failed after {self._took()}: {clean(error).rstrip('.')}. What it found until then is kept.", "error", error=error)
@@ -676,6 +722,7 @@ class Pipeline:
         self._guarded("insights", self._insights)
         self._guarded("scoring", self._score_hosts)
         self._run_batch(["change_monitor"])
+        self._guarded("ai summary", self._ai_narrative)  # after change_monitor, so the trend is known
 
     def _guarded(self, what: str, fn: Callable[[], None]) -> None:
         """For housekeeping steps that are not a stage."""
