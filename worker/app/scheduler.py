@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import cve_db, janitor, jobs
+from . import cve_db, gemini, janitor, jobs, narrative
 from .config import get_settings
 from .supa import Supabase, now_iso
 from .validation import InvalidTarget, parse_target
@@ -22,6 +22,44 @@ from .validation import InvalidTarget, parse_target
 log = logging.getLogger(__name__)
 
 TICK = 15  # seconds
+
+# How many narratives this process has made today, so a bulk run cannot blow the daily cap.
+# In-process (resets on restart); the cap is a guard, not a billing ledger.
+_ai_usage: dict[str, object] = {"day": None, "n": 0}
+
+
+def run_ai_summaries(db: Supabase) -> int:
+    """Turn a few stored scan digests into Gemini summaries, paced so a bulk run never each
+    calls the LLM. At most gemini_batch_per_tick a minute and gemini_daily_cap a day; a
+    digest that keeps failing is given up on after gemini_max_attempts. Boundary A: the
+    digest already holds only titles/severities/counts/stack -- no evidence or identity."""
+    if not gemini.available():
+        return 0
+    s = get_settings()
+    today = datetime.now(timezone.utc).date().isoformat()
+    if _ai_usage["day"] != today:
+        _ai_usage["day"], _ai_usage["n"] = today, 0
+    if _ai_usage["n"] >= s.gemini_daily_cap:
+        return 0
+    fresh = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    rows = db.select("scans", {
+        "status": "eq.done", "ai_summary": "is.null", "ai_digest": "not.is.null",
+        "ai_attempts": f"lt.{s.gemini_max_attempts}", "finished_at": f"gte.{fresh}",
+        "order": "finished_at.asc", "limit": str(s.gemini_batch_per_tick),
+    }, "id,ai_digest,ai_attempts")
+    made = 0
+    for row in rows:
+        if _ai_usage["n"] >= s.gemini_daily_cap:
+            break
+        attempts = int(row.get("ai_attempts") or 0) + 1  # count the try first, so a failing one ages out
+        text = narrative.summarize(row.get("ai_digest") or {})
+        patch: dict = {"ai_attempts": attempts}
+        if text:
+            patch["ai_summary"] = text[:4000]
+            _ai_usage["n"] = int(_ai_usage["n"]) + 1
+            made += 1
+        db.update("scans", {"id": f"eq.{row['id']}"}, patch, columns="id")
+    return made
 
 
 def version() -> str:
@@ -152,6 +190,7 @@ class Housekeeper:
         self._step("sign of life", minute, lambda: self._heartbeat(db))
         self._step("looking for dead scans", minute, lambda: self._reap(db))
         self._step("monitors", minute, lambda: self._schedules(db))
+        self._step("ai summaries", minute, lambda: run_ai_summaries(db))
         self._step("clean-up", minute // 60, lambda: janitor.prune(db, self.poller.running))
         # Once at the start of a day, and once at its end so the day's numbers are complete.
         half = (now.date(), now.hour >= 23)

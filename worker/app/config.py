@@ -206,6 +206,13 @@ class Settings:
     gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.0-flash"))
     gemini_timeout: int = field(default_factory=lambda: _int("GEMINI_TIMEOUT", 30))
     gemini_max_tokens: int = field(default_factory=lambda: _int("GEMINI_MAX_TOKENS", 512))
+    # Bulk safety: scans only store a digest; a background drainer makes at most
+    # gemini_batch_per_tick summaries a minute, up to gemini_daily_cap a day, so a bulk run
+    # never each calls the LLM and burns the quota. A digest that keeps failing is dropped
+    # after gemini_max_attempts tries.
+    gemini_batch_per_tick: int = field(default_factory=lambda: _int("GEMINI_BATCH_PER_TICK", 3))
+    gemini_daily_cap: int = field(default_factory=lambda: _int("GEMINI_DAILY_CAP", 200))
+    gemini_max_attempts: int = field(default_factory=lambda: _int("GEMINI_MAX_ATTEMPTS", 3))
 
     # Per-command timeouts, seconds.
     subfinder_timeout: int = field(default_factory=lambda: _int("SUBFINDER_TIMEOUT", 600))

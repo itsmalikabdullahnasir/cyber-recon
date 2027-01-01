@@ -28,7 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import cve_db, endpoints_rank, eol, events, gemini, insights, narrative, proc
+from . import cve_db, endpoints_rank, eol, events, insights, proc
 from .config import get_settings
 from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
@@ -603,17 +603,15 @@ class Pipeline:
         except Exception:
             log.warning("could not adapt the schedule cadence for %s", sid, exc_info=True)
 
-    def _ai_narrative(self) -> None:
-        """Boundary A: if Gemini is on, write a short executive summary onto the scan from a
-        redacted digest (titles, severities, counts, stack) -- never evidence or identity. A
-        failure is a no-op; the report still has its deterministic text."""
-        if not gemini.available():
+    def _store_ai_digest(self) -> None:
+        """Boundary A: store a cheap redacted digest (titles, severities, counts, stack --
+        never evidence or identity) on the scan. The actual Gemini call is NOT made here: a
+        single paced background drainer (scheduler.run_ai_summaries) turns digests into
+        summaries at a capped rate, so a bulk run of many scans never each calls the LLM and
+        burns the quota. No network in the scan path; a failure is a harmless no-op."""
+        if not self.s.enable_gemini:
             return
-        text = narrative.summarize(self._narrative_facts())
-        if not text:
-            return
-        self.db.update("scans", {"id": f"eq.{self.scan_id}"}, {"ai_summary": text[:4000]}, columns="id")
-        self.log.add("note", "AI summary written for this scan (generated \u2014 verify against the findings).", "info")
+        self.db.update("scans", {"id": f"eq.{self.scan_id}"}, {"ai_digest": self._narrative_facts()}, columns="id")
 
     def _narrative_facts(self) -> dict:
         """The redacted digest for the narrative. Finding titles only (categories, stable and
@@ -722,7 +720,7 @@ class Pipeline:
         self._guarded("insights", self._insights)
         self._guarded("scoring", self._score_hosts)
         self._run_batch(["change_monitor"])
-        self._guarded("ai summary", self._ai_narrative)  # after change_monitor, so the trend is known
+        self._guarded("ai digest", self._store_ai_digest)  # after change_monitor, so the trend is known
 
     def _guarded(self, what: str, fn: Callable[[], None]) -> None:
         """For housekeeping steps that are not a stage."""

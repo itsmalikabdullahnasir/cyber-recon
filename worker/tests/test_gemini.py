@@ -2,7 +2,7 @@
 
 import types
 
-from app import gemini, narrative
+from app import gemini, narrative, scheduler
 
 
 def _settings(**over):
@@ -89,3 +89,62 @@ def test_digest_carries_only_titles_and_counts_not_evidence(monkeypatch):
     p = sent["p"]
     assert "Exposed .git directory" in p and "example.com" in p and "1 critical" in p
     assert "AKIA" not in p and "password" not in p.lower()  # no secret-shaped material
+
+
+class _FakeDB:
+    """A stand-in Supabase: hands out scan rows and records the patches the drainer writes."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.updates = []
+
+    def select(self, table, filters, columns="*"):
+        return [dict(r) for r in self.rows]
+
+    def update(self, table, filters, values, columns="*"):
+        self.updates.append((filters, values))
+        return [{"id": filters.get("id")}]
+
+
+def _drain_settings(**over):
+    base = dict(gemini_batch_per_tick=3, gemini_daily_cap=200, gemini_max_attempts=3)
+    base.update(over)
+    return types.SimpleNamespace(**base)
+
+
+def test_drainer_is_off_without_gemini(monkeypatch):
+    monkeypatch.setattr(scheduler.gemini, "available", lambda: False)
+    assert scheduler.run_ai_summaries(_FakeDB([{"id": "1", "ai_digest": {}, "ai_attempts": 0}])) == 0
+
+
+def test_drainer_writes_summaries_and_bumps_attempts(monkeypatch):
+    scheduler._ai_usage["day"] = None  # reset the in-process day counter
+    monkeypatch.setattr(scheduler.gemini, "available", lambda: True)
+    monkeypatch.setattr(scheduler, "get_settings", lambda: _drain_settings())
+    monkeypatch.setattr(scheduler.narrative, "summarize", lambda digest: "a summary")
+    db = _FakeDB([{"id": "s1", "ai_digest": {"target": "a"}, "ai_attempts": 0}])
+    assert scheduler.run_ai_summaries(db) == 1
+    _, patch = db.updates[0]
+    assert patch["ai_summary"] == "a summary" and patch["ai_attempts"] == 1
+
+
+def test_drainer_counts_a_failure_but_writes_no_summary(monkeypatch):
+    scheduler._ai_usage["day"] = None
+    monkeypatch.setattr(scheduler.gemini, "available", lambda: True)
+    monkeypatch.setattr(scheduler, "get_settings", lambda: _drain_settings())
+    monkeypatch.setattr(scheduler.narrative, "summarize", lambda digest: None)  # e.g. a 429
+    db = _FakeDB([{"id": "s1", "ai_digest": {"target": "a"}, "ai_attempts": 1}])
+    assert scheduler.run_ai_summaries(db) == 0
+    _, patch = db.updates[0]
+    assert patch == {"ai_attempts": 2} and "ai_summary" not in patch
+
+
+def test_drainer_honours_the_daily_cap(monkeypatch):
+    scheduler._ai_usage["day"] = None
+    monkeypatch.setattr(scheduler.gemini, "available", lambda: True)
+    monkeypatch.setattr(scheduler, "get_settings", lambda: _drain_settings(gemini_daily_cap=1, gemini_batch_per_tick=5))
+    monkeypatch.setattr(scheduler.narrative, "summarize", lambda digest: "x")
+    rows = [{"id": f"s{i}", "ai_digest": {}, "ai_attempts": 0} for i in range(5)]
+    # First tick makes exactly one (the cap); a second tick makes none.
+    assert scheduler.run_ai_summaries(_FakeDB(rows)) == 1
+    assert scheduler.run_ai_summaries(_FakeDB(rows)) == 0
