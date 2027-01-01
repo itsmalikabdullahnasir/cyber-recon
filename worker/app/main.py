@@ -154,9 +154,13 @@ def cve_explain(cve_id: str) -> dict:
             facts.append("Known exploited in the wild (CISA KEV): yes")
         if desc := (row.get("description") or row.get("summary")):
             facts.append(f"Description: {clean(str(desc))[:1500]}")
-    system = ("You are a security analyst. In 90-140 words of plain prose (no headings, no "
-              "preamble), explain what this CVE is, whether it is likely exploitable and why, "
-              "and the one thing to do about it. Use only the facts given; do not invent details.")
+    system = ("You are a red-team operator explaining a CVE to a teammate on an AUTHORIZED "
+              "engagement. In 110-160 words of plain prose (no headings, no preamble), cover: "
+              "what the flaw is; HOW an attacker actually exploits it in the wild -- the "
+              "technique, what they need first (network position, auth, a vulnerable config), "
+              "and what it gives them (RCE, auth bypass, data); whether it is being exploited "
+              "now; and the one fix plus one way to detect exploitation. Use only the facts "
+              "given; do not invent details and do not output a working exploit or payload.")
     return {"explanation": gemini.generate(system, "\n".join(facts), temperature=0.3)}
 
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
+from .. import cred_ai
 from ..config import get_settings
 from . import service_exposure, webutil
 from .base import Ctx, Result
@@ -219,12 +220,37 @@ def detect_product(text: str, headers=None, url: str = "", tech: str = "") -> st
     return None
 
 
-def tailor_creds(product: str | None, cap: int) -> tuple[tuple[str, str], ...]:
-    """The credentials to try for a panel: the product's documented defaults first, then the
-    generic list to fill the remaining budget, deduped and capped. So a Grafana panel spends
-    its five tries on logins that actually work for Grafana before falling back to admin/admin."""
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+def fingerprint(page, url: str, tech: str) -> str:
+    """A short, technical descriptor of an unrecognised panel for the red-team strategist:
+    the page <title>, the Server / WWW-Authenticate headers, the detected tech and the URL
+    path. No page body, no evidence -- just what names the product. '' when nothing is known."""
+    get = page.headers.get if (page is not None and page.headers is not None) else (lambda _k: "")
+    title = ""
+    if page is not None and page.text:
+        m = _TITLE.search(page.text)
+        title = re.sub(r"\s+", " ", m.group(1)).strip()[:120] if m else ""
+    bits = [
+        f"title: {title}" if title else "",
+        f"server: {get('server')}" if get("server") else "",
+        f"auth: {get('www-authenticate')}" if get("www-authenticate") else "",
+        f"powered-by: {get('x-powered-by')}" if get("x-powered-by") else "",
+        f"tech: {tech}" if tech else "",
+        f"path: {urlsplit(url).path}" if urlsplit(url).path not in ("", "/") else "",
+    ]
+    return "  ".join(b for b in bits if b)
+
+
+def tailor_creds(product: str | None, cap: int, extra: tuple[tuple[str, str], ...] = ()) -> tuple[tuple[str, str], ...]:
+    """The credentials to try for a panel: the product's documented defaults first, then any
+    `extra` (e.g. the red-team strategist's picks for a product the static map did not know),
+    then the generic list to fill the remaining budget, deduped and capped. So a Grafana panel
+    spends its five tries on logins that actually work for Grafana before falling back to
+    admin/admin, and the same total cap still holds -- this never becomes a brute force."""
     pairs: list[tuple[str, str]] = list(PRODUCT_CREDS.get(product or "", ()))
-    for pair in WEB_CREDS:
+    for pair in (*extra, *WEB_CREDS):
         if pair not in pairs:
             pairs.append(pair)
     return tuple(pairs[:cap])
@@ -399,13 +425,20 @@ def _service_attempt(sid: str, ip: str, port: int):
 
 def run(ctx: Ctx) -> Result:
     res = Result()
-    web_cap = max(1, min(get_settings().default_creds_web_max, len(WEB_CREDS)))
+    s = get_settings()
+    web_cap = max(1, min(s.default_creds_web_max, len(WEB_CREDS)))
     c = webutil.client(timeout=TIMEOUT)
 
     def fetch(method, url, **kw):
         return webutil.get(c, url, method=method, **kw)
 
     tech_by_host = _tech_by_host(ctx)
+    # Red-team strategist: for panels the static map does not recognise, let Gemini name the
+    # product's documented defaults -- bounded to cred_ai_calls_max model calls a scan, cached
+    # by fingerprint, and folded into the same capped/canary/scope check. Needs ENABLE_GEMINI.
+    ai_on = bool(s.enable_gemini)
+    ai_cache: dict[str, tuple[tuple[str, str], ...]] = {}
+    ai_calls = 0
     panels = attempts = hits = 0
     try:
         for url in _login_candidates(ctx):
@@ -420,7 +453,14 @@ def run(ctx: Ctx) -> Result:
             # on that product's documented defaults first -- the situation-aware part.
             page = fetch("GET", url, redirects=True, max_bytes=200_000, deadline=TIMEOUT)
             product = detect_product(page.text, page.headers, url, tech_by_host.get(host, "")) if page else None
-            creds = tailor_creds(product, web_cap)
+            extra: tuple[tuple[str, str], ...] = ()
+            if ai_on and product is None and page is not None and ai_calls < s.cred_ai_calls_max:
+                fp = fingerprint(page, url, tech_by_host.get(host, ""))
+                if fp and fp not in ai_cache:
+                    ai_cache[fp] = tuple(cred_ai.suggest(fp))
+                    ai_calls += 1  # count the call, even when it returns nothing, to stay bounded
+                extra = ai_cache.get(fp, ())
+            creds = tailor_creds(product, web_cap, extra=extra)
             label = PRODUCT_LABEL.get(product)
             cred = try_form_login(fetch, url, creds, len(creds))
             if cred:

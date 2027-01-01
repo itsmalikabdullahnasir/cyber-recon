@@ -113,6 +113,12 @@ class Settings:
     enable_wapiti: bool = field(default_factory=lambda: _bool("ENABLE_WAPITI", False))  # active form-fuzzer: opt-in, like nikto
     enable_default_creds: bool = field(default_factory=lambda: _bool("ENABLE_DEFAULT_CREDS", False))  # tries default logins: intrusive, opt-in
     default_creds_web_max: int = field(default_factory=lambda: _int("DEFAULT_CREDS_WEB_MAX", 5))  # max cred pairs per web admin panel
+    # Red-team credential strategist (needs ENABLE_GEMINI too): for a panel whose product the
+    # static map does not know, Gemini suggests that product's documented defaults to fold into
+    # the same capped, canary-guarded, scope-gated check -- at most cred_ai_pairs_max pairs per
+    # panel and cred_ai_calls_max model calls per scan, so it never becomes a brute force.
+    cred_ai_pairs_max: int = field(default_factory=lambda: _int("CRED_AI_PAIRS_MAX", 5))
+    cred_ai_calls_max: int = field(default_factory=lambda: _int("CRED_AI_CALLS_MAX", 4))
     enable_graphql_cop: bool = field(default_factory=lambda: _bool("ENABLE_GRAPHQL_COP", True))  # only fires on a GraphQL/API stack
     # Fold the same CVE found by several tools into one finding (nuclei proof + version guess).
     correlate_findings: bool = field(default_factory=lambda: _bool("CORRELATE_FINDINGS", True))

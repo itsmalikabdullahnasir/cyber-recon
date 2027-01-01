@@ -641,11 +641,30 @@ class Pipeline:
             "new": self.findings_new,
             "reopened": self.findings_reopened,
             "stack": self._strategy().labels,
+            "services": self._open_services(),
             "trend": self._trend_line() or None,
             "top": top,
             "attack_paths": paths[:6],
             "systemic": systemic[:6],
         }
+
+    def _open_services(self, limit: int = 20) -> list[str]:
+        """The open ports/services this scan found, as "port/proto service product version" --
+        so the red-team brief can reason about the first moves against them. Technical
+        fingerprints of an authorised target (boundary A), bounded, no host addresses."""
+        out: list[str] = []
+        for h in self.hosts.values():
+            if h.get("scan_id") != self.scan_id or h.get("is_cdn"):
+                continue
+            for p in (h.get("ports") or []):
+                where = f"{p.get('port')}/{p.get('protocol') or 'tcp'}"
+                rest = " ".join(str(x) for x in (p.get("service"), p.get("product"), p.get("version")) if x)
+                desc = f"{where} {rest}".strip()
+                if desc and desc not in out:
+                    out.append(desc)
+                if len(out) >= limit:
+                    return out
+        return out
 
     def _end_failed(self, error: str) -> None:
         self._close_stages("failed", error=error[:200])

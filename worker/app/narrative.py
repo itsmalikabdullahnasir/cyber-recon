@@ -12,11 +12,19 @@ from __future__ import annotations
 from . import gemini
 
 _SYSTEM = (
-    "You are a security analyst writing a short executive summary of an authorized recon "
-    "scan for the owner of the asset. Write 120-180 words of plain, factual prose -- no "
-    "markdown headings, no preamble, no disclaimers. Lead with the single most important "
-    "thing to fix and why. Group the rest briefly. Use only the facts given; do not invent "
-    "findings, CVEs, or numbers. If little was found, say so plainly."
+    "You are a red-team operator writing the after-scan brief for an AUTHORIZED engagement, "
+    "for the asset owner. Write 150-230 words of plain prose -- no markdown headings, no "
+    "preamble, no disclaimers.\n"
+    "Lead with the single highest-impact way in. For the top findings, think like the "
+    "attacker: say concretely HOW someone would exploit each one (the technique and what it "
+    "gives them -- a foothold, creds, data, RCE), and call out where two findings CHAIN into "
+    "a bigger compromise. Read the open ports/services as an attacker would: name the likely "
+    "first moves against them (e.g. default or weak logins on an exposed admin service, a "
+    "known CVE for a version, an unauthenticated endpoint). End with the concrete fix for the "
+    "lead issue.\n"
+    "Use only the facts given -- do not invent findings, CVEs, versions, or numbers, and do "
+    "not give working exploit payloads. If little was found, say so plainly and note the most "
+    "useful next recon step."
 )
 
 
@@ -31,6 +39,9 @@ def _lines(facts: dict) -> str:
     ]
     if stack := facts.get("stack"):
         out.append(f"Detected stack: {', '.join(stack)}")
+    if services := facts.get("services"):
+        out.append("Open ports / services:")
+        out += [f"  - {svc}" for svc in services]
     if trend := facts.get("trend"):
         out.append(f"Trend: {trend}")
     if top := facts.get("top"):

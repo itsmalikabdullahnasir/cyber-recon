@@ -100,6 +100,27 @@ def test_tailor_puts_product_creds_first_within_the_cap():
     assert len(dc.tailor_creds("tomcat", 2)) == 2                     # cap still honoured
 
 
+def test_ai_suggested_creds_go_first_but_never_break_the_cap():
+    # For an unknown product the strategist's picks lead, then the generic list fills the rest.
+    extra = (("ubnt", "ubnt"), ("device", "device"))
+    out = dc.tailor_creds(None, 5, extra=extra)
+    assert out[0] == ("ubnt", "ubnt") and out[1] == ("device", "device")
+    assert len(out) == 5 and out[2:] == dc.WEB_CREDS[:3]              # cap still 5
+    # A product's own documented defaults still rank ahead of the AI picks.
+    assert dc.tailor_creds("tomcat", 5, extra=extra)[0] == ("tomcat", "tomcat")
+    # No duplicates when the AI repeats a generic pair.
+    assert len(set(dc.tailor_creds(None, 5, extra=(("admin", "admin"),)))) == 5
+
+
+def test_fingerprint_is_technical_and_has_no_body():
+    class P:
+        text = "<html><head><title>  UniFi  Network </title></head><body>secret token xyz</body></html>"
+        headers = {"server": "nginx", "www-authenticate": "", "x-powered-by": ""}
+    fp = dc.fingerprint(P(), "https://h/manage/account/login", "Ubiquiti")
+    assert "UniFi Network" in fp and "server: nginx" in fp and "tech: Ubiquiti" in fp
+    assert "secret token" not in fp                                   # body never leaves
+
+
 def test_product_awareness_cracks_a_login_the_generic_list_would_miss():
     # weblogic/welcome1 is a product default, NOT in the generic top-5.
     f = scripted_fetch(("weblogic", "welcome1"))
@@ -185,7 +206,8 @@ def test_try_ftp_login():
 
 # --- run() end to end against a scripted fetch -----------------------------
 def test_run_reports_a_critical_finding_and_respects_scope(monkeypatch):
-    monkeypatch.setattr(dc, "get_settings", lambda: types.SimpleNamespace(default_creds_web_max=5))
+    monkeypatch.setattr(dc, "get_settings", lambda: types.SimpleNamespace(
+        default_creds_web_max=5, enable_gemini=False, cred_ai_calls_max=4))
     monkeypatch.setattr(dc.webutil, "client", lambda timeout=0: types.SimpleNamespace(close=lambda: None))
     f = scripted_fetch(("admin", "admin"))
     monkeypatch.setattr(dc.webutil, "get", lambda c, url, method="GET", **kw: f(method, url, **kw))
