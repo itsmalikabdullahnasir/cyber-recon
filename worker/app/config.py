@@ -203,7 +203,7 @@ class Settings:
     # Off unless a key is set and the flag is on.
     enable_gemini: bool = field(default_factory=lambda: _bool("ENABLE_GEMINI", False))
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", ""))
-    gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.0-flash"))
+    gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "").strip() or "gemini-3.8-flash")
     gemini_timeout: int = field(default_factory=lambda: _int("GEMINI_TIMEOUT", 30))
     gemini_max_tokens: int = field(default_factory=lambda: _int("GEMINI_MAX_TOKENS", 512))
     # Bulk safety: scans only store a digest; a background drainer makes at most
