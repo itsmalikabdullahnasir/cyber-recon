@@ -28,7 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import cve_db, eol, events, insights, proc
+from . import cve_db, endpoints_rank, eol, events, insights, proc
 from .config import get_settings
 from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
@@ -2058,7 +2058,9 @@ class Pipeline:
                         row["status"] = row["status"] or old.get("status")
                         if row["kind"] == "url":
                             row["kind"] = old["kind"]
-            rows = [{**r, "params": sorted(r["params"])[:50], "sources": sorted(r["sources"])} for r in found.values()]
+            rows = [{**r, "params": sorted(r["params"])[:50], "sources": sorted(r["sources"]),
+                     "interest": endpoints_rank.interest(r["url"], r["path"], r["kind"], r["params"], r["status"])}
+                    for r in found.values()]
             for i in range(0, len(rows), 200):
                 self.db.insert("endpoints", rows[i:i + 200], on_conflict="target_id,method,url")
 

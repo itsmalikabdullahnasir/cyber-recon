@@ -87,6 +87,29 @@ def test_exposed_git_plus_known_cve_is_source_disclosure():
     assert next(c for c in cs2 if c["key"] == "chain:source-disclosure")["severity"] == "Critical"
 
 
+def default_login(url="https://x/admin", **f):
+    return {"source": "default-creds", "title": "Default credentials accepted on a web admin panel",
+            "severity": "Critical", "verification": "confirmed", "affected_url": url,
+            "tags": ["default-creds"], **f}
+
+
+def test_a_default_login_with_other_issues_amplifies():
+    cs = insights.chains([default_login(), ordinary()])
+    assert "chain:default-login-amplified" in titles(cs)
+    chain = next(c for c in cs if c["key"] == "chain:default-login-amplified")
+    assert chain["severity"] == "Critical" and "1 issue" in chain["evidence"]
+    assert "Default credentials accepted on a web admin panel" in chain["evidence"]
+    # a default login with nothing else on the host is already Critical on its own, not a chain
+    assert "chain:default-login-amplified" not in titles(insights.chains([default_login()]))
+
+
+def test_a_default_login_counts_as_the_way_in_for_an_exploited_flaw():
+    kev = {"source": "cve-local", "title": "CVE-2024-9", "severity": "Critical",
+           "tags": ["cve", "kev"], "affected_url": "https://x"}
+    cs = insights.chains([kev, default_login()])
+    assert "chain:exploited-and-exposed" in titles(cs)
+
+
 def test_no_chain_without_both_halves():
     # A secret alone, an admin alone, and ordinary findings imply nothing on their own.
     assert insights.chains([secret()]) == []

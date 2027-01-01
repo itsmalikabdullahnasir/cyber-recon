@@ -82,6 +82,11 @@ def _is_takeover(f: dict) -> bool:
     return f.get("source") == "subdomain_takeover"
 
 
+def _is_default_login(f: dict) -> bool:
+    """A confirmed working default credential -- not a reachable surface but proven access."""
+    return f.get("source") == "default-creds" or "default-creds" in _tags(f)
+
+
 def _confirmed(f: dict) -> bool:
     return f.get("verification") == "confirmed" or "corroborated" in (f.get("tags") or [])
 
@@ -112,6 +117,7 @@ def chains(findings: list[dict]) -> list[dict]:
     corses = [f for f in findings if _is_cors(f)]
     apis = [f for f in findings if _is_api(f)]
     vcs = [f for f in findings if _is_vcs(f)]
+    defaults = [f for f in findings if _is_default_login(f)]
     out: list[dict] = []
 
     # A. An exposed secret and a reachable admin surface on the same host: read the
@@ -131,8 +137,8 @@ def chains(findings: list[dict]) -> list[dict]:
 
     # B. A flaw that is being exploited in the wild, on a host that also exposes sensitive
     #    surface: a known exploit plus somewhere it immediately pays off.
-    if exploited and (secrets or admins):
-        side = secrets or admins
+    if exploited and (secrets or admins or defaults):
+        side = secrets or defaults or admins
         out.append({
             "title": "Actively-exploited flaw on a host that also exposes sensitive surface",
             "severity": "Critical", "finding_priority": "Critical", "key": "chain:exploited-and-exposed",
@@ -205,6 +211,22 @@ def chains(findings: list[dict]) -> list[dict]:
                          f"source: {_names(vcs)} | software: {_names(identifiable)}"),
             "remediation": ("Block the version-control directory at the web server (it should never be served), "
                             "rotate any secrets it held, and patch the identified software."),
+        })
+
+    # H. A working default login AND other issues on the same host: this is not a reachable
+    #    surface but proven access -- whoever walks in with the default owns that panel and is
+    #    already positioned to reach the host's other findings. Strongest "way in" there is.
+    logged_in_rest = [f for f in findings if not _is_default_login(f)]
+    if defaults and logged_in_rest:
+        out.append({
+            "title": "A working default login, on a host that carries other issues",
+            "severity": "Critical", "finding_priority": "Critical", "key": "chain:default-login-amplified",
+            "affected_url": _where(defaults, logged_in_rest), "tags": ["chain", "exploit-chain"],
+            "evidence": ("A default credential was accepted here, so an attacker already has proven access "
+                         f"to that surface and is positioned to reach the host's other {len(logged_in_rest)} "
+                         f"issue(s). Parts — default login: {_names(defaults)} | also: {_names(logged_in_rest)}"),
+            "remediation": ("Change the default credentials now and rotate anything they could reach, then "
+                            "close the other issues -- the login makes them reachable from inside."),
         })
 
     # C. A host that can be hijacked AND carries other issues: whoever claims the name
