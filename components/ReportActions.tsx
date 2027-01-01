@@ -94,9 +94,15 @@ function buildReport(target: Target, data: ReportData): string {
   const table = (head: string[], rows: string[][], empty = "") =>
     rows.length ? `<table><thead><tr>${head.map((cell) => `<th>${cell}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p>${empty}</p>`;
 
-  // Synthesized exploit chains (insight): issues that combine into one higher-impact path.
-  // Worst-first, they lead the report so a reader sees the real attack paths before the list.
-  const chains = open.filter((finding) => finding.source === "insight");
+  // Synthesized insights (source "insight"): exploit chains that combine into one path, and
+  // "systemic" issues that recur across many hosts. Both lead the report, each under its own
+  // heading, so a reader sees the real attack paths and the shared mistakes before the list.
+  const insightsOpen = open.filter((finding) => finding.source === "insight");
+  const chains = insightsOpen.filter((finding) => !(finding.tags ?? []).includes("systemic"));
+  const systemic = insightsOpen.filter((finding) => (finding.tags ?? []).includes("systemic"));
+  const insightSection = (title: string, lead: string, items: Finding[]) => items.length
+    ? `<h2>${title} (${items.length})</h2><p>${lead}</p>${items.map((finding) => `<section class="finding"><h3>${escapeHtml(titleOf(finding))} ${badge(finding.severity)}</h3>${finding.evidence ? `<p class="pre">${escapeHtml(finding.evidence.slice(0, EVIDENCE_LENGTH))}</p>` : ""}${finding.remediation ? `<p class="meta">${escapeHtml(finding.remediation)}</p>` : ""}</section>`).join("")}`
+    : "";
   const nothing = data.finishedScans
     ? "No open findings recorded by your scans. This does not prove that there are none: scans only find what their checks look for."
     : "No scan of this target has finished yet, so nothing was checked.";
@@ -159,9 +165,9 @@ function buildReport(target: Target, data: ReportData): string {
     <div class="stat"><b>${data.names}</b><span>Names</span></div>
   </div>
 
-  ${chains.length ? `<h2>Attack paths (${chains.length})</h2>
-  <p>Separate issues that line up into a single, higher-impact path. Each names the findings it builds on — fixing any one link breaks the chain.</p>
-  ${chains.map((chain) => `<section class="finding"><h3>${escapeHtml(titleOf(chain))} ${badge(chain.severity)}</h3>${chain.evidence ? `<p class="pre">${escapeHtml(chain.evidence.slice(0, EVIDENCE_LENGTH))}</p>` : ""}${chain.remediation ? `<p class="meta">${escapeHtml(chain.remediation)}</p>` : ""}</section>`).join("")}` : ""}
+  ${insightSection("Attack paths", "Separate issues that line up into a single, higher-impact path. Each names the findings it builds on — fixing any one link breaks the chain.", chains)}
+
+  ${insightSection("Systemic issues", "One problem repeated across many hosts — a shared configuration or deployment, best fixed once at the shared layer.", systemic)}
 
   <h2>Changes since ${escapeHtml(day(data.since))}</h2>
   <p class="meta">${data.sinceReport ? "Since the last report made in this browser." : "The last 30 days, because no earlier report was made in this browser."}</p>
