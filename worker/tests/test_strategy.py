@@ -127,3 +127,16 @@ def test_a_php_framework_guess_is_vetoed_on_a_dotnet_stack():
 def test_empty_input_is_a_blank_strategy():
     s = classify(None)
     assert s == Strategy() and s.summary() == ""
+
+
+def test_escalation_deepens_the_later_discovery_stages():
+    # The engine sets escalate after a serious finding; on its own it deepens the crawl,
+    # the API hunt and the wordlists, and shows up in the summary -- even with no stack.
+    s = Strategy(escalate=True, escalate_reason="a default login was accepted")
+    assert s.katana_browser_seconds(20) == 40
+    assert s.api_fuzz_seconds(60) == 90
+    assert "api" in s.wordlist_keys()
+    assert "deeper surface mapping" in s.summary() and "default login" in s.summary()
+    # A plain scan with nothing found does none of that.
+    plain = Strategy()
+    assert plain.katana_browser_seconds(20) == 20 and plain.wordlist_keys() == [] and plain.summary() == ""

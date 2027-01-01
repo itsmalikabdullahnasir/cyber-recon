@@ -564,6 +564,8 @@ class Pipeline:
             summary += f"\nTop risks — {top}"
         # A monitor reports only when something changed.
         changed = self.findings_new or self.findings_reopened or any((self.diff or {}).get("counts", {}).values())
+        if self.scan.get("schedule_id") and self.s.enable_adaptive_monitor:
+            self._adapt_schedule(bool(changed))
         if changed or not self.scan.get("schedule_id"):
             self.db.notify(self.email, f"✅ Scan complete: {self.scan['input']}", summary, self.target_id)
             self.db.activity(self.target_id, f"Recon scan ({self.mode}) finished", summary)
@@ -575,6 +577,31 @@ class Pipeline:
                 + (f" {self.findings_reopened} fixed finding(s) reopened." if self.findings_reopened else "")
                 + (f"\n{trend}" if trend else "")
                 + (f"\n**Fix first:** {top}" if top else ""))
+
+    def _adapt_schedule(self, changed: bool) -> None:
+        """Context-aware cadence (opt-in): a monitor of a target that keeps changing stays on
+        its set interval; one whose scans come back quiet is backed off, a step at a time up to
+        a cap, to save effort on stable targets. It never runs more often than the user asked --
+        the set interval is the floor -- and any change resets it, so detection never slows past
+        one quiet window. Off unless ENABLE_ADAPTIVE_MONITOR is set."""
+        sid = self.scan["schedule_id"]
+        rows = self.db.select("scan_schedules", {"id": f"eq.{sid}", "enabled": "eq.true"}, "id,every_hours,quiet_runs")
+        if not rows:
+            return
+        every = max(1, int(rows[0].get("every_hours") or 24))
+        cap = max(every, int(self.s.monitor_backoff_max_hours or every))
+        if changed:
+            quiet, hours = 0, every
+        else:
+            quiet = min(int(rows[0].get("quiet_runs") or 0) + 1, 60)
+            hours = min(every * (quiet + 1), cap)
+        nxt = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+        try:
+            self.db.update("scan_schedules", {"id": f"eq.{sid}"}, {"quiet_runs": quiet, "next_run_at": nxt}, columns="id")
+            self.log.add("note", "Monitor cadence: " + (f"change seen, back to every {every}h."
+                         if changed else f"quiet again, next check in {hours}h."), "info")
+        except Exception:
+            log.warning("could not adapt the schedule cadence for %s", sid, exc_info=True)
 
     def _end_failed(self, error: str) -> None:
         self._close_stages("failed", error=error[:200])
@@ -806,14 +833,35 @@ class Pipeline:
             if name not in self.probes:
                 tech.update(row.get("tech") or [])
         waf = next((h["waf"] for h in self.hosts.values() if h.get("waf")), None)
-        return classify(sorted(tech), waf)
+        s = classify(sorted(tech), waf)
+        # Feedback loop: if the scan has already found something serious, later discovery
+        # stages dig deeper to map the surface. Recomputed each call, so it turns on as soon
+        # as the finding that justifies it lands.
+        if reason := self._escalation_reason():
+            s.escalate = True
+            s.escalate_reason = reason
+        return s
+
+    # A finding serious enough to justify spending more effort mapping the rest of the surface.
+    def _escalation_reason(self) -> str | None:
+        for f in self.saved.values():
+            src, tags = f.get("source"), (f.get("tags") or [])
+            if src == "default-creds":
+                return "a default login was accepted"
+            if src == "subdomain_takeover":
+                return "a host can be taken over"
+            if "kev" in tags:
+                return "a flaw known to be exploited in the wild"
+            if f.get("verification") == "confirmed" and ("exposure" in tags or src == "exposure"):
+                return "a secret or config file is exposed"
+        return None
 
     def _note_strategy(self) -> None:
         """Tell the reader what the stack is and how the scan will adapt to it."""
         s = self._strategy()
         summary = s.summary()
         if summary:
-            self.log.add("note", summary, "info", strategy=s.labels)
+            self.log.add("note", summary, "info", strategy=s.labels + (["escalate"] if s.escalate else []))
 
     def _rank(self, name: str) -> tuple:
         probe = self.probes.get(name) or {}
@@ -1815,6 +1863,10 @@ class Pipeline:
         for host_id, ip in mine.items():
             for chain in insights.chains(by_host[host_id]):
                 rows.append(self._row(chain, "insight", "chain", ip, chain.get("affected_url") or ip))
+        # Scan-wide: one finding for an issue that recurs across many hosts (a shared mistake),
+        # instead of the same row per host. Attributed to the apex, so it has no single host.
+        for wide in insights.systemic(by_host):
+            rows.append(self._row(wide, "insight", "systemic", self.apex or self.domain, wide.get("affected_url")))
         if rows:
             self._save_findings(rows)
             self.log.add("insight_chains", "Risk patterns across your findings — "

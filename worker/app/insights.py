@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import re
 
+# Severity order for picking a finding group's worst. Local, so insights needs no pipeline import.
+SEVERITY_RANK = {"Critical": 5, "High": 4, "Medium": 3, "Low": 2, "Info": 1}
+
 # A secret/source file whose exposure is serious on its own; the rare gate for chain A/B.
 _SECRET = re.compile(
     r"(\.env|\.git(/|$)|\.svn|\.aws|\.ssh|id_rsa|wp-config|web\.config|\.npmrc|\.htpasswd"
@@ -103,6 +106,61 @@ def _where(*groups: list[dict]) -> str | None:
 def _names(findings: list[dict], cap: int = 8) -> str:
     seen = sorted({(f.get("title") or f.get("source") or "finding") for f in findings})
     return "; ".join(seen[:cap]) + (f"; +{len(seen) - cap} more" if len(seen) > cap else "")
+
+
+def _shape(title: str) -> str:
+    """A title reduced to its shape -- paths, versions, numbers and quoted names stripped --
+    so 'Exposed /a' and 'Exposed /b' share one shape. Mirrors the pipeline's fp_shape, kept
+    local so this module stays free of pipeline imports."""
+    t = (title or "").lower()
+    t = re.sub(r"https?://\S+|/\S+", " ", t)
+    t = re.sub(r"['\"][^'\"]*['\"]", " ", t)
+    t = re.sub(r"\b[0-9a-f]{6,}\b", " ", t)
+    t = re.sub(r"[^a-z ]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()[:120]
+
+
+def systemic(by_host: dict[str, list[dict]], min_hosts: int = 5) -> list[dict]:
+    """One issue repeated across many hosts of a target is not N problems but one: a shared
+    config or deploy mistake. Given the target's open findings grouped by host, this returns a
+    'widespread' finding for every (check, title-shape) that recurs on at least `min_hosts`
+    distinct hosts -- so the report says 'missing security header on 48 hosts' once, with the
+    fix, instead of 48 rows. Keyed per shape so a re-scan updates it, and severity is kept at
+    the group's worst so aggregation never inflates a risk."""
+    groups: dict[tuple[str, str], set[str]] = {}
+    sample: dict[tuple[str, str], dict] = {}
+    for host_id, found in by_host.items():
+        if not host_id:
+            continue
+        for f in found:
+            if f.get("source") == "insight":   # never fold chains/systemic into a systemic
+                continue
+            shape = (f.get("source") or "", _shape(f.get("title") or ""))
+            if not shape[1]:
+                continue
+            groups.setdefault(shape, set()).add(host_id)
+            cur = sample.get(shape)
+            if cur is None or SEVERITY_RANK.get(f.get("severity"), 0) > SEVERITY_RANK.get(cur.get("severity"), 0):
+                sample[shape] = f
+    out: list[dict] = []
+    for shape, hosts in groups.items():
+        n = len(hosts)
+        if n < min_hosts:
+            continue
+        f = sample[shape]
+        sev = f.get("severity") or "Info"
+        base = (f.get("title") or "an issue").strip()
+        out.append({
+            "title": f"Widespread: {base} — on {n} hosts",
+            "severity": sev, "finding_priority": sev, "key": f"systemic:{shape[0]}:{shape[1]}",
+            "tags": ["systemic"],
+            "evidence": (f"The same issue ({f.get('source') or 'a check'}: \"{base}\") is open on {n} "
+                         "separate hosts of this target, which points to one shared configuration or "
+                         "deployment, not unrelated mistakes. Fixing it in one place likely clears all of them."),
+            "remediation": ("Treat this as a single fix at the shared layer (base image, template, reverse "
+                            "proxy, or deploy pipeline) rather than host by host, then re-scan to confirm."),
+        })
+    return out
 
 
 def chains(findings: list[dict]) -> list[dict]:

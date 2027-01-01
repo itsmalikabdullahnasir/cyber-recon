@@ -110,6 +110,29 @@ def test_a_default_login_counts_as_the_way_in_for_an_exploited_flaw():
     assert "chain:exploited-and-exposed" in titles(cs)
 
 
+def test_one_issue_across_many_hosts_is_systemic():
+    by_host = {f"h{i}": [{"source": "web_headers", "title": "No CSP header", "severity": "Low"}] for i in range(6)}
+    out = insights.systemic(by_host, min_hosts=5)
+    assert len(out) == 1
+    assert out[0]["key"] == "systemic:web_headers:no csp header"
+    assert "on 6 hosts" in out[0]["title"] and out[0]["severity"] == "Low" and "systemic" in out[0]["tags"]
+
+
+def test_below_threshold_is_not_systemic():
+    by_host = {f"h{i}": [{"source": "web_headers", "title": "No CSP header", "severity": "Low"}] for i in range(3)}
+    assert insights.systemic(by_host, min_hosts=5) == []
+
+
+def test_systemic_ignores_chains_and_keeps_the_worst_severity():
+    by_host = {f"h{i}": [
+        {"source": "insight", "title": "a chain", "severity": "Critical", "tags": ["chain"]},
+        {"source": "cve-local", "title": f"nginx 1.18 CVE-2021-{i}", "severity": "High" if i == 0 else "Medium"},
+    ] for i in range(5)}
+    out = insights.systemic(by_host, min_hosts=5)
+    assert len(out) == 1  # the insight row is never folded into a systemic one
+    assert out[0]["key"].startswith("systemic:cve-local:") and out[0]["severity"] == "High"
+
+
 def test_no_chain_without_both_halves():
     # A secret alone, an admin alone, and ordinary findings imply nothing on their own.
     assert insights.chains([secret()]) == []

@@ -193,6 +193,11 @@ class Settings:
     max_output_mb: int = field(default_factory=lambda: _int("MAX_OUTPUT_MB", 200))
     # Monitors add no scans while more than this many are waiting.
     schedule_queue_cap: int = field(default_factory=lambda: _int("SCHEDULE_QUEUE_CAP", 200))
+    # Adaptive cadence (opt-in): back a monitor off when its scans keep coming back quiet, up
+    # to this cap, and snap back to its set interval the moment something changes. Never runs
+    # more often than the user asked; off unless enabled.
+    enable_adaptive_monitor: bool = field(default_factory=lambda: _bool("ENABLE_ADAPTIVE_MONITOR", False))
+    monitor_backoff_max_hours: int = field(default_factory=lambda: _int("MONITOR_BACKOFF_MAX_HOURS", 168))
 
     # Per-command timeouts, seconds.
     subfinder_timeout: int = field(default_factory=lambda: _int("SUBFINDER_TIMEOUT", 600))

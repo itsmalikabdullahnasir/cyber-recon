@@ -80,15 +80,20 @@ class Strategy:
     dotnet: bool = False
     framework: str | None = None
     labels: list[str] = field(default_factory=list)
+    # Set by the engine, not classify(): the scan has already turned up something serious
+    # (an exposed secret, a working default login, a known-exploited flaw, a takeover), so the
+    # later discovery stages dig deeper to map the surface that is now clearly worth mapping.
+    escalate: bool = False
+    escalate_reason: str | None = None
 
     def katana_browser_seconds(self, base: int) -> int:
-        """A SPA earns a longer browser crawl (its routes live there); capped so a
-        many-host scan cannot run away."""
-        return min(base * 2, 90) if self.spa and base > 0 else base
+        """A SPA -- or a scan that has already found something serious -- earns a longer
+        browser crawl (its routes live there); capped so a many-host scan cannot run away."""
+        return min(base * 2, 90) if (self.spa or self.escalate) and base > 0 else base
 
     def api_fuzz_seconds(self, base: int) -> int:
-        """An API-first backend earns a longer hidden-route hunt."""
-        return min(int(base * 1.5), 240) if self.api_heavy and base > 0 else base
+        """An API-first backend, or an escalated scan, earns a longer hidden-route hunt."""
+        return min(int(base * 1.5), 240) if (self.api_heavy or self.escalate) and base > 0 else base
 
     def paced(self, threads: int, rate: int) -> tuple[int, int]:
         """How hard a brute-force may push. Behind a WAF, go gentler: a flood of fast
@@ -107,7 +112,7 @@ class Strategy:
         keys: list[str] = []
         if self.cms == "wordpress":
             keys.append("wordpress")
-        if self.spa or self.api_heavy:
+        if self.spa or self.api_heavy or self.escalate:
             keys.append("api")
         if self.dotnet:
             keys.append("dotnet")
@@ -131,7 +136,7 @@ class Strategy:
 
     def summary(self) -> str:
         """One line for the scan log, or '' when nothing stood out."""
-        if not self.labels:
+        if not self.labels and not self.escalate:
             return ""
         plan = []
         if self.spa:
@@ -142,8 +147,11 @@ class Strategy:
             plan.append(f"{self.cms} checks")
         if self.framework:
             plan.append(f"{self.framework} paths")
+        if self.escalate:
+            plan.append("deeper surface mapping")
         tail = f" \u2192 {', '.join(plan)}" if plan else ""
-        return f"Stack: {', '.join(self.labels)}{tail}."
+        extra = f" Escalated: {self.escalate_reason}." if self.escalate and self.escalate_reason else ""
+        return f"Stack: {', '.join(self.labels) or 'nothing stood out'}{tail}.{extra}"
 
 
 def classify(tech: list[str] | None, waf: str | None = None) -> Strategy:
