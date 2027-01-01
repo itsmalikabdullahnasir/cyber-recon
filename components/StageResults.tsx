@@ -8,9 +8,15 @@ import { Icon, Spinner, type IconName } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
 import { COMMON_PORTS, SEVERITY_ORDER, type Endpoint, type Finding, type Host, type Scan, type Subdomain } from "@/lib/types";
 
-export type ScanDetails = { hosts: Host[]; subs: Subdomain[]; finds: Finding[]; endpoints: Endpoint[] };
+export type ScanDetails = {
+  hosts: Host[]; subs: Subdomain[]; finds: Finding[]; endpoints: Endpoint[];
+  // A kind is "capped" when it filled the row limit, so there are more than we read. The
+  // count for it is then a floor ("1,000+"), and the full set lives on the target page.
+  capped: { hosts: boolean; subs: boolean; finds: boolean; endpoints: boolean };
+};
 
-/** The most rows read per kind. The counters of the scan are always complete. */
+/** The most rows read per kind. The endpoints come worst-first (highest interest), so a cap
+ *  keeps the few worth looking at, not a random thousand. */
 const LIMIT = 1000;
 const SHOWN = 60;
 
@@ -20,11 +26,12 @@ async function loadScanDetails(scanId: string): Promise<ScanDetails> {
     supabase.from("hosts").select("*").eq("scan_id", scanId).order("risk_score", { ascending: false, nullsFirst: false }).limit(LIMIT),
     supabase.from("subdomains").select("*").eq("scan_id", scanId).order("name").limit(LIMIT),
     supabase.from("findings").select("*").eq("scan_id", scanId).order("severity", { ascending: false }).limit(LIMIT),
-    supabase.from("endpoints").select("*").eq("scan_id", scanId).order("url").limit(LIMIT),
+    supabase.from("endpoints").select("*").eq("scan_id", scanId).order("interest", { ascending: false }).order("url").limit(LIMIT),
   ]);
   const failed = hosts.error ?? subs.error ?? finds.error ?? endpoints.error;
   if (failed) throw new Error(failed.message);
-  return { hosts: hosts.data ?? [], subs: subs.data ?? [], finds: finds.data ?? [], endpoints: endpoints.data ?? [] };
+  const rows = { hosts: hosts.data ?? [], subs: subs.data ?? [], finds: finds.data ?? [], endpoints: endpoints.data ?? [] };
+  return { ...rows, capped: { hosts: rows.hosts.length >= LIMIT, subs: rows.subs.length >= LIMIT, finds: rows.finds.length >= LIMIT, endpoints: rows.endpoints.length >= LIMIT } };
 }
 
 export type LoadedDetails = { details: ScanDetails | null; error: string | null; retry: () => void };
@@ -77,7 +84,7 @@ export function stageCount(stage: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
-const plural = (n: number, one: string) => `${n.toLocaleString()} ${n === 1 ? one : one + "s"}`;
+const plural = (n: number, one: string, atLeast = false) => `${n.toLocaleString()}${atLeast ? "+" : ""} ${n === 1 && !atLeast ? one : one + "s"}`;
 
 /** The one-line count for a check's collapsed row. It counts exactly what the dropdown
  *  lists -- pages for the page-finders, names for the name-finders, ports, certificates
@@ -90,28 +97,28 @@ export function stageSummary(name: string, stage: Record<string, unknown>, data:
     return n === undefined ? null : `${n.toLocaleString()} found`;
   }
   if (name === "nmap") {
-    return plural(data.hosts.reduce((sum, host) => sum + (host.ports?.length ?? 0), 0), "open port");
+    return plural(data.hosts.reduce((sum, host) => sum + (host.ports?.length ?? 0), 0), "open port", data.capped.hosts);
   }
   if (name === "validator") {
     const n = data.finds.filter((finding) => finding.verification && finding.verification !== "unverified").length;
-    return `${n.toLocaleString()} ${n === 1 ? "finding" : "findings"} re-checked`;
+    return `${n.toLocaleString()}${data.capped.finds ? "+" : ""} ${n === 1 && !data.capped.finds ? "finding" : "findings"} re-checked`;
   }
   const found = findingsOf(name, data.finds).length;
   if (NAME_STAGES.includes(name)) {
     const subs = name === "ipv6" ? data.subs.filter((sub) => sub.ipv6?.length).length : data.subs.length;
-    return plural(subs + found, "name");
+    return plural(subs + found, "name", data.capped.subs || data.capped.finds);
   }
   if (name === "httpx" || name === "fingerprint") {
-    return plural(data.subs.filter((sub) => sub.http_status || sub.url).length + found, "site");
+    return plural(data.subs.filter((sub) => sub.http_status || sub.url).length + found, "site", data.capped.subs || data.capped.finds);
   }
   if (name === "tls_cert") {
-    return plural(data.subs.filter((sub) => sub.cert).length + found, "certificate");
+    return plural(data.subs.filter((sub) => sub.cert).length + found, "certificate", data.capped.subs || data.capped.finds);
   }
   if (ENDPOINT_STAGES.includes(name)) {
     const pages = data.endpoints.filter((endpoint) => endpoint.sources?.some((source) => source.replaceAll("-", "_") === name || (name === "dirs" && source === "feroxbuster"))).length;
-    return plural(pages + found, "page");
+    return plural(pages + found, "page", data.capped.endpoints || data.capped.finds);
   }
-  return plural(found, "finding");
+  return plural(found, "finding", data.capped.finds);
 }
 
 function formatStageValue(value: unknown): string {

@@ -162,7 +162,7 @@ export interface Certificate {
 export interface Endpoint {
   id: string; target_id: string; scan_id: string | null; host: string; url: string; path: string; method: string;
   params: string[] | null; sources: string[] | null; status: number | null; first_seen: string; last_seen: string;
-  kind: "page" | "form" | "api" | "script" | "sourcemap" | "path" | "url";
+  kind: "page" | "form" | "api" | "script" | "sourcemap" | "path" | "url"; interest: number | null;
 }
 
 export type AssetEventKind =

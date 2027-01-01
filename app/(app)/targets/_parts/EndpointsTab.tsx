@@ -55,7 +55,7 @@ export function EndpointsTab({ targetId }: { targetId: string }) {
     if (kind) query = query.eq("kind", kind);
     if (host) query = query.eq("host", host);
     const from = (page - 1) * PAGE_SIZE;
-    void query.order("host").order("path").order("id").range(from, from + PAGE_SIZE - 1).then(({ data, count, error }) => {
+    void query.order("interest", { ascending: false }).order("host").order("path").order("id").range(from, from + PAGE_SIZE - 1).then(({ data, count, error }) => {
       if (!active) return;
       const failed = error && error.code !== "PGRST103" ? error.message : undefined;
       setLoaded((current) => (failed ? { key, rows: current?.rows ?? [], total: current?.total ?? 0, error: failed } : { key, rows: (data ?? []) as Endpoint[], total: count ?? 0 }));
