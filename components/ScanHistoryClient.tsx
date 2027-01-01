@@ -131,6 +131,12 @@ export function ScanHistoryClient({ scan: initial, logs: initialLogs, logError }
         )}
       </Card>
 
+      {scan.status === "done" && scan.ai_summary && (
+        <Card>
+          <CardHeader icon="info" title="In plain language" sub="AI-generated — verify against the checks and findings below" />
+          <p className="mt-4 whitespace-pre-line text-[13px] leading-relaxed text-muted">{scan.ai_summary}</p>
+        </Card>
+      )}
       {scan.status === "done" && <ScanChanges key={scan.finished_at} scanId={scan.id} targetId={scan.target_id} input={scan.input} />}
       <Checks scan={scan} active={active} startOpen={open} />
       <Log logs={logs} error={logError} active={active} startOpen={open} />

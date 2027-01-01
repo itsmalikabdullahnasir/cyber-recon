@@ -9,6 +9,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getUser } from "@/lib/supabase/user";
 import type { Severity } from "@/lib/types";
 import { askWorker } from "./ask";
+import { CveExplain } from "./CveExplain";
 import { PublicRecord } from "./PublicRecord";
 
 const SEVERITIES: Severity[] = ["Low", "Medium", "High", "Critical"];
@@ -56,6 +57,10 @@ export default async function CvePage({ params }: { params: Promise<{ id: string
         )}
         <a href={`https://nvd.nist.gov/vuln/detail/${id}`} target="_blank" rel="noreferrer" className="btn btn-sm mt-4"><Icon name="external" size={14} /> Public page (NVD)</a>
       </Card>
+
+      <Suspense fallback={null}>
+        <CveExplain id={id} />
+      </Suspense>
 
       <Suspense fallback={<p role="status" className="card p-5 text-sm text-muted">Reading fixed versions and links from the public list...</p>}>
         <PublicRecord id={id} cve={cve ?? null} />

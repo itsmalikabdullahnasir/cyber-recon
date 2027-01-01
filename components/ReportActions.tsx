@@ -17,7 +17,7 @@ const EVENTS = 200;
 
 type ReportData = {
   hosts: Host[]; hostById: Map<string, Host>; findings: Finding[]; scope: ScopeEntry[]; names: number;
-  scans: number; finishedScans: number; lastScan: string | null;
+  scans: number; finishedScans: number; lastScan: string | null; aiSummary: string | null;
   events: AssetEvent[]; eventCount: number; since: string; sinceReport: boolean;
 };
 
@@ -36,7 +36,7 @@ async function loadReportData(targetId: string): Promise<ReportData> {
       .select("*").eq("target_id", targetId).order("id").range(from, to) as never),
     selectAll<ScopeEntry>((from, to) => supabase.from("scope_entries").select("*").eq("target_id", targetId).order("id").range(from, to) as never),
     supabase.from("scans").select("id", { count: "exact", head: true }).eq("target_id", targetId),
-    supabase.from("scans").select("finished_at", { count: "exact" }).eq("target_id", targetId).eq("status", "done").order("finished_at", { ascending: false, nullsFirst: false }).limit(1),
+    supabase.from("scans").select("finished_at, ai_summary", { count: "exact" }).eq("target_id", targetId).eq("status", "done").order("finished_at", { ascending: false, nullsFirst: false }).limit(1),
     supabase.from("subdomains").select("id", { count: "exact", head: true }).eq("target_id", targetId),
     supabase.from("asset_events").select("*", { count: "exact" }).eq("target_id", targetId).gte("created_at", since).order("id", { ascending: false }).limit(EVENTS),
   ]);
@@ -48,6 +48,7 @@ async function loadReportData(targetId: string): Promise<ReportData> {
   return {
     hosts, hostById: new Map(hosts.map((host) => [host.id, host])), findings, scope, names: names.count ?? 0,
     scans: scans.count ?? 0, finishedScans: finished.count ?? 0, lastScan: finished.data?.[0]?.finished_at ?? null,
+    aiSummary: (finished.data?.[0] as { ai_summary?: string | null } | undefined)?.ai_summary ?? null,
     events: (events.data ?? []) as AssetEvent[], eventCount: events.count ?? 0, since, sinceReport: before !== null,
   };
 }
@@ -144,6 +145,7 @@ function buildReport(target: Target, data: ReportData): string {
     .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; }
     .critical { background: #fee2e2; color: #991b1b; } .high { background: #ffedd5; color: #9a3412; } .medium { background: #fef3c7; color: #92400e; } .low { background: #e0f2fe; color: #075985; }
     ul { padding-left: 18px; } .footer { margin-top: 40px; padding-top: 12px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 11px; }
+    .ai { border-left: 3px solid #cbd5e1; background: #f8fafc; border-radius: 0 6px 6px 0; padding: 10px 14px; margin: 10px 0; }
     @media print { body { padding: 0; max-width: none; } .print-btn { display: none; } tr, h3, dl { break-inside: avoid; } h2, h3, h4 { break-after: avoid; } }
   </style>
 </head>
@@ -158,6 +160,7 @@ function buildReport(target: Target, data: ReportData): string {
 
   <h2>Summary</h2>
   <p>${open.length ? `Your scans recorded ${plural(open.length, "open finding")}. ${count("Critical") + count("High") ? `Start with the ${count("Critical") + count("High")} rated critical or high.` : "None is rated critical or high."}` : nothing}</p>
+  ${data.aiSummary ? `<div class="ai"><p class="meta">In plain language — AI-generated from the last scan, verify against the findings below.</p><p class="pre">${escapeHtml(data.aiSummary)}</p></div>` : ""}
   <div class="stats">
     ${SEVERITIES.map((severity) => `<div class="stat"><b>${count(severity)}</b><span>${severity}, open</span></div>`).join("")}
     <div class="stat"><b>${fixed.length}</b><span>Fixed</span></div>

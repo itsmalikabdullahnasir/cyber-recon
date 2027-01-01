@@ -271,6 +271,7 @@ export interface Scan {
   findings_updated?: number;
   findings_resolved?: number;
   failed_stages?: number;
+  ai_summary?: string | null;
   diff?: {
     baseline?: boolean;
     counts?: Partial<Record<AssetEventKind, number>>;
