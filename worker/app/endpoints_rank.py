@@ -13,7 +13,9 @@ import re
 # Paths worth attention first: admin/management surface, auth, exposed secrets/config,
 # uploads, debug/monitoring, and the docs that map an app's whole surface.
 _HIGH = re.compile(
-    r"(/\.(?:git|svn|hg|env|aws|ssh)\b|/wp-config|/web\.config|/\.htpasswd|/admin|/login|/signin"
+    # /admin, /administrator, /administration -- but not /adminlte and other admin*-named
+    # front-end themes (the next char after the admin word must not be another letter).
+    r"(/\.(?:git|svn|hg|env|aws|ssh)\b|/wp-config|/web\.config|/\.htpasswd|/admin(?:istrat(?:or|ion))?(?![a-z])|/login|/signin"
     r"|/sign-in|/wp-admin|/phpmyadmin|/adminer|/manager/|/console|/dashboard|/actuator|/debug"
     r"|/_?debug|/graphql|/graphiql|/swagger|/openapi|/api-docs|/\.well-known/security|/backup"
     r"|/dump|/upload|/config(?:uration)?\b|/settings|/server-status|/metrics|/phpinfo|/shell|/cmd)",

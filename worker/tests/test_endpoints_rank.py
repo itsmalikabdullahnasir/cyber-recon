@@ -8,9 +8,17 @@ def score(path, **kw):
 
 def test_admin_and_auth_paths_rank_high():
     assert score("/admin") >= 60
+    assert score("/administrator/index.php") >= 60
+    assert score("/administration") >= 60
     assert score("/wp-admin/") >= 60
     assert score("/.git/config") >= 60
     assert score("/login", kind="form") >= 80  # a login form is the top of the pile
+
+
+def test_admin_named_themes_do_not_rank_as_admin():
+    # /adminlte and friends are front-end themes, not an admin surface.
+    assert score("/Content/adminlte/dist/css/x.css", kind="script") <= 5
+    assert score("/assets/adminkit/app.js", kind="script") <= 5
 
 
 def test_api_and_data_paths_rank_medium():
