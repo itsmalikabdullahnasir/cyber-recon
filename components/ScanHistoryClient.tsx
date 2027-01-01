@@ -7,7 +7,7 @@ import { canRepeat, useScanActions } from "@/components/changes/useScanActions";
 import { LocalTime, useHydrated } from "@/components/LocalTime";
 import { ModeBadge, scanDuration, scanState, scanStory, stageLabel, StateBadge } from "@/components/ScanBadges";
 import { StateIcon } from "@/components/ScanRow";
-import { StageBody, stageCount, StageMark, stageStatus, useScanDetails, type LoadedDetails } from "@/components/StageResults";
+import { StageBody, stageSummary, StageMark, stageStatus, useScanDetails, type LoadedDetails } from "@/components/StageResults";
 import { ScanLog as LogView } from "@/components/scans/ScanLog";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Icon, type IconName } from "@/components/ui/Icon";
@@ -183,7 +183,9 @@ function Fold({ icon, title, sub, startOpen, children }: { icon: IconName; title
 
 function Checks({ scan, active, startOpen }: { scan: Scan; active: boolean; startOpen: boolean }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const loaded = useScanDetails(scan, opened !== null);
+  // Load the results once a check is opened, and eagerly for a finished scan so every
+  // collapsed row can show a count that matches its dropdown (one scan per page).
+  const loaded = useScanDetails(scan, opened !== null || !active);
   const stages = scan.stages ?? {};
   const planned = (Array.isArray(scan.pipeline) ? scan.pipeline : []).filter((step) => step.enabled).map((step) => step.id);
   const groups = groupStages([...planned, ...Object.keys(stages)]);
@@ -225,7 +227,9 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
   // A check still marked "running" after the scan ended never finished.
   const state = !active && stage.status === "running" ? "stopped" : stage.status;
   const { label, className } = stageStatus(state);
-  const count = stageCount(stage);
+  // Done stages count their real rows once results load; other states fall back to the
+  // worker's live number (data=null makes stageSummary use the payload count).
+  const summary = stageSummary(id, stage, state === "done" ? loaded.details : null);
   const note = [stage.error, stage.warning, stage.detail].find((value) => typeof value === "string" && value) as string | undefined;
   return (
     <li>
@@ -233,7 +237,7 @@ function Check({ id, stage, active, open, onToggle, loaded }: { id: string; stag
         <Icon name={stageIcon(id)} size={17} className="text-accent" />
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">{stageLabel(id)}<ToolTags id={id} /></span>
         <StageMark status={state} />
-        <span className="text-xs tabular-nums text-muted"><span className={className}>{label}</span>{count !== undefined && `, ${count.toLocaleString()} found`}</span>
+        <span className="text-xs tabular-nums text-muted"><span className={className}>{label}</span>{summary && `, ${summary}`}</span>
         <Icon name="chevron-down" size={14} className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />
         {note && !open && <span className={`basis-full truncate pl-[27px] text-xs ${state === "failed" ? "text-danger" : "text-muted"}`}>{note}</span>}
       </button>

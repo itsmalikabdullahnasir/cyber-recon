@@ -68,12 +68,50 @@ export function StageMark({ status }: { status: string }) {
   return icon === "spinner" ? <Spinner size={15} className={tint} /> : <Icon name={icon} size={15} strokeWidth={2} className={tint} />;
 }
 
-/** The most informative count in a stage's payload. */
+/** The most informative count in a stage's payload. Used only as a fallback before
+ *  the scan's results have loaded; once they have, stageSummary counts the real rows. */
 export function stageCount(stage: Record<string, unknown>): number | undefined {
   for (const key of ["found", "findings", "count", "live", "scanned", "done"]) {
     if (typeof stage[key] === "number") return stage[key] as number;
   }
   return undefined;
+}
+
+const plural = (n: number, one: string) => `${n.toLocaleString()} ${n === 1 ? one : one + "s"}`;
+
+/** The one-line count for a check's collapsed row. It counts exactly what the dropdown
+ *  lists -- pages for the page-finders, names for the name-finders, ports, certificates
+ *  or findings -- so the summary never says "1 found" over a list of hundreds. Until the
+ *  scan's results have loaded it falls back to the number the worker reported. */
+export function stageSummary(name: string, stage: Record<string, unknown>, data: ScanDetails | null): string | null {
+  if (name === "change_monitor") return null;
+  if (!data) {
+    const n = stageCount(stage);
+    return n === undefined ? null : `${n.toLocaleString()} found`;
+  }
+  if (name === "nmap") {
+    return plural(data.hosts.reduce((sum, host) => sum + (host.ports?.length ?? 0), 0), "open port");
+  }
+  if (name === "validator") {
+    const n = data.finds.filter((finding) => finding.verification && finding.verification !== "unverified").length;
+    return `${n.toLocaleString()} ${n === 1 ? "finding" : "findings"} re-checked`;
+  }
+  const found = findingsOf(name, data.finds).length;
+  if (NAME_STAGES.includes(name)) {
+    const subs = name === "ipv6" ? data.subs.filter((sub) => sub.ipv6?.length).length : data.subs.length;
+    return plural(subs + found, "name");
+  }
+  if (name === "httpx" || name === "fingerprint") {
+    return plural(data.subs.filter((sub) => sub.http_status || sub.url).length + found, "site");
+  }
+  if (name === "tls_cert") {
+    return plural(data.subs.filter((sub) => sub.cert).length + found, "certificate");
+  }
+  if (ENDPOINT_STAGES.includes(name)) {
+    const pages = data.endpoints.filter((endpoint) => endpoint.sources?.some((source) => source.replaceAll("-", "_") === name || (name === "dirs" && source === "feroxbuster"))).length;
+    return plural(pages + found, "page");
+  }
+  return plural(found, "finding");
 }
 
 function formatStageValue(value: unknown): string {
