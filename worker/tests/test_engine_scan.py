@@ -40,6 +40,8 @@ def test_api_surface_digest_is_paths_only_sensitive_first(monkeypatch, tmp_path)
         {"kind": "script", "method": "GET", "url": "https://h/main.js"},   # not an API route
         {"kind": "api", "method": "GET", "url": "https://h/"},              # bare root dropped
         {"kind": "api", "method": "GET", "url": "https://h/blog/list"},     # duplicate of the first
+        {"kind": "api", "method": "POST", "url": "https://h/cdn-cgi/rum"},  # CDN beacon -> noise
+        {"kind": "api", "method": "GET", "url": "https://h/site.webmanifest"},  # static -> noise
     ]
     surface = p._api_surface()
     assert surface[0] == "POST /api/login"          # a sensitive route sorts ahead of /blog/list
@@ -48,6 +50,8 @@ def test_api_surface_digest_is_paths_only_sensitive_first(monkeypatch, tmp_path)
     assert "secret123" not in " ".join(surface)      # query values never leave (boundary A)
     assert not any(s.endswith(" /") for s in surface)         # bare root dropped
     assert not any("main.js" in s for s in surface)           # scripts are not API routes
+    joined = " ".join(surface)
+    assert "cdn-cgi" not in joined and "webmanifest" not in joined  # CDN/static noise dropped
 
 
 ALL = [{"kind": "domain", "value": "example.com"}, {"kind": "wildcard", "value": "*.example.com"}]

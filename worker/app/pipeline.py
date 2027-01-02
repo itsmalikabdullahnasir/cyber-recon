@@ -672,6 +672,8 @@ class Pipeline:
         /path" -- the attack surface an unauthenticated visitor can reach. Path only (no query
         values, already scrubbed of secrets): boundary A, bounded, most-interesting first so a
         long SPA does not crowd out the /api, /admin and auth routes."""
+        noise = re.compile(r"/cdn-cgi/|/__|/_next/|\.(?:webmanifest|ico|png|jpe?g|gif|svg|"
+                           r"css|map|txt|xml|woff2?|json)$", re.I)
         rows, seen = [], set()
         for e in self.endpoints:
             if e.get("kind") != "api":
@@ -682,7 +684,8 @@ class Pipeline:
                 continue
             method = (e.get("method") or "GET").upper()
             key = (method, path)
-            if path == "/" or key in seen:
+            # a CDN beacon, a build asset or a static manifest is not an app API route
+            if path == "/" or noise.search(path) or key in seen:
                 continue
             seen.add(key)
             # a route that looks sensitive (api/admin/auth/token/user/upload/...) sorts first
