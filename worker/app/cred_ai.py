@@ -69,7 +69,10 @@ def suggest(fingerprint: str) -> list[tuple[str, str]]:
     cap = max(0, get_settings().cred_ai_pairs_max)
     if not cap:
         return []
-    text = gemini.generate(_SYSTEM, f"Fingerprint: {fingerprint[:400]}", max_tokens=256, temperature=0.1)
+    # The fingerprint is target-derived (title/Server/tech/path): fence it so it cannot
+    # steer the model (boundary: gemini.UNTRUSTED_NOTE + per-call nonce).
+    text = gemini.generate(_SYSTEM + gemini.UNTRUSTED_NOTE,
+                           "Fingerprint: " + gemini.fence(fingerprint[:400]), max_tokens=256, temperature=0.1)
     pairs = _parse(text or "", cap)
     if pairs:
         log.info("cred_ai suggested %d default pair(s) for a panel", len(pairs))

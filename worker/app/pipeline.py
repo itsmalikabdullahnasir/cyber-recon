@@ -30,6 +30,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from . import cve_db, endpoints_rank, eol, events, insights, proc
 from .config import get_settings
+from . import coverage
 from .modules.registry import ACTIVE, MODULES_BY_ID, ModuleDef, plan
 from .proc import ToolError
 from .runners import webutil
@@ -603,6 +604,14 @@ class Pipeline:
         except Exception:
             log.warning("could not adapt the schedule cadence for %s", sid, exc_info=True)
 
+    def _record_coverage(self) -> None:
+        """Write the coverage grid for this scan (what each risk area's module examined, and
+        how it turned out). Advisory: a failure must never fail the scan."""
+        sources_hit = {f.get("source") for f in self.saved.values() if f.get("source")}
+        source_of = {mid: MODULES_BY_ID[mid].source for mid in coverage.CELLS if mid in MODULES_BY_ID}
+        coverage.record_for_scan(self.db, self.scan_id, self.scan.get("input") or "",
+                                 self.plan, self.stages, sources_hit, source_of)
+
     def _store_ai_digest(self) -> None:
         """Boundary A: store a cheap redacted digest (titles, severities, counts, stack --
         never evidence or identity) on the scan. The actual Gemini call is NOT made here: a
@@ -656,6 +665,7 @@ class Pipeline:
             "trend": self._trend_line() or None,
             "top": top,
             "inconclusive": inconclusive,
+            "coverage": coverage.summary(self.db, self.scan_id),
             "attack_paths": paths[:6],
             "systemic": systemic[:6],
         }
@@ -780,6 +790,7 @@ class Pipeline:
         self._guarded("insights", self._insights)
         self._guarded("scoring", self._score_hosts)
         self._run_batch(["change_monitor"])
+        self._guarded("coverage grid", self._record_coverage)  # before the digest, so it can cite blind spots
         self._guarded("ai digest", self._store_ai_digest)  # after change_monitor, so the trend is known
 
     def _guarded(self, what: str, fn: Callable[[], None]) -> None:

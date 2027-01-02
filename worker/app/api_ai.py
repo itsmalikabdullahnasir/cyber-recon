@@ -58,8 +58,10 @@ def rank(routes: list[str], cap: int) -> list[str]:
     if not routes or cap <= 0 or not gemini.available():
         return []
     allowed = {r.split(" ", 1)[1] for r in routes if " " in r}
-    prompt = "Routes:\n" + "\n".join(f"- {r}" for r in routes)
-    text = gemini.generate(_SYSTEM, prompt, max_tokens=512, temperature=0.1)
+    # Routes come from the target's own JavaScript: fence them so a crafted path cannot
+    # carry an instruction to the model (boundary: gemini.UNTRUSTED_NOTE + per-call nonce).
+    prompt = "Routes:\n" + gemini.fence("\n".join(f"- {r}" for r in routes))
+    text = gemini.generate(_SYSTEM + gemini.UNTRUSTED_NOTE, prompt, max_tokens=512, temperature=0.1)
     picks = _parse(text or "", allowed, cap)
     if picks:
         log.info("api_ai flagged %d route(s) worth an unauth probe", len(picks))

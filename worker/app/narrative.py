@@ -32,7 +32,10 @@ _SYSTEM = (
     "unconfirmed finding could be real and serious, say it is worth verifying instead. If none "
     "were listed as unconfirmed, omit this line.\n"
     "'Next steps:' -- the 2-3 highest-value things to do next, most important first (verify a "
-    "specific finding, probe named routes/services, run a deeper test), each with why.\n"
+    "specific finding, probe named routes/services, run a deeper test), each with why. When a "
+    "coverage grid is given, treat its blind spots (areas NOT examined this scan) as real gaps "
+    "and recommend covering the most security-relevant ones; never imply an unexamined area is "
+    "clean.\n"
     "'Fixes:' -- the concrete fix for the top 2-3 issues (the lead issue first).\n"
     "Use only the facts given -- do not invent findings, CVEs, versions, or numbers, and do "
     "not give working exploit payloads. If little was found, say so plainly; the Next steps "
@@ -65,6 +68,16 @@ def _lines(facts: dict) -> str:
     if inconclusive := facts.get("inconclusive"):
         out.append("Unconfirmed findings, for false-positive triage (title -- severity):")
         out += [f"  - {t['title']} -- {t['severity']}" for t in inconclusive]
+    if cov := facts.get("coverage"):
+        out.append("Coverage grid (what this scan actually examined):")
+        if cov.get("flagged"):
+            out.append("  Issues found in: " + ", ".join(cov["flagged"]))
+        if cov.get("examined_clean"):
+            out.append("  Examined, nothing found in: " + ", ".join(cov["examined_clean"]))
+        if cov.get("needs_follow_up"):
+            out.append("  Incomplete / needs follow-up: " + ", ".join(cov["needs_follow_up"]))
+        if cov.get("unexamined"):
+            out.append("  NOT examined this scan (blind spots): " + ", ".join(cov["unexamined"]))
     if paths := facts.get("attack_paths"):
         out.append("Attack paths (chained):")
         out += [f"  - {t}" for t in paths]
@@ -78,4 +91,6 @@ def summarize(facts: dict) -> str | None:
     """A short executive summary, or None if Gemini is off or gives nothing."""
     if not gemini.available():
         return None
-    return gemini.generate(_SYSTEM, _lines(facts), temperature=0.3)
+    # The digest is built from target-derived titles/paths: fence it so nothing inside can
+    # steer the model (boundary: gemini.UNTRUSTED_NOTE + the per-call nonce).
+    return gemini.generate(_SYSTEM + gemini.UNTRUSTED_NOTE, gemini.fence(_lines(facts)), temperature=0.3)
