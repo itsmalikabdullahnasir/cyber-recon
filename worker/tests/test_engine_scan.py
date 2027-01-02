@@ -6,8 +6,11 @@ from pathlib import Path
 import pytest
 from test_worker import FakeDB, _bare_pipeline, _scan, cvedb, fake_tools, settings  # noqa: F401  (fixtures)
 
+import inspect
+import re
+
 from app import events, pipeline, proc
-from app.modules.registry import MODULES, MODULES_BY_ID, resolve_pipeline
+from app.modules.registry import ACTIVE, MODULES, MODULES_BY_ID, resolve_pipeline
 from app.pipeline import HostSkipped, Pipeline, ScanCancelled
 from app.proc import ToolError, ToolRows
 from app.runners import (
@@ -17,6 +20,16 @@ from app.runners import (
 from app.runners.base import Result
 from app.scope import Scope, ScopeReader
 from app.validation import InvalidTarget, parse_target
+
+def test_every_active_module_is_dispatched_by_run():
+    """Guard against the 'planned but never invoked' bug: a module can be in a scan's plan yet
+    never handed to _run_batch/_run_module, so it silently ends as 'nothing to do'. Every ACTIVE
+    module's id must appear by name in Pipeline._run's source (default_creds once regressed)."""
+    src = inspect.getsource(Pipeline._run)
+    dispatched = set(re.findall(r'"([a-z0-9_]+)"', src))
+    missing = sorted(m.id for m in MODULES if m.tier == ACTIVE and m.id not in dispatched)
+    assert not missing, f"active modules never dispatched by _run: {missing}"
+
 
 ALL = [{"kind": "domain", "value": "example.com"}, {"kind": "wildcard", "value": "*.example.com"}]
 ACTIVE_TOOLS = ("nmap", "nuclei", "ferox", "testssl", "wafw00f", "dns_zone")

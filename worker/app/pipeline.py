@@ -732,7 +732,8 @@ class Pipeline:
         if self.stages.get("nmap", {}).get("status") == "done" and "cve" in self.plan:
             self._run_module(MODULES_BY_ID["cve"], self._cves_from_ports)
         self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "wpscan", "wapiti",
-                         "graphql_cop", "exposure", "cloud_storage", "api_discovery", "api_security", "open_redirect"])
+                         "graphql_cop", "exposure", "cloud_storage", "api_discovery", "api_security", "open_redirect",
+                         "default_creds"])
         self._run_batch(["api_fuzz"])  # builds on every address the others found
         self._add_found_names()
         self._run_batch(["validator"])
