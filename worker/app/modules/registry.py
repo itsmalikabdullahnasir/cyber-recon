@@ -464,6 +464,24 @@ MODULES: list[ModuleDef] = [
         finding_type="network",
     ),
     ModuleDef(
+        id="api_auth_probe",
+        name="API Access Probe",
+        description="Sends a read-only, unauthenticated GET to the API routes found in the site's code "
+                    "and flags any that return data without a login (broken access control). It touches "
+                    "the API, so it is off by default; add it only on systems you may actively test.",
+        category="API Security",
+        tier=ACTIVE,
+        optional_dependencies=["js_surface", "crawler", "api_discovery", "dirs"],
+        inputs=["endpoints"],
+        outputs=["findings"],
+        enabled_by_default=False,
+        enable_setting="enable_api_auth_probe",
+        per="scan",
+        entry="run",
+        source="api-auth-probe",
+        finding_type="web",
+    ),
+    ModuleDef(
         id="graphql_cop",
         name="GraphQL Security",
         description="Checks a GraphQL API for introspection left on, field suggestions, "
@@ -638,7 +656,7 @@ BUILTIN_PROFILES: dict[str, dict] = {
     "basic_full": {
         "name": "Full test",
         "description": "The passive scan plus active checks on authorized hosts: ports, hidden folders, known flaws, exposed files and APIs.",
-        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto", "wapiti", "default_creds")]),
+        "modules": resolve_pipeline([m.id for m in MODULES if m.id not in ("testssl", "nikto", "wapiti", "default_creds", "api_auth_probe")]),
         "builtin": True,
     },
     "full_all": {
@@ -692,7 +710,10 @@ _ENRICH_IDS = ("dnsx", "httpx", "fingerprint", "cve", "change_monitor")
 # on for the VM -- so turning the flag on is enough, no hand-built profile needed. Only the ones
 # safe to schedule this way (a login-defaults check, not the slow/noisy web-server tests) are
 # here; _not_now still gates each at run time (full-mode, authorized scope, and the flag itself).
-_FULL_WHEN_ENABLED: tuple[tuple[str, str], ...] = (("default_creds", "enable_default_creds"),)
+_FULL_WHEN_ENABLED: tuple[tuple[str, str], ...] = (
+    ("default_creds", "enable_default_creds"),
+    ("api_auth_probe", "enable_api_auth_probe"),
+)
 
 
 def plan(mode: str, selected: Iterable[str] | None, settings: "Settings | None" = None) -> list[str]:

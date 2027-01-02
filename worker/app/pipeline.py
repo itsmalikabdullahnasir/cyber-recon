@@ -762,7 +762,7 @@ class Pipeline:
             self._run_module(MODULES_BY_ID["cve"], self._cves_from_ports)
         self._run_batch(["service_exposure", "testssl", "crawler", "dirs", "nuclei", "nikto", "wpscan", "wapiti",
                          "graphql_cop", "exposure", "cloud_storage", "api_discovery", "api_security", "open_redirect",
-                         "default_creds"])
+                         "default_creds", "api_auth_probe"])
         self._run_batch(["api_fuzz"])  # builds on every address the others found
         self._add_found_names()
         self._run_batch(["validator"])

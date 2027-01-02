@@ -119,6 +119,11 @@ class Settings:
     # panel and cred_ai_calls_max model calls per scan, so it never becomes a brute force.
     cred_ai_pairs_max: int = field(default_factory=lambda: _int("CRED_AI_PAIRS_MAX", 5))
     cred_ai_calls_max: int = field(default_factory=lambda: _int("CRED_AI_CALLS_MAX", 4))
+    # AI-guided unauthenticated API probe: read-only GETs of the API routes the scan recovered,
+    # to flag ones that answer with data and no login (broken access control). Intrusive (it
+    # touches the API), so opt-in; the AI only ranks which to look at (needs ENABLE_GEMINI).
+    enable_api_auth_probe: bool = field(default_factory=lambda: _bool("ENABLE_API_AUTH_PROBE", False))
+    api_auth_probe_max: int = field(default_factory=lambda: _int("API_AUTH_PROBE_MAX", 12))
     enable_graphql_cop: bool = field(default_factory=lambda: _bool("ENABLE_GRAPHQL_COP", True))  # only fires on a GraphQL/API stack
     # Fold the same CVE found by several tools into one finding (nuclei proof + version guess).
     correlate_findings: bool = field(default_factory=lambda: _bool("CORRELATE_FINDINGS", True))
