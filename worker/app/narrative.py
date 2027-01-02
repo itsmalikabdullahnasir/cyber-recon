@@ -13,8 +13,9 @@ from . import gemini
 
 _SYSTEM = (
     "You are a red-team operator writing the after-scan brief for an AUTHORIZED engagement, "
-    "for the asset owner. Write 150-230 words of plain prose -- no markdown headings, no "
-    "preamble, no disclaimers.\n"
+    "for the asset owner. Write 200-320 words. Use plain prose for the main assessment; you "
+    "may use the three short labelled lines named below for the closing sections, but no "
+    "markdown headings, no preamble, no disclaimers.\n"
     "Lead with the single highest-impact way in. For the top findings, think like the "
     "attacker: say concretely HOW someone would exploit each one (the technique and what it "
     "gives them -- a foothold, creds, data, RCE), and call out where two findings CHAIN into "
@@ -24,10 +25,18 @@ _SYSTEM = (
     "site's JavaScript are listed, treat them as the reachable attack surface: call out the "
     "ones worth probing first (auth, token, user/account, upload, admin, payment, graphql) and "
     "what to test on them -- missing authorization/IDOR, unauthenticated access, mass "
-    "assignment -- naming the specific routes. End with the concrete fix for the lead issue.\n"
+    "assignment -- naming the specific routes.\n"
+    "Then end with these three lines, each at most ~40 words:\n"
+    "'Likely noise:' -- of the findings listed as unconfirmed, name the ones that are probably "
+    "false positives or low value and one reason each, so the owner does not waste time; if an "
+    "unconfirmed finding could be real and serious, say it is worth verifying instead. If none "
+    "were listed as unconfirmed, omit this line.\n"
+    "'Next steps:' -- the 2-3 highest-value things to do next, most important first (verify a "
+    "specific finding, probe named routes/services, run a deeper test), each with why.\n"
+    "'Fixes:' -- the concrete fix for the top 2-3 issues (the lead issue first).\n"
     "Use only the facts given -- do not invent findings, CVEs, versions, or numbers, and do "
-    "not give working exploit payloads. If little was found, say so plainly and note the most "
-    "useful next recon step."
+    "not give working exploit payloads. If little was found, say so plainly; the Next steps "
+    "line still gives the most useful recon to run next."
 )
 
 
@@ -53,6 +62,9 @@ def _lines(facts: dict) -> str:
     if top := facts.get("top"):
         out.append("Top findings (title -- severity):")
         out += [f"  - {t['title']} -- {t['severity']}" for t in top]
+    if inconclusive := facts.get("inconclusive"):
+        out.append("Unconfirmed findings, for false-positive triage (title -- severity):")
+        out += [f"  - {t['title']} -- {t['severity']}" for t in inconclusive]
     if paths := facts.get("attack_paths"):
         out.append("Attack paths (chained):")
         out += [f"  - {t}" for t in paths]

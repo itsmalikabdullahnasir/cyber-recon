@@ -632,6 +632,16 @@ class Pipeline:
         insights_open = [f for f in open_f if f.get("source") == "insight"]
         paths = [f["title"] for f in insights_open if "systemic" not in (f.get("tags") or []) and f.get("title")]
         systemic = [f["title"] for f in insights_open if "systemic" in (f.get("tags") or []) and f.get("title")]
+        # Findings that could not be confirmed: the brief triages which are likely false positives.
+        # Titles only (categories), so boundary A holds -- no evidence, no URL, no secret value.
+        inconclusive, seen_i = [], set()
+        for f in ordered:
+            title = (f.get("title") or "").strip()
+            if f.get("verification") == "inconclusive" and title and title not in seen_i:
+                seen_i.add(title)
+                inconclusive.append({"title": title, "severity": app_severity(f.get("severity"))})
+            if len(inconclusive) >= 10:
+                break
         return {
             "target": self.scan.get("input"),
             "mode": self.mode,
@@ -645,6 +655,7 @@ class Pipeline:
             "api": self._api_surface(),
             "trend": self._trend_line() or None,
             "top": top,
+            "inconclusive": inconclusive,
             "attack_paths": paths[:6],
             "systemic": systemic[:6],
         }

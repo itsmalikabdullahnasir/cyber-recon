@@ -108,6 +108,26 @@ def test_digest_lists_the_api_surface_for_the_red_team_brief(monkeypatch):
         assert route in sent["p"]
 
 
+def test_digest_lists_unconfirmed_findings_for_false_positive_triage(monkeypatch):
+    facts = {"target": "example.com", "mode": "full", "live_hosts": 1, "subdomains": 0,
+             "severities": {"Low": 1}, "new": 0, "reopened": 0,
+             "inconclusive": [{"title": "Possible open redirect", "severity": "Low"},
+                              {"title": "Reflected parameter", "severity": "Medium"}]}
+    sent = {}
+
+    def fake_gen(system, prompt, **k):
+        sent["sys"], sent["p"] = system, prompt
+        return "ok"
+
+    monkeypatch.setattr(gemini, "get_settings", lambda: _settings())
+    monkeypatch.setattr(narrative.gemini, "generate", fake_gen)
+    assert narrative.summarize(facts) == "ok"
+    assert "Possible open redirect" in sent["p"] and "Reflected parameter" in sent["p"]
+    # the brief is instructed to triage noise, recommend next steps, and give fixes
+    for cue in ("Likely noise", "Next steps", "Fixes"):
+        assert cue in sent["sys"]
+
+
 class _FakeDB:
     """A stand-in Supabase: hands out scan rows and records the patches the drainer writes."""
 
