@@ -688,10 +688,21 @@ BUILTIN_PROFILES: dict[str, dict] = {
 _ENRICH_IDS = ("dnsx", "httpx", "fingerprint", "cve", "change_monitor")
 
 
-def plan(mode: str, selected: Iterable[str] | None) -> list[str]:
-    """What a scan runs. Without a selection it is the standard profile of its mode."""
+# Opt-in ACTIVE modules that join the standard full scan as soon as the operator switches them
+# on for the VM -- so turning the flag on is enough, no hand-built profile needed. Only the ones
+# safe to schedule this way (a login-defaults check, not the slow/noisy web-server tests) are
+# here; _not_now still gates each at run time (full-mode, authorized scope, and the flag itself).
+_FULL_WHEN_ENABLED: tuple[tuple[str, str], ...] = (("default_creds", "enable_default_creds"),)
+
+
+def plan(mode: str, selected: Iterable[str] | None, settings: "Settings | None" = None) -> list[str]:
+    """What a scan runs. Without a selection it is the standard profile of its mode, plus any
+    opt-in module the operator has enabled on this VM (see _FULL_WHEN_ENABLED)."""
     if selected is None:
-        selected = BUILTIN_PROFILES["basic_full" if mode == "full" else "basic_passive"]["modules"]
+        selected = list(BUILTIN_PROFILES["basic_full" if mode == "full" else "basic_passive"]["modules"])
+        if mode == "full" and settings is not None:
+            selected += [mid for mid, flag in _FULL_WHEN_ENABLED
+                         if getattr(settings, flag, False) and mid not in selected]
     ids = resolve_pipeline(selected)
     return [i for i in ids if i in _ENRICH_IDS] if mode == "enrich" else ids
 

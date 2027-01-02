@@ -236,13 +236,13 @@ class Pipeline:
         self.scan_id: str = scan["id"]
         self.target_id: str = scan["target_id"]
         self.mode: str = scan["mode"]
+        self.s = get_settings()
         chosen = scan.get("pipeline")
         self.plan: list[str] = plan(self.mode, [
             item.get("id") for item in chosen if isinstance(item, dict) and item.get("enabled")
-        ] if isinstance(chosen, list) else None)
+        ] if isinstance(chosen, list) else None, self.s)
         self.old_database = "failed_stages" not in scan
         self.email: str | None = scan.get("requested_by_email")
-        self.s = get_settings()
         self.workdir: Path = self.s.results_dir / self.scan_id
         self.stages: dict = {}
         # Every write is limited to this very run: a scan that was stopped, or

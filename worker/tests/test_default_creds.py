@@ -320,6 +320,20 @@ def test_run_checks_an_nmap_only_panel_and_feeds_the_nmap_product_to_the_ai(monk
     assert "AcmeConsole" in captured["fp"] and "body" not in captured["fp"].lower()
 
 
+# --- the flag actually schedules the module in a standard full scan --------
+def test_full_scan_schedules_default_creds_only_when_the_flag_is_on():
+    from app.modules import registry
+
+    off = types.SimpleNamespace(enable_default_creds=False)
+    on = types.SimpleNamespace(enable_default_creds=True)
+    assert "default_creds" in registry.plan("full", None, on)
+    assert "default_creds" not in registry.plan("full", None, off)
+    assert "default_creds" not in registry.plan("full", None, None)        # no settings -> profile as-is
+    assert "default_creds" not in registry.plan("passive", None, on)       # never in a passive scan
+    # an explicit custom selection is taken verbatim, not silently extended
+    assert "default_creds" not in registry.plan("full", ["httpx", "fingerprint"], on)
+
+
 # --- live integration against the local mock admin panel -------------------
 def _httpx_fetch(client):
     """Adapt a plain httpx client to the module's fetch(method, url, **kw) -> Resp. Used only
