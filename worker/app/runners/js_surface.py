@@ -280,9 +280,52 @@ def find_next_routes(text: str) -> list[str]:
 # --- parts that load later --------------------------------------------------
 _CHUNK = re.compile(r"[\"'`]([\w\-./~%@()\[\]]{1,200}\.m?js)[\"'`]")
 
+# A webpack runtime builds a lazy chunk's URL by concatenation, not as a literal string:
+#   u.u = e => "static/chunks/" + (names[e]||e) + "." + {13:"a1b2c3",211:"c0ffee"}[e] + ".js"
+# so the chunk files that hold the app's fetch()/axios calls never appear as a quoted ".js"
+# and find_chunks misses them. Enumerate them from the id->hash map instead.
+_WP_RUNTIME = re.compile(r"\.miniCssF|\.u\s*=\s*(?:function|\()|webpackChunk|__webpack_require__")
+_WP_HASHMAP = re.compile(r'\{((?:\s*[\w$]+\s*:\s*"[0-9a-f]{6,32}"\s*,?){2,}?)\}')
+_WP_NAMEMAP = re.compile(r'\{((?:\s*[\w$]+\s*:\s*"[\w./@-]{1,80}"\s*,?){2,}?)\}')
+_WP_PAIR = re.compile(r'([\w$]+)\s*:\s*"([^"]+)"')
+MAX_WP_CHUNKS = 60
+
+
+def _wp_map(frag: str) -> dict[str, str]:
+    return {k: v for k, v in _WP_PAIR.findall(frag)}
+
+
+def find_webpack_chunks(text: str, script_url: str) -> list[str]:
+    """Lazy Next.js/webpack chunk URLs rebuilt from the runtime's id->hash map (and optional
+    id->name map), so the segment chunks that hold the real API calls get fetched. Same-origin
+    only; [] for anything that is not a webpack runtime or has no chunk map. Never raises."""
+    if "/_next/" not in script_url or "static/chunks" not in text or not _WP_RUNTIME.search(text):
+        return []
+    text = text.replace("\\/", "/")
+    hashmaps = [_wp_map(m[1]) for m in _WP_HASHMAP.finditer(text)]
+    hashmaps = [h for h in hashmaps if h]
+    if not hashmaps:
+        return []
+    hashes = max(hashmaps, key=len)  # the js-chunk content hashes: the biggest id->hex map
+    names: dict[str, str] = {}
+    for m in _WP_NAMEMAP.finditer(text):  # app-router names some chunks (app/dashboard/page)
+        cand = _wp_map(m[1])
+        if cand and any(("/" in v or v.isalpha()) and not re.fullmatch(r"[0-9a-f]{6,32}", v) for v in cand.values()):
+            names.update(cand)
+    base = script_url.split("/_next/")[0] + "/_next/static/chunks/"
+    out = []
+    for cid, h in list(hashes.items())[:MAX_WP_CHUNKS]:
+        ref = names.get(cid, cid)
+        full = f"{base}{ref}.{h}.js"
+        if _origin(full) == _origin(script_url):
+            out.append(full)
+    return list(dict.fromkeys(out))
+
 
 def find_chunks(text: str, script_url: str) -> list[str]:
-    """Scripts of the same site that this script names and loads when they are needed."""
+    """Scripts of the same site that this script names and loads when they are needed -- both
+    the ones written as a literal "....js" and the lazy webpack chunks built from the id->hash
+    map (the segment chunks a crawler and a plain string search never reach)."""
     out = []
     for m in _CHUNK.finditer(text.replace("\\/", "/")):
         ref = m[1]
@@ -296,6 +339,7 @@ def find_chunks(text: str, script_url: str) -> list[str]:
             continue
         if full and _origin(full) == _origin(script_url):
             out.append(full)
+    out += find_webpack_chunks(text, script_url)
     return list(dict.fromkeys(out))
 
 

@@ -20,8 +20,11 @@ _SYSTEM = (
     "gives them -- a foothold, creds, data, RCE), and call out where two findings CHAIN into "
     "a bigger compromise. Read the open ports/services as an attacker would: name the likely "
     "first moves against them (e.g. default or weak logins on an exposed admin service, a "
-    "known CVE for a version, an unauthenticated endpoint). End with the concrete fix for the "
-    "lead issue.\n"
+    "known CVE for a version, an unauthenticated endpoint). When API routes recovered from the "
+    "site's JavaScript are listed, treat them as the reachable attack surface: call out the "
+    "ones worth probing first (auth, token, user/account, upload, admin, payment, graphql) and "
+    "what to test on them -- missing authorization/IDOR, unauthenticated access, mass "
+    "assignment -- naming the specific routes. End with the concrete fix for the lead issue.\n"
     "Use only the facts given -- do not invent findings, CVEs, versions, or numbers, and do "
     "not give working exploit payloads. If little was found, say so plainly and note the most "
     "useful next recon step."
@@ -42,6 +45,9 @@ def _lines(facts: dict) -> str:
     if services := facts.get("services"):
         out.append("Open ports / services:")
         out += [f"  - {svc}" for svc in services]
+    if api := facts.get("api"):
+        out.append("API routes found in the site's JavaScript (method path):")
+        out += [f"  - {route}" for route in api]
     if trend := facts.get("trend"):
         out.append(f"Trend: {trend}")
     if top := facts.get("top"):

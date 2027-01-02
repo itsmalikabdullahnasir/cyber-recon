@@ -91,6 +91,23 @@ def test_digest_carries_only_titles_and_counts_not_evidence(monkeypatch):
     assert "AKIA" not in p and "password" not in p.lower()  # no secret-shaped material
 
 
+def test_digest_lists_the_api_surface_for_the_red_team_brief(monkeypatch):
+    facts = {"target": "example.com", "mode": "full", "live_hosts": 1, "subdomains": 0,
+             "severities": {}, "new": 0, "reopened": 0,
+             "api": ["POST /api/login", "GET /api/users/{id}", "POST /api/upload"]}
+    sent = {}
+
+    def fake_gen(system, prompt, **k):
+        sent["p"] = prompt
+        return "ok"
+
+    monkeypatch.setattr(gemini, "get_settings", lambda: _settings())
+    monkeypatch.setattr(narrative.gemini, "generate", fake_gen)
+    assert narrative.summarize(facts) == "ok"
+    for route in ("POST /api/login", "GET /api/users/{id}", "POST /api/upload"):
+        assert route in sent["p"]
+
+
 class _FakeDB:
     """A stand-in Supabase: hands out scan rows and records the patches the drainer writes."""
 

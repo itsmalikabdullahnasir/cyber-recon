@@ -31,6 +31,25 @@ def test_every_active_module_is_dispatched_by_run():
     assert not missing, f"active modules never dispatched by _run: {missing}"
 
 
+def test_api_surface_digest_is_paths_only_sensitive_first(monkeypatch, tmp_path):
+    from test_worker import _bare_pipeline
+    p = _bare_pipeline(monkeypatch, tmp_path)
+    p.endpoints = [
+        {"kind": "api", "method": "GET", "url": "https://h/blog/list"},
+        {"kind": "api", "method": "POST", "url": "https://h/api/login?token=secret123"},
+        {"kind": "script", "method": "GET", "url": "https://h/main.js"},   # not an API route
+        {"kind": "api", "method": "GET", "url": "https://h/"},              # bare root dropped
+        {"kind": "api", "method": "GET", "url": "https://h/blog/list"},     # duplicate of the first
+    ]
+    surface = p._api_surface()
+    assert surface[0] == "POST /api/login"          # a sensitive route sorts ahead of /blog/list
+    assert "GET /blog/list" in surface
+    assert surface.count("GET /blog/list") == 1      # deduped
+    assert "secret123" not in " ".join(surface)      # query values never leave (boundary A)
+    assert not any(s.endswith(" /") for s in surface)         # bare root dropped
+    assert not any("main.js" in s for s in surface)           # scripts are not API routes
+
+
 ALL = [{"kind": "domain", "value": "example.com"}, {"kind": "wildcard", "value": "*.example.com"}]
 ACTIVE_TOOLS = ("nmap", "nuclei", "ferox", "testssl", "wafw00f", "dns_zone")
 VECTORS = json.loads((Path(__file__).parent / "scope_vectors.json").read_text(encoding="utf-8"))

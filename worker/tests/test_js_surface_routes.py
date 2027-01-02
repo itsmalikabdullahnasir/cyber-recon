@@ -76,6 +76,46 @@ def test_find_next_routes_empty_for_plain_script():
     assert js_surface.find_next_routes('function f(){return fetch("/api/x")}') == []
 
 
+# --- webpack lazy-chunk enumeration -----------------------------------------
+_WP = "https://h.example/_next/static/chunks/webpack-abc.js"
+
+
+def test_find_webpack_chunks_rebuilds_lazy_chunk_urls_from_the_hash_map():
+    runtime = ('var s={};s.p="/_next/";'
+               's.u=function(e){return"static/chunks/"+e+"."+{40:"aaaa11",211:"c0ffee",55:"deadbe"}[e]+".js"};'
+               's.miniCssF=function(e){return"static/css/"+e+"."+{40:"0f0f0f"}[e]+".css"};'
+               'self.webpackChunk_N_E=self.webpackChunk_N_E||[];')
+    got = js_surface.find_webpack_chunks(runtime, _WP)
+    assert "https://h.example/_next/static/chunks/40.aaaa11.js" in got
+    assert "https://h.example/_next/static/chunks/211.c0ffee.js" in got
+    assert "https://h.example/_next/static/chunks/55.deadbe.js" in got
+    assert not any(c.endswith(".css") for c in got)           # the css map is not a js chunk
+
+
+def test_find_webpack_chunks_uses_the_app_router_name_map():
+    runtime = ('s.u=e=>"static/chunks/"+({13:"app/dashboard/page",99:"main-app"}[e]||e)+"."'
+               '+{13:"abc123",99:"def456"}[e]+".js";self.webpackChunk_N_E=[];')
+    got = js_surface.find_webpack_chunks(runtime, _WP)
+    assert "https://h.example/_next/static/chunks/app/dashboard/page.abc123.js" in got
+    assert "https://h.example/_next/static/chunks/main-app.def456.js" in got
+
+
+def test_find_webpack_chunks_empty_for_non_runtime_or_off_origin():
+    assert js_surface.find_webpack_chunks('fetch("/api/x")', _WP) == []            # not a webpack runtime
+    plain = 's.u=function(e){return"static/chunks/"+e+".js"}'                      # runtime but no hash map
+    assert js_surface.find_webpack_chunks(plain, _WP) == []
+    runtime = 's.u=function(e){return"static/chunks/"+e+"."+{40:"aaaa11",55:"bbbb22"}[e]+".js"};webpackChunk'
+    assert js_surface.find_webpack_chunks(runtime, "https://h.example/assets/app.js") == []  # not under /_next/
+
+
+def test_find_chunks_includes_both_literal_and_webpack_refs():
+    runtime = ('self.webpackChunk_N_E=[];s.u=function(e){return"static/chunks/"+e+"."'
+               '+{7:"11aa22",8:"33bb44"}[e]+".js"};importScripts("static/chunks/framework-x.js")')
+    got = js_surface.find_chunks(runtime, _WP)
+    assert "https://h.example/_next/static/chunks/framework-x.js" in got          # literal
+    assert "https://h.example/_next/static/chunks/7.11aa22.js" in got             # enumerated
+
+
 # --- Reader integration -----------------------------------------------------
 def _reader():
     return js_surface.Reader("https://app.example.com/", "example.com", None, "app.example.com", "js_surface")

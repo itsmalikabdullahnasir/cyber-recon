@@ -642,6 +642,7 @@ class Pipeline:
             "reopened": self.findings_reopened,
             "stack": self._strategy().labels,
             "services": self._open_services(),
+            "api": self._api_surface(),
             "trend": self._trend_line() or None,
             "top": top,
             "attack_paths": paths[:6],
@@ -665,6 +666,31 @@ class Pipeline:
                 if len(out) >= limit:
                     return out
         return out
+
+    def _api_surface(self, limit: int = 25) -> list[str]:
+        """API routes this scan recovered from the site's JavaScript and crawl, as "METHOD
+        /path" -- the attack surface an unauthenticated visitor can reach. Path only (no query
+        values, already scrubbed of secrets): boundary A, bounded, most-interesting first so a
+        long SPA does not crowd out the /api, /admin and auth routes."""
+        rows, seen = [], set()
+        for e in self.endpoints:
+            if e.get("kind") != "api":
+                continue
+            try:
+                path = urlsplit(e.get("url") or "").path or "/"
+            except ValueError:
+                continue
+            method = (e.get("method") or "GET").upper()
+            key = (method, path)
+            if path == "/" or key in seen:
+                continue
+            seen.add(key)
+            # a route that looks sensitive (api/admin/auth/token/user/upload/...) sorts first
+            juicy = bool(re.search(r"(?:^|/)(?:api|admin|internal|auth|login|token|oauth|user|account|"
+                                   r"upload|file|payment|invoice|key|secret|debug|graphql|rpc)", path, re.I))
+            rows.append((not juicy, f"{method} {path}"))
+        rows.sort(key=lambda r: r[0])
+        return [desc for _, desc in rows[:limit]]
 
     def _end_failed(self, error: str) -> None:
         self._close_stages("failed", error=error[:200])
