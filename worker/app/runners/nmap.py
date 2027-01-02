@@ -39,6 +39,7 @@ def parse_xml(path: Path) -> dict:
             "service": svc.get("name") if svc is not None else None,
             "product": svc.get("product") if svc is not None else None,
             "version": svc.get("version") if svc is not None else None,
+            "tunnel": svc.get("tunnel") if svc is not None else None,
             "extrainfo": svc.get("extrainfo") if svc is not None else None,
             "ostype": svc.get("ostype") if svc is not None else None,
             "cpe": [c.text for c in svc.findall("cpe") if c.text] if svc is not None else [],

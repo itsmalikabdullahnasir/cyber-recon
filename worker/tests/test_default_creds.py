@@ -227,6 +227,99 @@ def test_run_reports_a_critical_finding_and_respects_scope(monkeypatch):
     assert dc.run(off).findings == []
 
 
+# --- nmap-discovered web panels (odd ports the crawler never walked to) ----
+def _port(port, service="http", product=None, version=None, tunnel=None, protocol="tcp", cpe=None):
+    return {"port": port, "protocol": protocol, "service": service, "product": product,
+            "version": version, "tunnel": tunnel, "cpe": cpe or []}
+
+
+def test_web_port_detects_http_https_and_skips_non_web():
+    assert dc._web_port(_port(8080, "http")) == (True, False)
+    assert dc._web_port(_port(8443, "https")) == (True, True)
+    assert dc._web_port(_port(8443, "http", tunnel="ssl")) == (True, True)       # tls only in the tunnel
+    assert dc._web_port(_port(4433, "http")) == (True, True)                     # tls by well-known port
+    assert dc._web_port(_port(10000, "unknown", product="MiniServ httpd")) == (True, False)  # product says web
+    assert dc._web_port(_port(22, "ssh")) == (False, False)
+    assert dc._web_port(_port(3306, "mysql")) == (False, False)
+    assert dc._web_port(_port(161, "http", protocol="udp")) == (False, False)    # never udp
+
+
+def test_nmap_hint_is_product_version_cpe_no_body():
+    h = dc._nmap_hint(_port(8443, "https", product="GitLab", version="14.2.1", cpe=["cpe:/a:gitlab:gitlab"]))
+    assert "GitLab" in h and "14.2.1" in h and "cpe:/a:gitlab:gitlab" in h
+    assert dc._nmap_hint(_port(8080, "http")) == ""
+
+
+def test_nmap_web_candidates_builds_urls_dedups_and_respects_scope():
+    ctx = Ctx(
+        endpoints=[],
+        hosts={
+            "1.2.3.4": {"hostname": "h", "ports": [
+                _port(443, "https"),                      # standard https -> deduped away below
+                _port(8443, "http", tunnel="ssl", product="Acme", version="2.1"),
+                _port(8080, "http"),
+                _port(22, "ssh"),                         # not web -> skipped
+            ]},
+            "9.9.9.9": {"hostname": "cdn", "is_cdn": True, "ports": [_port(8080, "http")]},  # CDN -> skipped
+            "5.5.5.5": {"hostname": "off", "ports": [_port(8080, "http")]},                  # off-scope -> skipped
+        },
+        allowed=lambda name: name in ("h", "1.2.3.4"), cancelled=lambda: False)
+    seen = {("h", None)}  # the crawler already queued https://h/ (port 443 -> None)
+    out = dc._nmap_web_candidates(ctx, seen)
+    urls = [u for u, _ in out]
+    assert "https://h/" not in urls                       # 443 collapsed to the crawler's entry
+    assert "https://h:8443/" in urls and "http://h:8080/" in urls
+    assert not any(":22" in u for u in urls)
+    assert not any("cdn" in u or "off" in u for u in urls)
+    hint = dict(out)["https://h:8443/"]
+    assert "Acme" in hint and "2.1" in hint
+
+
+def test_run_checks_an_nmap_only_panel_and_feeds_the_nmap_product_to_the_ai(monkeypatch):
+    monkeypatch.setattr(dc, "get_settings", lambda: types.SimpleNamespace(
+        default_creds_web_max=5, enable_gemini=True, cred_ai_calls_max=4))
+    monkeypatch.setattr(dc.webutil, "client", lambda timeout=0: types.SimpleNamespace(close=lambda: None))
+
+    base = "https://h:8443"
+
+    def fetch(method, url, **kw):
+        if method == "GET" and url == base + "/":
+            return R(200, url=base + "/", set_cookie=["csrftoken=t; Path=/"],
+                     text='<title>AcmeConsole</title><form method="post" action="/">'
+                          '<input name="username"><input type="password" name="password">'
+                          '<input type="hidden" name="csrf" value="t"></form>')
+        if method == "POST" and url == base + "/":
+            d = kw.get("data") or {}
+            if (d.get("username"), d.get("password")) == ("acme", "acme") and d.get("csrf") == "t":
+                return R(302, location="/home", set_cookie=["session=x; HttpOnly"], url=url)
+            return R(200, text='<input type="password" name=password> Invalid', url=url)
+        return R(404, url=url)
+
+    monkeypatch.setattr(dc.webutil, "get", lambda c, url, method="GET", **kw: fetch(method, url, **kw))
+
+    captured = {}
+
+    def fake_suggest(fp):
+        captured["fp"] = fp                      # the strategist only ever sees the fingerprint
+        return [("acme", "acme")]
+
+    monkeypatch.setattr(dc.cred_ai, "suggest", fake_suggest)
+
+    ctx = Ctx(
+        endpoints=[],                            # nothing linked to the panel -- nmap is the only way in
+        hosts={"1.2.3.4": {"hostname": "h", "ports": [
+            _port(8443, "http", tunnel="ssl", product="AcmeConsole", version="2.1")]}},
+        allowed=lambda name: name in ("h", "1.2.3.4"), cancelled=lambda: False)
+    res = dc.run(ctx)
+
+    assert len(res.findings) == 1 and res.findings[0]["severity"] == "Critical"
+    assert res.findings[0]["key"] == "default-creds:web:/"
+    assert "acme / acme" in res.findings[0]["evidence"]
+    assert res.info["nmap_panels"] == 1 and res.info["working_logins"] == 1
+    # the nmap -sV product reached the strategist (how it knew to suggest Acme's defaults)
+    assert "AcmeConsole" in captured["fp"] and "body" not in captured["fp"].lower()
+
+
 # --- live integration against the local mock admin panel -------------------
 def _httpx_fetch(client):
     """Adapt a plain httpx client to the module's fetch(method, url, **kw) -> Resp. Used only

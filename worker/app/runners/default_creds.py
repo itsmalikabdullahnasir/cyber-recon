@@ -98,6 +98,13 @@ _PRODUCT_SIGNS: dict[str, "re.Pattern"] = {
     "cockpit": re.compile(r"\bcockpit\b", re.I),
 }
 
+# nmap service names / products that mean "a web server lives here" -- so a panel on an odd
+# port (8080, 8443, 10000, ...) that the crawler never walked to is still checked for defaults.
+_WEB_SERVICE = re.compile(r"http|^ssl$|^https$|^websvc$|^webcache$", re.I)
+_WEB_PRODUCT = re.compile(r"http|nginx|apache|tomcat|jetty|iis|lighttpd|caddy|werkzeug|gunicorn|node", re.I)
+# Ports that are https even when nmap only says "http" (it records the TLS tunnel separately).
+_TLS_PORTS = frozenset({443, 4433, 4443, 8443, 9443, 10443, 7443, 8843})
+
 # URL paths that usually lead to a login / admin panel.
 _LOGIN_PATH = re.compile(
     r"/(?:login|signin|sign-in|log-in|admin(?:istrator)?|wp-login|wp-admin|user/login|auth|"
@@ -401,6 +408,59 @@ def _login_candidates(ctx: Ctx) -> list[str]:
     return urls
 
 
+def _web_port(p: dict) -> tuple[bool, bool]:
+    """(is a web server, is TLS) for one nmap port entry. nmap names an https port's service
+    "http" and records the TLS in a separate `tunnel` field, so fall back to that and to the
+    well-known TLS ports."""
+    if p.get("protocol", "tcp") != "tcp":
+        return (False, False)
+    name = str(p.get("service") or "")
+    product = str(p.get("product") or "")
+    is_web = bool(_WEB_SERVICE.search(name) or _WEB_PRODUCT.search(product))
+    tls = ("https" in name.lower() or "ssl" in name.lower()
+           or (p.get("tunnel") or "").lower() == "ssl" or p.get("port") in _TLS_PORTS)
+    return (is_web, tls)
+
+
+def _nmap_hint(p: dict) -> str:
+    """What nmap learned about a service, as a short tech string for product detection and the
+    red-team strategist -- product, version and CPE. No banner body."""
+    bits = [str(p.get("product") or "").strip(), str(p.get("version") or "").strip()]
+    bits += [c for c in (p.get("cpe") or []) if isinstance(c, str)]
+    return " ".join(b for b in bits if b)[:200]
+
+
+def _nmap_web_candidates(ctx: Ctx, seen: set) -> list[tuple[str, str]]:
+    """Web panels nmap found on ports the crawler never reached -- (url, nmap tech hint) each,
+    scope-allowed and non-CDN only, deduped against what the crawler already queued. This is how
+    an admin panel on :8443 or :10000 gets its default-creds check even with no link to it."""
+    out: list[tuple[str, str]] = []
+    for ip, h in sorted(ctx.hosts.items())[:MAX_HOSTS]:
+        if h.get("is_cdn") or not h.get("ports") or not ctx.allowed(ip):
+            continue
+        host = h.get("hostname")
+        if not (host and ctx.allowed(host)):
+            host = ip
+        netloc_host = f"[{host}]" if ":" in host else host
+        for p in h["ports"][:MAX_SERVICE_PORTS]:
+            web, tls = _web_port(p)
+            if not web:
+                continue
+            port = int(p.get("port") or 0)
+            if not port:
+                continue
+            scheme = "https" if tls else "http"
+            std = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+            norm_port = None if std else port
+            key = (host, norm_port)
+            if key in seen:
+                continue
+            seen.add(key)
+            url = f"{scheme}://{netloc_host}/" if std else f"{scheme}://{netloc_host}:{port}/"
+            out.append((url, _nmap_hint(p)))
+    return out
+
+
 def _tech_by_host(ctx: Ctx) -> dict[str, str]:
     """hostname -> its fingerprinted tech as one string, from the probes. Used as one more
     signal for which product a login panel belongs to."""
@@ -433,29 +493,40 @@ def run(ctx: Ctx) -> Result:
         return webutil.get(c, url, method=method, **kw)
 
     tech_by_host = _tech_by_host(ctx)
+    # Panels to check: the crawler's login URLs, plus web servers nmap found on ports nothing
+    # linked to (an admin panel on :8443 or :10000). Each nmap candidate carries a tech hint
+    # (product / version / CPE straight from the -sV scan) so detection and the strategist can
+    # name that product even when the HTML title is generic.
+    candidates: list[tuple[str, str]] = [(u, "") for u in _login_candidates(ctx)]
+    seen = {(urlsplit(u).hostname, urlsplit(u).port) for u, _ in candidates}
+    candidates += _nmap_web_candidates(ctx, seen)
+
     # Red-team strategist: for panels the static map does not recognise, let Gemini name the
     # product's documented defaults -- bounded to cred_ai_calls_max model calls a scan, cached
     # by fingerprint, and folded into the same capped/canary/scope check. Needs ENABLE_GEMINI.
     ai_on = bool(s.enable_gemini)
     ai_cache: dict[str, tuple[tuple[str, str], ...]] = {}
     ai_calls = 0
-    panels = attempts = hits = 0
+    panels = attempts = hits = nmap_panels = 0
     try:
-        for url in _login_candidates(ctx):
+        for url, hint in candidates:
             if ctx.cancelled() or panels >= MAX_TOTAL_PANELS:
                 break
             host = urlsplit(url).hostname or ""
             if not host or not ctx.allowed(host):
                 continue
             panels += 1
+            if hint:
+                nmap_panels += 1
             attempts += 1
-            # Read the panel once, work out what product it is, and spend the credential budget
-            # on that product's documented defaults first -- the situation-aware part.
+            # Read the panel once, work out what product it is (the HTML plus any nmap -sV hint),
+            # and spend the credential budget on that product's documented defaults first.
+            tech = (tech_by_host.get(host, "") + " " + hint).strip()
             page = fetch("GET", url, redirects=True, max_bytes=200_000, deadline=TIMEOUT)
-            product = detect_product(page.text, page.headers, url, tech_by_host.get(host, "")) if page else None
+            product = detect_product(page.text, page.headers, url, tech) if page else None
             extra: tuple[tuple[str, str], ...] = ()
             if ai_on and product is None and page is not None and ai_calls < s.cred_ai_calls_max:
-                fp = fingerprint(page, url, tech_by_host.get(host, ""))
+                fp = fingerprint(page, url, tech)
                 if fp and fp not in ai_cache:
                     ai_cache[fp] = tuple(cred_ai.suggest(fp))
                     ai_calls += 1  # count the call, even when it returns nothing, to stay bounded
@@ -488,5 +559,5 @@ def run(ctx: Ctx) -> Result:
                     res.findings.append(_service_finding(sid, ip, p["port"], cred, h.get("hostname")))
     finally:
         c.close()
-    res.info = {"panels": panels, "attempts": attempts, "working_logins": hits}
+    res.info = {"panels": panels, "nmap_panels": nmap_panels, "attempts": attempts, "working_logins": hits}
     return res
